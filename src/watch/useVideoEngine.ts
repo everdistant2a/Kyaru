@@ -24,10 +24,15 @@ export interface UseVideoEngineOptions {
   isConnectUnit?: boolean;
   initialPlayback?: MediaPlaybackProgress | null;
   fallbackDurationSeconds?: number;
+  initialVolume?: number;
+  initialMuted?: boolean;
+  initialVideoEnabled?: boolean;
   stageRef: RefObject<HTMLDivElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   onPersistProgress: (pos: number, dur: number, rate: number, audioTrack?: string | null) => void;
   onAbLoopTick?: (currentTime: number) => number | null;
+  onEnded?: () => void;
+  onCueTick?: (currentTime: number, isPlaying: boolean) => void;
 }
 
 export interface VideoEngineApi {
@@ -45,6 +50,10 @@ export interface VideoEngineApi {
   currentTime: number;
   duration: number;
   playbackRate: number;
+  volume: number;
+  muted: boolean;
+  eofReached: boolean;
+  videoEnabled: boolean;
   bufferingPercent: number;
   pausedForCache: boolean;
   audioTracks: NativeMediaTrack[];
@@ -60,6 +69,9 @@ export interface VideoEngineApi {
   pause: () => void;
   seekTo: (seconds: number) => void;
   setSpeed: (speed: number) => void;
+  setVolume: (vol: number) => void;
+  toggleMute: () => void;
+  setVideoEnabled: (enabled: boolean) => void;
   setConnectQuality: (quality: ConnectVideoQuality) => Promise<void>;
   setAudioTrack: (trackId: number) => void;
   setNativeSubtitleTrack: (trackId: number | null) => void;
@@ -71,7 +83,13 @@ export interface VideoEngineApi {
     onPlay: () => void;
     onPause: (v: HTMLVideoElement) => void;
     onTimeUpdate: (v: HTMLVideoElement) => void;
+    onEnded: () => void;
   };
+}
+
+function clampVolume(vol: number, maxVol: number): number {
+  if (!Number.isFinite(vol)) return 100;
+  return Math.round(Math.max(0, Math.min(maxVol, vol)));
 }
 
 function readStageRect(el: HTMLElement | null): NativeSurfaceRect | null {
@@ -109,10 +127,15 @@ export function useVideoEngine({
   isConnectUnit = false,
   initialPlayback = null,
   fallbackDurationSeconds = 0,
+  initialVolume = 100,
+  initialMuted = false,
+  initialVideoEnabled = true,
   stageRef,
   videoRef,
   onPersistProgress,
   onAbLoopTick,
+  onEnded,
+  onCueTick,
 }: UseVideoEngineOptions): VideoEngineApi {
   const [capabilities, setCapabilities] = useState<VideoBackendCapabilities | null>(
     null,
@@ -136,6 +159,10 @@ export function useVideoEngine({
     initialPlayback?.durationSeconds || fallbackDurationSeconds || 0,
   );
   const [playbackRate, setPlaybackRate] = useState(initialPlayback?.playbackRate ?? 1.0);
+  const [volume, setVolumeState] = useState(() => clampVolume(initialVolume, 150));
+  const [muted, setMutedState] = useState(Boolean(initialMuted));
+  const [eofReached, setEofReached] = useState(false);
+  const [videoEnabled, setVideoEnabledState] = useState(Boolean(initialVideoEnabled));
   const [pausedForCache, setPausedForCache] = useState(false);
   const [bufferingPercent, setBufferingPercent] = useState(0);
   const [tracks, setTracks] = useState<NativeMediaTrack[]>([]);
@@ -152,6 +179,19 @@ export function useVideoEngine({
 
   const initialSeekDoneRef = useRef(false);
   const initialAudioAppliedRef = useRef(false);
+  const initialAudioPrefsAppliedRef = useRef(false);
+  const lastNativeVolumeRef = useRef<number | null>(null);
+  const lastNativeMutedRef = useRef<boolean | null>(null);
+  const lastNativeVideoEnabledRef = useRef<boolean | null>(null);
+  const eofFiredRef = useRef(false);
+  const prevNativeEofRef = useRef(false);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const videoEnabledRef = useRef(videoEnabled);
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+  videoEnabledRef.current = videoEnabled;
+
   const initialPlaybackRef = useRef<MediaPlaybackProgress | null>(initialPlayback);
   const latestAudioTrackRef = useRef<string | null>(initialPlayback?.audioTrack ?? null);
   const fallbackDurationRef = useRef(fallbackDurationSeconds);
@@ -168,8 +208,12 @@ export function useVideoEngine({
 
   const onPersistRef = useRef(onPersistProgress);
   const onAbLoopTickRef = useRef(onAbLoopTick);
+  const onEndedRef = useRef(onEnded);
+  const onCueTickRef = useRef(onCueTick);
   onPersistRef.current = onPersistProgress;
   onAbLoopTickRef.current = onAbLoopTick;
+  onEndedRef.current = onEnded;
+  onCueTickRef.current = onCueTick;
 
   const currentAudioLabel = useCallback(
     (audioId: number | null) => {
@@ -200,6 +244,7 @@ export function useVideoEngine({
     qualityResumePosRef.current = null;
     qualityResumePlayRef.current = false;
     setIsPlaying(false);
+    setEofReached(false);
     setCurrentTime(unitInitialPlayback?.positionSeconds ?? 0);
     setDuration(unitInitialPlayback?.durationSeconds || fallbackDurationRef.current || 0);
     setPlaybackRate(unitInitialPlayback?.playbackRate ?? 1.0);
@@ -214,13 +259,30 @@ export function useVideoEngine({
     setSelectedSubtitleTrackId(null);
     initialSeekDoneRef.current = false;
     initialAudioAppliedRef.current = false;
+    initialAudioPrefsAppliedRef.current = false;
+    lastNativeVolumeRef.current = null;
+    lastNativeMutedRef.current = null;
+    lastNativeVideoEnabledRef.current = null;
+    eofFiredRef.current = false;
+    prevNativeEofRef.current = false;
 
     const applyNativeState = (st: NativeVideoState) => {
       if (!active) return;
       if (st.unitUid && st.unitUid !== unitUid) return;
       if (st.error) setError(st.error);
       setIsTorrentStream(st.isTorrentStream);
-      setIsPlaying(st.loaded && !st.paused && !st.eofReached);
+      const nextEof = Boolean(st.eofReached);
+      const nextIsPlaying = st.loaded && !st.paused && !nextEof;
+      setIsPlaying(nextIsPlaying);
+      setEofReached(nextEof);
+      if (nextEof && !prevNativeEofRef.current && !eofFiredRef.current) {
+        eofFiredRef.current = true;
+        onEndedRef.current?.();
+      } else if (!nextEof) {
+        eofFiredRef.current = false;
+      }
+      prevNativeEofRef.current = nextEof;
+
       if (Number.isFinite(st.duration) && st.duration > 0) {
         setDuration(st.duration);
       }
@@ -239,6 +301,53 @@ export function useVideoEngine({
       setLiveSubStart(st.liveSubStart ?? null);
       setLiveSubEnd(st.liveSubEnd ?? null);
 
+      // Apply or synchronize volume, mute, and videoEnabled
+      const stateVideoEnabled = st.videoEnabled ?? true;
+      if (st.loaded && !initialAudioPrefsAppliedRef.current) {
+        initialAudioPrefsAppliedRef.current = true;
+        lastNativeVolumeRef.current = st.volume;
+        lastNativeMutedRef.current = st.muted;
+        lastNativeVideoEnabledRef.current = stateVideoEnabled;
+        if (Number.isFinite(st.volume) && volumeRef.current !== Math.round(st.volume)) {
+          void services
+            .nativeVideoCommand({ type: "setVolume", volume: volumeRef.current })
+            .catch(() => {});
+        }
+        if (mutedRef.current !== st.muted) {
+          void services
+            .nativeVideoCommand({ type: "setMute", muted: mutedRef.current })
+            .catch(() => {});
+        }
+        if (videoEnabledRef.current !== stateVideoEnabled) {
+          void services
+            .nativeVideoCommand({
+              type: "setVideoEnabled",
+              enabled: videoEnabledRef.current,
+            })
+            .catch(() => {});
+        }
+      } else if (initialAudioPrefsAppliedRef.current) {
+        if (Number.isFinite(st.volume) && st.volume !== lastNativeVolumeRef.current) {
+          lastNativeVolumeRef.current = st.volume;
+          const nextVol = clampVolume(st.volume, 150);
+          volumeRef.current = nextVol;
+          setVolumeState(nextVol);
+        }
+        if (st.muted !== lastNativeMutedRef.current) {
+          lastNativeMutedRef.current = st.muted;
+          mutedRef.current = st.muted;
+          setMutedState(st.muted);
+        }
+        if (
+          st.videoEnabled !== undefined &&
+          st.videoEnabled !== lastNativeVideoEnabledRef.current
+        ) {
+          lastNativeVideoEnabledRef.current = st.videoEnabled;
+          videoEnabledRef.current = st.videoEnabled;
+          setVideoEnabledState(st.videoEnabled);
+        }
+      }
+
       // Handle A-B loop inside native mode
       const loopTarget = onAbLoopTickRef.current?.(st.timePos);
       if (loopTarget != null) {
@@ -246,8 +355,10 @@ export function useVideoEngine({
         void services
           .nativeVideoCommand({ type: "seek", seconds: loopTarget })
           .catch(() => {});
+        onCueTickRef.current?.(loopTarget, nextIsPlaying);
       } else {
         setCurrentTime(st.timePos);
+        onCueTickRef.current?.(st.timePos, nextIsPlaying);
       }
 
       // Restore initial playback position, speed & audio track once loaded
@@ -461,6 +572,11 @@ export function useVideoEngine({
     (seconds: number) => {
       const clamped = Math.max(0, duration > 0 ? Math.min(duration, seconds) : seconds);
       setCurrentTime(clamped);
+      if (duration <= 0 || clamped < duration - 0.5) {
+        setEofReached(false);
+        eofFiredRef.current = false;
+        prevNativeEofRef.current = false;
+      }
       if (backend === "libmpv") {
         sendNative({ type: "seek", seconds: clamped });
       } else if (videoRef.current) {
@@ -486,6 +602,46 @@ export function useVideoEngine({
       }
     },
     [backend, sendNative, videoRef],
+  );
+
+  const setVolume = useCallback(
+    (vol: number) => {
+      const maxVol = backend === "libmpv" ? 150 : 100;
+      const clamped = clampVolume(vol, maxVol);
+      volumeRef.current = clamped;
+      setVolumeState(clamped);
+      if (backend === "libmpv") {
+        lastNativeVolumeRef.current = clamped;
+        sendNative({ type: "setVolume", volume: clamped });
+      } else if (videoRef.current) {
+        videoRef.current.volume = Math.max(0, Math.min(1, clamped / 100));
+      }
+    },
+    [backend, sendNative, videoRef],
+  );
+
+  const toggleMute = useCallback(() => {
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMutedState(next);
+    if (backend === "libmpv") {
+      lastNativeMutedRef.current = next;
+      sendNative({ type: "setMute", muted: next });
+    } else if (videoRef.current) {
+      videoRef.current.muted = next;
+    }
+  }, [backend, sendNative, videoRef]);
+
+  const setVideoEnabled = useCallback(
+    (enabled: boolean) => {
+      videoEnabledRef.current = enabled;
+      setVideoEnabledState(enabled);
+      if (backend === "libmpv") {
+        lastNativeVideoEnabledRef.current = enabled;
+        sendNative({ type: "setVideoEnabled", enabled });
+      }
+    },
+    [backend, sendNative],
   );
 
   const setAudioTrack = useCallback(
@@ -598,6 +754,8 @@ export function useVideoEngine({
           setDuration(v.duration);
         }
         v.playbackRate = playbackRate;
+        v.volume = Math.max(0, Math.min(1, volumeRef.current / 100));
+        v.muted = mutedRef.current;
         if (qualityResumePosRef.current != null) {
           const target = qualityResumePosRef.current;
           qualityResumePosRef.current = null;
@@ -624,7 +782,11 @@ export function useVideoEngine({
           initialSeekDoneRef.current = true;
         }
       },
-      onPlay: () => setIsPlaying(true),
+      onPlay: () => {
+        setIsPlaying(true);
+        setEofReached(false);
+        eofFiredRef.current = false;
+      },
       onPause: (v: HTMLVideoElement) => {
         setIsPlaying(false);
         onPersistRef.current(
@@ -636,13 +798,28 @@ export function useVideoEngine({
       },
       onTimeUpdate: (v: HTMLVideoElement) => {
         const t = v.currentTime;
+        const playing = !v.paused && !v.ended;
+        if (duration > 0 && t < duration - 0.5 && eofFiredRef.current) {
+          eofFiredRef.current = false;
+          setEofReached(false);
+        }
         const loopTarget = onAbLoopTickRef.current?.(t);
         if (loopTarget != null) {
           v.currentTime = loopTarget;
           setCurrentTime(loopTarget);
+          onCueTickRef.current?.(loopTarget, playing);
           return;
         }
         setCurrentTime(t);
+        onCueTickRef.current?.(t, playing);
+      },
+      onEnded: () => {
+        setIsPlaying(false);
+        setEofReached(true);
+        if (!eofFiredRef.current) {
+          eofFiredRef.current = true;
+          onEndedRef.current?.();
+        }
       },
     }),
     [duration, playbackRate],
@@ -663,6 +840,10 @@ export function useVideoEngine({
     currentTime,
     duration,
     playbackRate,
+    volume,
+    muted,
+    eofReached,
+    videoEnabled,
     bufferingPercent,
     pausedForCache,
     audioTracks,
@@ -678,6 +859,9 @@ export function useVideoEngine({
     pause,
     seekTo,
     setSpeed,
+    setVolume,
+    toggleMute,
+    setVideoEnabled,
     setConnectQuality,
     setAudioTrack,
     setNativeSubtitleTrack,

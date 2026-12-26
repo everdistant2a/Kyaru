@@ -80,6 +80,10 @@ pub struct NativeChapter {
     pub time: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeVideoState {
@@ -97,6 +101,8 @@ pub struct NativeVideoState {
     pub speed: f64,
     pub volume: f64,
     pub muted: bool,
+    #[serde(default = "default_true")]
+    pub video_enabled: bool,
     pub audio_track_id: Option<i64>,
     pub subtitle_track_id: Option<i64>,
     pub live_sub_text: Option<String>,
@@ -125,6 +131,7 @@ impl Default for NativeVideoState {
             speed: 1.0,
             volume: 100.0,
             muted: false,
+            video_enabled: true,
             audio_track_id: None,
             subtitle_track_id: None,
             live_sub_text: None,
@@ -147,6 +154,7 @@ pub enum NativeVideoCommand {
     SetSpeed { speed: f64 },
     SetVolume { volume: f64 },
     SetMute { muted: bool },
+    SetVideoEnabled { enabled: bool },
     SetAudioTrack { #[serde(rename = "trackId")] track_id: i64 },
     SetSubtitleTrack { #[serde(rename = "trackId")] track_id: Option<i64> },
     Keypress { key: String },
@@ -486,6 +494,7 @@ impl NativeVideoController {
             ("vo", "libmpv"),
             ("hwdec", "auto-safe"),
             ("sub-visibility", "no"),
+            ("sub-auto", "no"),
             ("osc", "no"),
             ("osd-level", osd_level),
             ("keep-open", "yes"),
@@ -789,6 +798,12 @@ impl NativeVideoController {
             NativeVideoCommand::SetMute { muted } => {
                 self.set_prop_string(lib, handle, "mute", if muted { "yes" } else { "no" })?;
             }
+            NativeVideoCommand::SetVideoEnabled { enabled } => {
+                self.set_prop_string(lib, handle, "vid", if enabled { "auto" } else { "no" })?;
+                if let Ok(mut st) = self.inner.state.lock() {
+                    st.video_enabled = enabled;
+                }
+            }
             NativeVideoCommand::SetAudioTrack { track_id } => {
                 let id = track_id.to_string();
                 self.set_prop_string(lib, handle, "aid", &id)?;
@@ -912,6 +927,7 @@ impl NativeVideoController {
             .and_then(|g| g.as_ref().map(Arc::clone));
         if let Some(inst) = inst {
             inst.stream_registry.cancel_all();
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "vid", "auto");
             let _ = self.set_prop_string(&inst.lib, inst.handle, "pause", "yes");
             let _ = self.send_command(&inst.lib, inst.handle, &["stop"]);
         }
@@ -1323,5 +1339,31 @@ mod tests {
         assert!(st.live_sub_end.is_none());
         assert!(st.subtitle_track_id.is_none());
         assert!(st.audio_track_id.is_none());
+    }
+
+    #[test]
+    fn video_enabled_defaults_true_and_deserializes_set_video_enabled_command() {
+        let def = NativeVideoState::default();
+        assert!(def.video_enabled);
+
+        // Legacy JSON missing `videoEnabled` should default to `true`.
+        let mut val = serde_json::to_value(&def).unwrap();
+        val.as_object_mut().unwrap().remove("videoEnabled");
+        let parsed: NativeVideoState = serde_json::from_value(val).unwrap();
+        assert!(parsed.video_enabled);
+
+        let cmd_off: NativeVideoCommand =
+            serde_json::from_str(r#"{"type":"setVideoEnabled","enabled":false}"#).unwrap();
+        assert!(matches!(
+            cmd_off,
+            NativeVideoCommand::SetVideoEnabled { enabled: false }
+        ));
+
+        let cmd_on: NativeVideoCommand =
+            serde_json::from_str(r#"{"type":"setVideoEnabled","enabled":true}"#).unwrap();
+        assert!(matches!(
+            cmd_on,
+            NativeVideoCommand::SetVideoEnabled { enabled: true }
+        ));
     }
 }

@@ -667,6 +667,13 @@ export interface AppServices {
     fileName: string,
     bytes: number[],
   ): Promise<VideoSubtitleTrack>;
+  loadUnitSecondarySubtitles(unitUid: string): Promise<VideoSubtitleTrack | null>;
+  attachUnitSecondarySubtitle(
+    unitUid: string,
+    fileName: string,
+    bytes: Uint8Array,
+  ): Promise<VideoSubtitleTrack>;
+  clearUnitSecondarySubtitles(unitUid: string): Promise<{ ok: boolean }>;
   importLocalVideo(req: LocalVideoImportRequest): Promise<YoutubeImportResult>;
   openExternalUrl(url: string): Promise<void>;
   pickLocalFolder(title?: string): Promise<string | null>;
@@ -1172,6 +1179,9 @@ export interface MediaPlaybackProgress {
   audioTrack?: string | null;
   subtitleOffsetSeconds?: number | null;
   subtitleAssetUri?: string | null;
+  secondarySubtitleTrack?: string | null;
+  secondarySubtitleAssetUri?: string | null;
+  secondarySubtitleOffsetSeconds?: number | null;
 }
 
 export interface UnitReaderProgress {
@@ -2703,6 +2713,7 @@ export interface NativeVideoState {
   liveSubEnd?: number | null;
   tracks: NativeMediaTrack[];
   chapters?: NativeChapter[];
+  videoEnabled?: boolean;
   error: string | null;
 }
 
@@ -2716,6 +2727,7 @@ export type NativeVideoCommand =
   | { type: "setMute"; muted: boolean }
   | { type: "setAudioTrack"; trackId: number }
   | { type: "setSubtitleTrack"; trackId: number | null }
+  | { type: "setVideoEnabled"; enabled: boolean }
   | { type: "keypress"; key: string }
   | { type: "scriptBinding"; name: string }
   | { type: "scriptMessage"; args: string[] }
@@ -3279,11 +3291,14 @@ export interface JimakuInspectArchiveInput {
   fileName: string;
 }
 
+export type SubtitleSlot = "primary" | "secondary";
+
 export interface JimakuDownloadSubtitleInput {
   unitUid: string;
   fileUrl: string;
   fileName: string;
   archiveMember?: string | null;
+  slot?: SubtitleSlot;
 }
 
 export interface MpvPluginsConfig {

@@ -667,6 +667,8 @@ pub fn build_audio_clip_args_str(
         "-map".to_string(),
         format!("0:a:{audio_stream_index}"),
         "-vn".to_string(),
+        "-map_chapters".to_string(),
+        "-1".to_string(),
     ];
     match format {
         CueAudioFormat::Mp3 => {
@@ -738,6 +740,8 @@ pub fn build_animated_avif_args_str(
         "-i".to_string(),
         input_source.to_string(),
         "-an".to_string(),
+        "-map_chapters".to_string(),
+        "-1".to_string(),
         "-vf".to_string(),
         vf,
         "-c:v".to_string(),
@@ -1106,6 +1110,7 @@ mod tests {
         assert!(mp3.contains(&"0:a:1".to_string()));
         assert!(mp3.contains(&"libmp3lame".to_string()));
         assert!(mp3.contains(&"/anime/ep 01; rm -rf.mkv".to_string()));
+        assert!(mp3.windows(2).any(|w| w == ["-map_chapters", "-1"]));
 
         let opus = build_audio_clip_args(
             Path::new("/anime/ep01.mkv"),
@@ -1118,6 +1123,7 @@ mod tests {
         .unwrap();
         assert!(opus.contains(&"libopus".to_string()));
         assert!(opus.contains(&"30.000".to_string()));
+        assert!(opus.windows(2).any(|w| w == ["-map_chapters", "-1"]));
 
         let avif = build_animated_avif_args(
             Path::new("/anime/ep01.mkv"),
@@ -1132,6 +1138,7 @@ mod tests {
         assert!(avif.contains(&"libsvtav1".to_string()));
         assert!(avif.contains(&"6.000".to_string()));
         assert!(avif.iter().any(|a| a.contains("fps=10,scale='min(640,iw)'")));
+        assert!(avif.windows(2).any(|w| w == ["-map_chapters", "-1"]));
     }
 
     #[test]

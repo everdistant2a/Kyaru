@@ -777,6 +777,13 @@ pub fn build_router_with_connect(
                 get(resolve_unit_video_stream_handler),
             )
             .route(
+                "/api/v1/video/units/{unit_uid}/secondary-subtitles",
+                get(load_unit_secondary_subtitles_handler)
+                    .post(attach_unit_secondary_subtitle_handler)
+                    .delete(clear_unit_secondary_subtitles_handler)
+                    .layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            )
+            .route(
                 "/api/v1/video/import/local",
                 post(import_local_video_handler),
             )
@@ -3692,6 +3699,62 @@ async fn attach_unit_subtitle_handler(
         })
         .await?;
     Ok(Json(track))
+}
+
+async fn load_unit_secondary_subtitles_handler(
+    State(state): State<AppState>,
+    Path(unit_uid): Path<String>,
+) -> Result<Json<Option<crate::video::VideoSubtitleTrack>>, ApiError> {
+    let store = state.media_assets.clone();
+    let redact_lan = state.allow_lan;
+    let track = state
+        .db
+        .read(move |conn| {
+            crate::video::get_unit_secondary_subtitles(conn, &store, &unit_uid, redact_lan)
+        })
+        .await?;
+    Ok(Json(track))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachSecondarySubtitlePayload {
+    file_name: String,
+    bytes_base64: String,
+}
+
+async fn attach_unit_secondary_subtitle_handler(
+    State(state): State<AppState>,
+    Path(unit_uid): Path<String>,
+    Json(payload): Json<AttachSecondarySubtitlePayload>,
+) -> Result<Json<crate::video::VideoSubtitleTrack>, ApiError> {
+    use base64::Engine;
+    let trimmed = payload.bytes_base64.trim();
+    if trimmed.len() > 28 * 1024 * 1024 {
+        return Err(ApiError(DbError::Validation(
+            "Subtitle payload exceeds 20 MiB limit".to_string(),
+        )));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| ApiError(DbError::Validation(format!("Invalid base64 subtitle payload: {e}"))))?;
+    let track = crate::video::attach_unit_secondary_subtitle_bytes(
+        &state.db,
+        &state.media_assets,
+        &unit_uid,
+        &payload.file_name,
+        &bytes,
+    )
+    .await?;
+    Ok(Json(track))
+}
+
+async fn clear_unit_secondary_subtitles_handler(
+    State(state): State<AppState>,
+    Path(unit_uid): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::video::clear_unit_secondary_subtitles(&state.db, &unit_uid).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -8720,5 +8783,147 @@ mod tests {
             assert_eq!(body["tokenizedSentences"].as_i64().unwrap(), 1);
         }
         assert_eq!(db.analytics_cache_hits(), comp_hits_before + 1);
+    }
+
+    #[tokio::test]
+    async fn secondary_subtitles_http_endpoints_roundtrip() {
+        use base64::Engine;
+
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
+
+        let unit_uid = db
+            .write(DbPriority::High, |conn| {
+                conn.execute(
+                    "INSERT INTO works (uid, title, variant, category, subcategory, status, tracking_status, language, description, created_at, updated_at, updated_by_device_id)
+                     VALUES ('w-sec-sub', 'Anime Dual Sub', '', 'Watching', 'Anime', 'Active', 'Ongoing', 'Japanese', '', 1, 1, 'dev')",
+                    [],
+                )?;
+                let work_id: i64 = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO units (uid, work_id, work_uid, unit_kind, sort_index, number_label, title, tracking_status, created_at, updated_at, updated_by_device_id)
+                     VALUES ('u-sec-sub', ?1, 'w-sec-sub', 'episode', 1, '1', 'Episode 1', 'Ongoing', 1, 1, 'dev')",
+                    rusqlite::params![work_id],
+                )?;
+                Ok("u-sec-sub".to_string())
+            })
+            .await
+            .unwrap();
+
+        let app = build_router_with_options(
+            db.clone(),
+            WebApiOptions {
+                allow_lan: false,
+                scope: ApiScope::Full,
+            },
+        );
+        let uri = format!("/api/v1/video/units/{unit_uid}/secondary-subtitles");
+
+        // 1. GET before attach -> null
+        let get_empty = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_empty.status(), StatusCode::OK);
+        let empty_val: Option<crate::video::VideoSubtitleTrack> = serde_json::from_slice(
+            &get_empty.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert!(empty_val.is_none());
+
+        // 2. POST base64 SRT payload -> returns parsed track
+        let srt = "1\n00:00:02,000 --> 00:00:04,500\nHello secondary!\n";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(srt.as_bytes());
+        let post_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "fileName": "ep01.en.srt",
+                            "bytesBase64": b64,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_resp.status(), StatusCode::OK);
+        let posted: crate::video::VideoSubtitleTrack = serde_json::from_slice(
+            &post_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(posted.file_name.as_deref(), Some("ep01.en.srt"));
+        assert_eq!(posted.cues.len(), 1);
+        assert_eq!(posted.cues[0].text, "Hello secondary!");
+
+        // 3. GET after attach -> returns track
+        let get_loaded = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_loaded.status(), StatusCode::OK);
+        let loaded: Option<crate::video::VideoSubtitleTrack> = serde_json::from_slice(
+            &get_loaded.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        let loaded = loaded.expect("secondary track should exist");
+        assert_eq!(loaded.cues, posted.cues);
+
+        // 4. DELETE -> { "ok": true }
+        let del_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(&uri)
+                    .header("x-kyaru-api", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        let del_json: serde_json::Value = serde_json::from_slice(
+            &del_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(del_json, serde_json::json!({ "ok": true }));
+
+        // 5. GET after DELETE -> null
+        let get_cleared = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_cleared.status(), StatusCode::OK);
+        let cleared_val: Option<crate::video::VideoSubtitleTrack> = serde_json::from_slice(
+            &get_cleared.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert!(cleared_val.is_none());
     }
 }

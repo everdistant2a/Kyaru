@@ -150,6 +150,8 @@ pub struct JimakuDownloadSubtitleInput {
     pub file_name: String,
     #[serde(default)]
     pub archive_member: Option<String>,
+    #[serde(default)]
+    pub slot: Option<crate::video::SubtitleSlot>,
 }
 
 fn mask_api_key_hint(key: &str) -> Option<String> {
@@ -756,6 +758,19 @@ pub async fn download_and_attach_subtitle(
         )));
     };
 
+    if input.slot == Some(crate::video::SubtitleSlot::Secondary) {
+        let mut track = crate::video::attach_unit_secondary_subtitle_bytes(
+            db,
+            media_assets,
+            &input.unit_uid,
+            &final_name,
+            &final_bytes,
+        )
+        .await?;
+        track.source = Some("jimaku".to_string());
+        return Ok(track);
+    }
+
     let uid = input.unit_uid.clone();
     let store = media_assets.clone();
     let dev = db.device_id().to_string();
@@ -851,5 +866,29 @@ mod tests {
         assert_eq!(files[0].extension, "ass");
         assert!(!files[0].is_archive);
         assert!(files[1].is_archive);
+    }
+
+    #[test]
+    fn deserializes_download_input_slot_field() {
+        let default_in: JimakuDownloadSubtitleInput = serde_json::from_str(
+            r#"{
+                "unitUid": "u-1",
+                "fileUrl": "https://jimaku.cc/entry/1/download/ep1.srt",
+                "fileName": "ep1.srt"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(default_in.slot, None);
+
+        let secondary_in: JimakuDownloadSubtitleInput = serde_json::from_str(
+            r#"{
+                "unitUid": "u-1",
+                "fileUrl": "https://jimaku.cc/entry/1/download/ep1.en.srt",
+                "fileName": "ep1.en.srt",
+                "slot": "secondary"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(secondary_in.slot, Some(crate::video::SubtitleSlot::Secondary));
     }
 }

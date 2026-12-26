@@ -394,6 +394,17 @@ fn merge_playback_progress(
                     .subtitle_asset_uri
                     .clone()
                     .or_else(|| lose.subtitle_asset_uri.clone()),
+                secondary_subtitle_track: win
+                    .secondary_subtitle_track
+                    .clone()
+                    .or_else(|| lose.secondary_subtitle_track.clone()),
+                secondary_subtitle_asset_uri: win
+                    .secondary_subtitle_asset_uri
+                    .clone()
+                    .or_else(|| lose.secondary_subtitle_asset_uri.clone()),
+                secondary_subtitle_offset_seconds: win
+                    .secondary_subtitle_offset_seconds
+                    .or(lose.secondary_subtitle_offset_seconds),
             })
         }
     }

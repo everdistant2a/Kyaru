@@ -812,6 +812,9 @@ impl MediaServerController {
                                 audio_track: None,
                                 subtitle_offset_seconds: None,
                                 subtitle_asset_uri: None,
+                                secondary_subtitle_track: None,
+                                secondary_subtitle_asset_uri: None,
+                                secondary_subtitle_offset_seconds: None,
                             }),
                             updated_at: now,
                             last_opened_at: Some(now),
@@ -1214,6 +1217,15 @@ impl MediaServerController {
                     subtitle_asset_uri: existing_pb
                         .as_ref()
                         .and_then(|p| p.subtitle_asset_uri.clone()),
+                    secondary_subtitle_track: existing_pb
+                        .as_ref()
+                        .and_then(|p| p.secondary_subtitle_track.clone()),
+                    secondary_subtitle_asset_uri: existing_pb
+                        .as_ref()
+                        .and_then(|p| p.secondary_subtitle_asset_uri.clone()),
+                    secondary_subtitle_offset_seconds: existing_pb
+                        .as_ref()
+                        .and_then(|p| p.secondary_subtitle_offset_seconds),
                 });
                 if let Ok(json) = serde_json::to_string(&updated) {
                     let uid_w = unit_uid.to_string();

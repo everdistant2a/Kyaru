@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMockServices } from "../services/mock";
 import type {
   AppServices,
@@ -96,6 +96,8 @@ function makeLibmpvState(overrides: Partial<NativeVideoState> = {}): NativeVideo
 
 afterEach(() => {
   document.documentElement.removeAttribute("data-native-video-active");
+  window.localStorage.clear();
+  vi.useRealTimers();
 });
 
 describe("VideoPlayer (libmpv native underlay & HTML5 fallback)", () => {
@@ -747,3 +749,625 @@ describe("VideoPlayer (libmpv native underlay & HTML5 fallback)", () => {
     expect(setWindowFullscreen).toHaveBeenLastCalledWith(false);
   });
 });
+
+describe("VideoPlayer Watch Tier 1 study controls", () => {
+  const NEXT_UNIT: Unit = {
+    ...SAMPLE_UNIT,
+    uid: "unit-ep-2",
+    sortIndex: 1,
+    numberLabel: "Ep. 2",
+    title: "別に魔法じゃなくたって…",
+  };
+
+  function makeLibmpvHarness(overrides?: {
+    state?: Partial<NativeVideoState>;
+    primaryCues?: Array<{ index: number; startSeconds: number; endSeconds: number; text: string }>;
+    secondaryCues?: Array<{ index: number; startSeconds: number; endSeconds: number; text: string }>;
+  }) {
+    const base = createMockServices();
+    let currentState = makeLibmpvState({
+      timePos: 2.0,
+      duration: 120,
+      paused: false,
+      loaded: true,
+      videoEnabled: true,
+      ...overrides?.state,
+    });
+    let listener: ((s: NativeVideoState) => void) | null = null;
+    const nativeVideoCommand = vi.fn().mockImplementation(async (cmd) => {
+      if (cmd.type === "pause") {
+        currentState = { ...currentState, paused: true };
+      } else if (cmd.type === "play") {
+        currentState = { ...currentState, paused: false };
+      } else if (cmd.type === "togglePause") {
+        currentState = { ...currentState, paused: !currentState.paused };
+      } else if (cmd.type === "setVolume") {
+        currentState = { ...currentState, volume: cmd.volume };
+      } else if (cmd.type === "setMute") {
+        currentState = { ...currentState, muted: cmd.muted };
+      } else if (cmd.type === "setSpeed") {
+        currentState = { ...currentState, speed: cmd.speed };
+      } else if (cmd.type === "setVideoEnabled") {
+        currentState = { ...currentState, videoEnabled: cmd.enabled };
+      } else if (cmd.type === "seek") {
+        currentState = { ...currentState, timePos: cmd.seconds, eofReached: false };
+      }
+      listener?.(currentState);
+      return currentState;
+    });
+
+    const primaryCues = overrides?.primaryCues ?? [
+      { index: 0, startSeconds: 1.0, endSeconds: 4.0, text: "旅の始まり" },
+      { index: 1, startSeconds: 8.0, endSeconds: 11.0, text: "魔王を倒した" },
+    ];
+    const secondaryCues = overrides?.secondaryCues ?? [];
+
+    const services: AppServices = {
+      ...base,
+      getUnitSubtitles: vi.fn().mockResolvedValue({
+        unitUid: SAMPLE_UNIT.uid,
+        subtitleAssetUri: "managed://primary.srt",
+        fileName: "ep1.ja.srt",
+        format: "srt",
+        source: "external",
+        cues: primaryCues,
+      }),
+      loadUnitSecondarySubtitles: vi.fn().mockResolvedValue(
+        secondaryCues.length > 0
+          ? {
+              unitUid: SAMPLE_UNIT.uid,
+              subtitleAssetUri: "managed://secondary.srt",
+              fileName: "ep1.en.srt",
+              format: "srt",
+              source: "external",
+              cues: secondaryCues,
+            }
+          : null,
+      ),
+      getVideoBackendCapabilities: vi.fn().mockResolvedValue({
+        activeBackend: "libmpv",
+        libmpvAvailable: true,
+        libmpvVersion: "2.3",
+        loadedPath: "/usr/lib/libmpv.so.2",
+        surfaceBackend: "gtk-glarea",
+        fallbackReason: null,
+      }),
+      nativeVideoMount: vi.fn().mockResolvedValue(currentState),
+      nativeVideoSetRect: vi.fn().mockResolvedValue(undefined),
+      nativeVideoLoad: vi.fn().mockResolvedValue({
+        unitUid: SAMPLE_UNIT.uid,
+        sourceUri: "/anime/frieren_01.mkv",
+        isTorrentStream: false,
+        state: currentState,
+      }),
+      nativeVideoCommand,
+      nativeVideoUnmount: vi.fn().mockResolvedValue(undefined),
+      subscribeNativeVideoState: vi.fn().mockImplementation(async (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      }),
+    };
+
+    const emit = (patch: Partial<NativeVideoState>) => {
+      currentState = { ...currentState, ...patch };
+      act(() => {
+        listener?.(currentState);
+      });
+    };
+
+    return { services, nativeVideoCommand, emit };
+  }
+
+  it("pauses on lookup and resumes on close via PlaybackHoldSet, but does not auto-resume after manual pause", async () => {
+    const { services, nativeVideoCommand } = makeLibmpvHarness();
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const primaryPill = await screen.findByTestId("video-subtitle-primary");
+    expect(primaryPill.textContent).toContain("旅の始まり");
+
+    // 1. Clicking subtitle pauses playback; closing lookup resumes playback
+    fireEvent.click(primaryPill);
+    await waitFor(() => {
+      expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "pause" });
+    });
+
+    nativeVideoCommand.mockClear();
+    fireEvent.click(screen.getByLabelText("Close lookup"));
+    await waitFor(() => {
+      expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "play" });
+    });
+
+    // 2. Open lookup again, then manually toggle Space -> closing lookup must NOT auto-resume
+    nativeVideoCommand.mockClear();
+    fireEvent.click(screen.getByTestId("video-subtitle-primary"));
+    await waitFor(() => {
+      expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "pause" });
+    });
+
+    fireEvent.keyDown(window, { key: " " });
+    nativeVideoCommand.mockClear();
+    fireEvent.click(screen.getByLabelText("Close lookup"));
+    expect(nativeVideoCommand).not.toHaveBeenCalledWith({ type: "play" });
+  });
+
+  it("renders dual subtitles with secondary default blur obscure and cycles H / Shift+H modes", async () => {
+    const { services } = makeLibmpvHarness({
+      secondaryCues: [
+        { index: 0, startSeconds: 1.0, endSeconds: 4.0, text: "The start of a journey" },
+      ],
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const primary = await screen.findByTestId("video-subtitle-primary");
+    const secondary = await screen.findByTestId("video-subtitle-secondary");
+
+    expect(primary.getAttribute("data-obscure-mode")).toBe("none");
+    expect(secondary.getAttribute("data-obscure-mode")).toBe("blur");
+    expect(secondary.textContent).toContain("The start of a journey");
+
+    // H cycles primary: none -> blur -> hide
+    fireEvent.keyDown(window, { key: "h" });
+    expect(screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode")).toBe("blur");
+    fireEvent.keyDown(window, { key: "h" });
+    expect(screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode")).toBe("hide");
+
+    // Shift+H cycles secondary: blur -> hide -> none
+    fireEvent.keyDown(window, { key: "H", shiftKey: true });
+    expect(screen.getByTestId("video-subtitle-secondary").getAttribute("data-obscure-mode")).toBe("hide");
+    fireEvent.keyDown(window, { key: "H", shiftKey: true });
+    expect(screen.getByTestId("video-subtitle-secondary").getAttribute("data-obscure-mode")).toBe("none");
+  });
+
+  it("auto-pauses at cue end (P), advances cleanly after manual resume, and snaps offset via Align-to-Cue", async () => {
+    const { services, nativeVideoCommand, emit } = makeLibmpvHarness({
+      state: { timePos: 2.0, paused: false },
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+
+    // Enable auto-pause at cue end via P hotkey
+    fireEvent.keyDown(window, { key: "p" });
+    emit({ timePos: 2.5, paused: false });
+    nativeVideoCommand.mockClear();
+
+    // Reaching cue 0 end (4.0 - 0.04 = 3.96) triggers pause
+    emit({ timePos: 3.97, paused: false });
+    await waitFor(() => {
+      expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "pause" });
+    });
+
+    // User manually resumes -> next tick right past cue 0 end does NOT immediately re-pause
+    nativeVideoCommand.mockClear();
+    fireEvent.keyDown(window, { key: " " });
+    emit({ timePos: 4.05, paused: false });
+    expect(nativeVideoCommand).not.toHaveBeenCalledWith({ type: "pause" });
+
+    // Open Subtitles panel and test Align Next Cue at t=5.0 (next cue starts at 8.0 -> +3000ms)
+    emit({ timePos: 5.0, paused: true });
+    fireEvent.click(screen.getByRole("button", { name: /^Subtitles$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Align Next Cue/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("primary-sub-offset-readout").textContent).toBe("+3000 ms");
+      expect(screen.getByTestId("video-subtitle-primary").textContent).toContain("魔王を倒した");
+    });
+  });
+
+  it("controls volume/mute slider, [ / ] speed hotkeys, and Shift+L 3x finite cue loop countdown", async () => {
+    const { services, nativeVideoCommand, emit } = makeLibmpvHarness({
+      state: { timePos: 2.0, paused: false, volume: 100, muted: false, speed: 1 },
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+
+    // Volume slider updates readout and sends setVolume
+    const volSlider = screen.getByLabelText("Volume") as HTMLInputElement;
+    fireEvent.change(volSlider, { target: { value: "125" } });
+    expect(screen.getByTestId("volume-readout").textContent).toBe("125%");
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setVolume", volume: 125 });
+
+    // M hotkey toggles mute
+    fireEvent.keyDown(window, { key: "m" });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setMute", muted: true });
+    expect(screen.getByTestId("volume-readout").textContent).toBe("0%");
+
+    // ] and [ hotkeys adjust playback speed ±0.1×
+    fireEvent.keyDown(window, { key: "]" });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setSpeed", speed: 1.1 });
+    fireEvent.keyDown(window, { key: "[" });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setSpeed", speed: 1 });
+
+    // Shift+L starts 3× finite cue loop and counts down to auto-clear
+    fireEvent.keyDown(window, { key: "L", shiftKey: true });
+    expect(screen.getAllByText("Loop 3×").length).toBeGreaterThan(0);
+
+    emit({ timePos: 4.05, paused: false });
+    await waitFor(() => {
+      expect(screen.getAllByText("Loop 2×").length).toBeGreaterThan(0);
+    });
+    emit({ timePos: 4.05, paused: false });
+    await waitFor(() => {
+      expect(screen.getAllByText("Loop 1×").length).toBeGreaterThan(0);
+    });
+    emit({ timePos: 4.05, paused: false });
+    await waitFor(() => {
+      expect(screen.queryByText(/Loop \d×/)).toBeNull();
+    });
+  });
+
+  it("shows Up Next 5s auto-play countdown on natural episode end with Cancel and Play Now", async () => {
+    const { services, emit } = makeLibmpvHarness({
+      state: { timePos: 118, duration: 120, paused: false, eofReached: false },
+    });
+    const onSelectUnit = vi.fn();
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        nextUnit={NEXT_UNIT}
+        onSelectUnit={onSelectUnit}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("video-backend-badge").textContent).toBe("libmpv");
+    });
+
+    // Natural episode end triggers 5s Up Next card
+    emit({ timePos: 120, eofReached: true, paused: true });
+    expect(await screen.findByTestId("up-next-card")).toBeTruthy();
+    expect(screen.getByTestId("up-next-countdown").textContent).toBe("5s");
+
+    // Cancel dismisses without advancing
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(screen.queryByTestId("up-next-card")).toBeNull();
+    expect(onSelectUnit).not.toHaveBeenCalled();
+
+    // Seek back then hit end again -> Play Now advances immediately
+    emit({ timePos: 100, eofReached: false, paused: false });
+    emit({ timePos: 120, eofReached: true, paused: true });
+    await screen.findByTestId("up-next-card");
+
+    fireEvent.click(screen.getByRole("button", { name: /Play Now/i }));
+    expect(onSelectUnit).toHaveBeenCalledWith(NEXT_UNIT.uid);
+  });
+
+  it("toggles Audio-Only mode with setVideoEnabled(false) and keeps subtitles visible", async () => {
+    const { services, nativeVideoCommand } = makeLibmpvHarness();
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+
+    const audioBtn = screen.getByRole("button", { name: /Audio-only mode/i });
+    fireEvent.click(audioBtn);
+
+    expect(nativeVideoCommand).toHaveBeenCalledWith({
+      type: "setVideoEnabled",
+      enabled: false,
+    });
+    expect(screen.getByTestId("audio-only-stage")).toBeTruthy();
+    expect(screen.getByTestId("video-subtitle-primary").textContent).toContain("旅の始まり");
+  });
+
+  it("attaches a Jimaku subtitle to the Secondary slot without replacing primary subtitles", async () => {
+    const { services } = makeLibmpvHarness();
+    await services.saveJimakuConfig({ apiKey: "jmk_secondary_test_1234" });
+    const downloadSpy = vi.spyOn(services, "downloadJimakuSubtitle");
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="Frieren"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={{ ...SAMPLE_UNIT, numberLabel: "S01E04" }}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+
+    // Open Subtitles panel and launch Jimaku modal targeting Primary, then switch to Secondary
+    fireEvent.click(screen.getByRole("button", { name: /^Subtitles$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Search Jimaku$/i }));
+
+    await screen.findByText("葬送のフリーレン");
+    fireEvent.click(screen.getByRole("button", { name: /^Secondary$/i }));
+    fireEvent.click(screen.getByText("葬送のフリーレン"));
+
+    await screen.findByText("Episode_04_WEBRip.ja.ass");
+    fireEvent.click(screen.getByRole("button", { name: /^Attach$/i }));
+
+    await waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          unitUid: SAMPLE_UNIT.uid,
+          slot: "secondary",
+        }),
+      );
+    });
+
+    // Primary subtitle remains intact while secondary subtitle is attached
+    expect(screen.getByTestId("video-subtitle-primary").textContent).toContain("旅の始まり");
+    expect(screen.getAllByText(/Episode_04_WEBRip\.ja\.ass/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Clear Secondary/i })).toBeTruthy();
+  });
+
+  it("unmutes automatically when dragging the volume slider above 0 while muted", async () => {
+    const { services, nativeVideoCommand } = makeLibmpvHarness({
+      state: { timePos: 2.0, paused: false, volume: 80, muted: false },
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+
+    // Mute via M hotkey -> readout shows 0%
+    fireEvent.keyDown(window, { key: "m" });
+    expect(screen.getByTestId("volume-readout").textContent).toBe("0%");
+    nativeVideoCommand.mockClear();
+
+    // Dragging volume slider to 65 while muted sets volume AND unmutes
+    const volSlider = screen.getByLabelText("Volume") as HTMLInputElement;
+    fireEvent.change(volSlider, { target: { value: "65" } });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setVolume", volume: 65 });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "setMute", muted: false });
+    expect(screen.getByTestId("volume-readout").textContent).toBe("65%");
+  });
+
+  it("aligns lindera token underline UTF-16 offsets across overlapping trimmed primary cues", async () => {
+    const { services } = makeLibmpvHarness({
+      state: { timePos: 2.0, paused: true },
+      primaryCues: [
+        { index: 0, startSeconds: 0.0, endSeconds: 10.0, text: "  第一話  " },
+        { index: 1, startSeconds: 1.0, endSeconds: 5.0, text: " 冒険の終わり" },
+      ],
+    });
+    vi.spyOn(services, "annotateSubtitleCues").mockResolvedValue({
+      cues: [
+        {
+          index: 0,
+          tokens: [
+            {
+              startUtf16: 2,
+              endUtf16: 5,
+              surface: "第一話",
+              headword: "第一話",
+              reading: "だいいちわ",
+              pos: "名詞",
+              kind: "i1_target",
+              lookupCount: 1,
+              occurrenceCount: 1,
+              inAnki: false,
+              lapses: 0,
+              intervalDays: 0,
+              queue: null,
+            },
+          ],
+        },
+        {
+          index: 1,
+          tokens: [
+            {
+              startUtf16: 1,
+              endUtf16: 3,
+              surface: "冒険",
+              headword: "冒険",
+              reading: "ぼうけん",
+              pos: "名詞",
+              kind: "lapsed_anki",
+              lookupCount: 2,
+              occurrenceCount: 5,
+              inAnki: true,
+              lapses: 2,
+              intervalDays: 3,
+              queue: 2,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const primary = await screen.findByTestId("video-subtitle-primary");
+    await waitFor(() => {
+      const spans = primary.querySelectorAll("[data-annotation-kind]");
+      expect(spans).toHaveLength(2);
+      expect(spans[0].textContent).toBe("第一話");
+      expect(spans[0].getAttribute("data-annotation-kind")).toBe("i1_target");
+      expect(spans[1].textContent).toBe("冒険");
+      expect(spans[1].getAttribute("data-annotation-kind")).toBe("lapsed_anki");
+    });
+  });
+
+  it("suppresses synthetic click and dblclick right after touch pointer events on stage", async () => {
+    const { services, nativeVideoCommand } = makeLibmpvHarness();
+    const setWindowFullscreen = vi.spyOn(services, "setWindowFullscreen");
+
+    const { container } = render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await screen.findByTestId("video-subtitle-primary");
+    const stage = container.querySelector(
+      "[data-native-video-cutout='true'] [data-native-video-cutout='true'] [data-native-video-cutout='true']",
+    ) as HTMLElement;
+    expect(stage).toBeTruthy();
+
+    nativeVideoCommand.mockClear();
+    setWindowFullscreen.mockClear();
+
+    // Simulate a touch tap followed immediately by browser-synthesized click & dblclick
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: "touch", clientX: 200, clientY: 150 });
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: "touch", clientX: 200, clientY: 150 });
+    fireEvent.click(stage);
+    fireEvent.doubleClick(stage);
+
+    expect(nativeVideoCommand).not.toHaveBeenCalledWith({ type: "togglePause" });
+    expect(setWindowFullscreen).not.toHaveBeenCalled();
+  });
+
+  it("routes MediaSession pause through PlaybackHoldSet so closing lookup does not auto-resume", async () => {
+    const handlers = new Map<string, MediaSessionActionHandler | null>();
+    const originalMediaSession = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
+    Object.defineProperty(navigator, "mediaSession", {
+      configurable: true,
+      value: {
+        metadata: null,
+        playbackState: "none",
+        setActionHandler: (action: string, handler: MediaSessionActionHandler | null) => {
+          handlers.set(action, handler);
+        },
+        setPositionState: vi.fn(),
+      },
+    });
+
+    try {
+      const { services, nativeVideoCommand } = makeLibmpvHarness();
+
+      render(
+        <VideoPlayer
+          services={services}
+          workUid="work-frieren"
+          workTitle="葬送のフリーレン"
+          workCategory="Watching"
+          workSubcategory="Anime"
+          unit={SAMPLE_UNIT}
+          onSavePlayback={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const primaryPill = await screen.findByTestId("video-subtitle-primary");
+
+      // Open lookup while playing -> pauses via hold
+      fireEvent.click(primaryPill);
+      await waitFor(() => {
+        expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "pause" });
+      });
+
+      // Hardware headset pause fires MediaSession action -> marks manual toggle on holdSet
+      nativeVideoCommand.mockClear();
+      act(() => {
+        handlers.get("pause")?.({ action: "pause" });
+      });
+
+      // Closing lookup must NOT auto-resume
+      fireEvent.click(screen.getByLabelText("Close lookup"));
+      expect(nativeVideoCommand).not.toHaveBeenCalledWith({ type: "play" });
+    } finally {
+      if (originalMediaSession) {
+        Object.defineProperty(navigator, "mediaSession", originalMediaSession);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).mediaSession;
+      }
+    }
+  });
+});
+
+

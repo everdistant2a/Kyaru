@@ -165,6 +165,12 @@ pub struct MediaPlaybackProgress {
     pub subtitle_offset_seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_asset_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_subtitle_track: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_subtitle_asset_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_subtitle_offset_seconds: Option<f64>,
 }
 
 /// Canonical envelope serialized into `units.reader_progress_json`.
@@ -561,6 +567,16 @@ pub fn referenced_managed_asset_uris(conn: &Connection) -> Result<HashSet<String
                 out.insert(trimmed.to_string());
             }
         }
+        if let Some(uri) = progress
+            .playback
+            .as_ref()
+            .and_then(|p| p.secondary_subtitle_asset_uri.as_deref())
+        {
+            let trimmed = uri.trim();
+            if trimmed.starts_with(MANAGED_URI_PREFIX) {
+                out.insert(trimmed.to_string());
+            }
+        }
     }
     Ok(out)
 }
@@ -689,6 +705,7 @@ pub fn sanitize_unit_for_lan(unit: &mut Unit) {
     }
     if unit.reader_progress_json.contains("mokuroAssetUri")
         || unit.reader_progress_json.contains("subtitleAssetUri")
+        || unit.reader_progress_json.contains("secondarySubtitleAssetUri")
     {
         let mut progress = parse_unit_progress(&unit.reader_progress_json);
         let mut changed = false;
@@ -706,6 +723,16 @@ pub fn sanitize_unit_for_lan(unit: &mut Unit) {
             .playback
             .as_mut()
             .and_then(|p| p.subtitle_asset_uri.as_mut())
+        {
+            if is_local_filesystem_uri(uri) {
+                *uri = redact_local_path(uri);
+                changed = true;
+            }
+        }
+        if let Some(uri) = progress
+            .playback
+            .as_mut()
+            .and_then(|p| p.secondary_subtitle_asset_uri.as_mut())
         {
             if is_local_filesystem_uri(uri) {
                 *uri = redact_local_path(uri);
@@ -1771,10 +1798,28 @@ fn validate_unit_reader_progress(
         playback.position_seconds = playback.position_seconds.max(0.0);
         playback.duration_seconds = playback.duration_seconds.max(0.0);
         playback.playback_rate = playback.playback_rate.clamp(0.25, 4.0);
-        // Security invariant: only dedicated subtitle attach/import endpoints may modify subtitleAssetUri.
+        if let Some(sec_off) = playback.secondary_subtitle_offset_seconds {
+            if !sec_off.is_finite() {
+                return Err(DbError::Validation(
+                    "Secondary subtitle offset must be finite".to_string(),
+                ));
+            }
+        }
+        // Security invariant: only dedicated subtitle attach/import/clear endpoints may modify subtitleAssetUri
+        // and secondarySubtitleAssetUri.
         playback.subtitle_asset_uri = existing
             .and_then(|e| e.playback.as_ref())
             .and_then(|p| p.subtitle_asset_uri.clone());
+        playback.secondary_subtitle_asset_uri = existing
+            .and_then(|e| e.playback.as_ref())
+            .and_then(|p| p.secondary_subtitle_asset_uri.clone());
+        if playback.secondary_subtitle_track.is_none()
+            && playback.secondary_subtitle_asset_uri.is_some()
+        {
+            playback.secondary_subtitle_track = existing
+                .and_then(|e| e.playback.as_ref())
+                .and_then(|p| p.secondary_subtitle_track.clone());
+        }
     }
 
     if progress.percent_complete <= 0.0 {

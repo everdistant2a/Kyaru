@@ -1075,4 +1075,61 @@ describe("Milestone 5 backup, OCC CSV & sync workflows", () => {
     ).resolves.toBeNull();
     expect(autoServices.kind).toBe("mock");
   });
+
+  it("manages secondary subtitles independently of primary, routes Jimaku slot, and toggles native videoEnabled", async () => {
+    const services = createMockServices();
+    const unitUid = "unit-fr-2";
+
+    expect(await services.loadUnitSecondarySubtitles(unitUid)).toBeNull();
+
+    const srt = "1\n00:00:01,000 --> 00:00:04,000\nEnglish secondary line\n";
+    const bytes = new TextEncoder().encode(srt);
+    const attached = await services.attachUnitSecondarySubtitle(
+      unitUid,
+      "ep02.en.srt",
+      bytes,
+    );
+    expect(attached.fileName).toBe("ep02.en.srt");
+    expect(attached.cues).toHaveLength(1);
+    expect(attached.cues[0]?.text).toBe("English secondary line");
+
+    const loaded = await services.loadUnitSecondarySubtitles(unitUid);
+    expect(loaded?.fileName).toBe("ep02.en.srt");
+    expect(loaded?.cues[0]?.text).toBe("English secondary line");
+
+    // Primary subtitles remain intact
+    const primary = await services.getUnitSubtitles(unitUid);
+    expect(primary.cues.length).toBeGreaterThan(0);
+    expect(primary.fileName).not.toBe("ep02.en.srt");
+
+    // Clearing secondary removes secondary without clearing primary
+    const cleared = await services.clearUnitSecondarySubtitles(unitUid);
+    expect(cleared.ok).toBe(true);
+    expect(await services.loadUnitSecondarySubtitles(unitUid)).toBeNull();
+    expect((await services.getUnitSubtitles(unitUid)).cues.length).toBeGreaterThan(0);
+
+    // Jimaku download with slot: "secondary" populates secondary slot only
+    const jimakuSec = await services.downloadJimakuSubtitle({
+      unitUid,
+      fileUrl: "https://jimaku.cc/files/ep02.en.ass",
+      fileName: "ep02.en.ass",
+      slot: "secondary",
+    });
+    expect(jimakuSec.fileName).toBe("ep02.en.ass");
+    expect((await services.loadUnitSecondarySubtitles(unitUid))?.fileName).toBe(
+      "ep02.en.ass",
+    );
+
+    // Native video command toggles videoEnabled
+    const disabledState = await services.nativeVideoCommand({
+      type: "setVideoEnabled",
+      enabled: false,
+    });
+    expect(disabledState.videoEnabled).toBe(false);
+    const enabledState = await services.nativeVideoCommand({
+      type: "setVideoEnabled",
+      enabled: true,
+    });
+    expect(enabledState.videoEnabled).toBe(true);
+  });
 });

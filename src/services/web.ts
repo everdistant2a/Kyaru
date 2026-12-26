@@ -84,6 +84,15 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(""));
+}
+
 export function createWebServices(baseUrl = ""): AppServices {
   const api = (path: string) => `${baseUrl}/api/v1${path}`;
 
@@ -1036,6 +1045,31 @@ export function createWebServices(baseUrl = ""): AppServices {
         {
           method: "POST",
           body: JSON.stringify({ fileName, bytes }),
+        },
+      );
+    },
+    loadUnitSecondarySubtitles(unitUid) {
+      return requestJson(
+        api(`/video/units/${encodeURIComponent(unitUid)}/secondary-subtitles`),
+      );
+    },
+    attachUnitSecondarySubtitle(unitUid, fileName, bytes) {
+      return requestJson(
+        api(`/video/units/${encodeURIComponent(unitUid)}/secondary-subtitles`),
+        {
+          method: "POST",
+          body: JSON.stringify({
+            fileName,
+            bytesBase64: uint8ArrayToBase64(bytes),
+          }),
+        },
+      );
+    },
+    clearUnitSecondarySubtitles(unitUid) {
+      return requestJson(
+        api(`/video/units/${encodeURIComponent(unitUid)}/secondary-subtitles`),
+        {
+          method: "DELETE",
         },
       );
     },

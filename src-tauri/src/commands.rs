@@ -1738,6 +1738,52 @@ pub async fn attach_unit_subtitle_bytes_cmd(
 }
 
 #[tauri::command]
+pub async fn load_unit_secondary_subtitles_cmd(
+    db: State<'_, DbHandle>,
+    media_store: State<'_, crate::media_assets::MediaAssetStore>,
+    unit_uid: String,
+) -> Result<Option<crate::video::VideoSubtitleTrack>, DbError> {
+    crate::video::load_unit_secondary_subtitles(db.inner(), media_store.inner(), &unit_uid).await
+}
+
+#[tauri::command]
+pub async fn attach_unit_secondary_subtitle_cmd(
+    db: State<'_, DbHandle>,
+    media_store: State<'_, crate::media_assets::MediaAssetStore>,
+    unit_uid: String,
+    file_name: String,
+    bytes_base64: String,
+) -> Result<crate::video::VideoSubtitleTrack, DbError> {
+    use base64::Engine;
+    let trimmed = bytes_base64.trim();
+    if trimmed.len() > 28 * 1024 * 1024 {
+        return Err(DbError::Validation(
+            "Subtitle payload exceeds 20 MiB limit".to_string(),
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| DbError::Validation(format!("Invalid base64 subtitle payload: {e}")))?;
+    crate::video::attach_unit_secondary_subtitle_bytes(
+        db.inner(),
+        media_store.inner(),
+        &unit_uid,
+        &file_name,
+        &bytes,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_unit_secondary_subtitles_cmd(
+    db: State<'_, DbHandle>,
+    unit_uid: String,
+) -> Result<serde_json::Value, DbError> {
+    crate::video::clear_unit_secondary_subtitles(db.inner(), &unit_uid).await?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+#[tauri::command]
 pub async fn import_local_video_cmd(
     db: State<'_, DbHandle>,
     media_store: State<'_, crate::media_assets::MediaAssetStore>,

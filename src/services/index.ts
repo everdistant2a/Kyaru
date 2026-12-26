@@ -435,6 +435,21 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.attachUnitSubtitleBytes(unitUid, fileName, bytes);
       }),
+    loadUnitSecondarySubtitles: (unitUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.loadUnitSecondarySubtitles(unitUid);
+      }),
+    attachUnitSecondarySubtitle: (unitUid, fileName, bytes) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.attachUnitSecondarySubtitle(unitUid, fileName, bytes);
+      }),
+    clearUnitSecondarySubtitles: (unitUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.clearUnitSecondarySubtitles(unitUid);
+      }),
     importLocalVideo: (req) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

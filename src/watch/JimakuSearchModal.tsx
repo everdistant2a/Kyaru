@@ -23,6 +23,7 @@ import type {
   JimakuEntry,
   JimakuFile,
   JimakuTestResult,
+  SubtitleSlot,
   VideoSubtitleTrack,
 } from "../services/types";
 
@@ -32,7 +33,9 @@ interface JimakuSearchModalProps {
   workTitle: string;
   unitLabel?: string | null;
   initialAnilistId?: number | null;
-  onAttached: (track: VideoSubtitleTrack) => void;
+  defaultSlot?: SubtitleSlot;
+  allowSlotChoice?: boolean;
+  onAttached: (track: VideoSubtitleTrack, slot?: SubtitleSlot) => void;
   onClose: () => void;
 }
 
@@ -71,11 +74,14 @@ export function JimakuSearchModal({
   workTitle,
   unitLabel,
   initialAnilistId,
+  defaultSlot = "primary",
+  allowSlotChoice = false,
   onAttached,
   onClose,
 }: JimakuSearchModalProps) {
   const initialEp = extractEpisodeNumberFromLabel(unitLabel);
 
+  const [targetSlot, setTargetSlot] = useState<SubtitleSlot>(defaultSlot);
   const [config, setConfig] = useState<JimakuConfigSummary | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [editingKey, setEditingKey] = useState(false);
@@ -113,6 +119,10 @@ export function JimakuSearchModal({
   const [error, setError] = useState<string | null>(null);
 
   const initialSearchDoneRef = useRef(false);
+
+  useEffect(() => {
+    setTargetSlot(defaultSlot);
+  }, [defaultSlot]);
 
   const runSearch = useCallback(
     async (opts?: {
@@ -271,8 +281,9 @@ export function JimakuSearchModal({
         fileUrl: file.url,
         fileName: file.name,
         archiveMember: archiveMember ?? null,
+        slot: targetSlot,
       });
-      onAttached(track);
+      onAttached(track, targetSlot);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -328,6 +339,38 @@ export function JimakuSearchModal({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {allowSlotChoice && (
+              <div
+                role="group"
+                aria-label="Subtitle target slot"
+                className="inline-flex overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={targetSlot === "primary"}
+                  onClick={() => setTargetSlot("primary")}
+                  className={`rounded-full px-2.5 py-0.5 font-medium transition cursor-pointer ${
+                    targetSlot === "primary"
+                      ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                      : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                  }`}
+                >
+                  Primary
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={targetSlot === "secondary"}
+                  onClick={() => setTargetSlot("secondary")}
+                  className={`rounded-full px-2.5 py-0.5 font-medium transition cursor-pointer ${
+                    targetSlot === "secondary"
+                      ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                      : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                  }`}
+                >
+                  Secondary
+                </button>
+              </div>
+            )}
             {config?.hasApiKey && (
               <button
                 type="button"

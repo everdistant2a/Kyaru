@@ -210,6 +210,11 @@ export function createMockServices(): AppServices {
   const nowMs = Date.now();
   let uidSeq = 100;
   let mockWindowFullscreen = false;
+  let mockVideoEnabled = true;
+  const mockSecondarySubtitlesByUnit = new Map<
+    string,
+    import("./types").VideoSubtitleTrack
+  >();
   const nextUid = (prefix: string) => makeUid(prefix, ++uidSeq);
 
   // Per-instance Kyaru Connect mock state
@@ -6789,6 +6794,7 @@ export function createMockServices(): AppServices {
       if (u) {
         const prog = parseUnitReaderProgress(u.readerProgressJson);
         prog.playback = {
+          ...prog.playback,
           positionSeconds: prog.playback?.positionSeconds ?? 0,
           durationSeconds: prog.playback?.durationSeconds ?? u.durationSeconds ?? 1440,
           playbackRate: prog.playback?.playbackRate ?? 1.0,
@@ -6798,6 +6804,50 @@ export function createMockServices(): AppServices {
         u.readerProgressJson = JSON.stringify(prog);
       }
       return track;
+    },
+    async loadUnitSecondarySubtitles(unitUid) {
+      return mockSecondarySubtitlesByUnit.get(unitUid) ?? null;
+    },
+    async attachUnitSecondarySubtitle(unitUid, fileName, bytes) {
+      const rawText = new TextDecoder("utf-8").decode(bytes);
+      const ext = fileName.split(".").pop()?.toLowerCase() ?? "srt";
+      const cues = parseSubtitleText(rawText, ext);
+      const track: import("./types").VideoSubtitleTrack = {
+        unitUid,
+        subtitleAssetUri: `managed://mock-secondary-${Date.now()}.${ext}`,
+        fileName,
+        format: ext,
+        cues,
+      };
+      mockSecondarySubtitlesByUnit.set(unitUid, track);
+      const u = units.get(unitUid);
+      if (u) {
+        const prog = parseUnitReaderProgress(u.readerProgressJson);
+        prog.playback = {
+          ...prog.playback,
+          positionSeconds: prog.playback?.positionSeconds ?? 0,
+          durationSeconds: prog.playback?.durationSeconds ?? u.durationSeconds ?? 1440,
+          playbackRate: prog.playback?.playbackRate ?? 1.0,
+          secondarySubtitleTrack: fileName,
+          secondarySubtitleAssetUri: track.subtitleAssetUri,
+        };
+        u.readerProgressJson = JSON.stringify(prog);
+      }
+      return track;
+    },
+    async clearUnitSecondarySubtitles(unitUid) {
+      mockSecondarySubtitlesByUnit.delete(unitUid);
+      const u = units.get(unitUid);
+      if (u) {
+        const prog = parseUnitReaderProgress(u.readerProgressJson);
+        if (prog.playback) {
+          delete prog.playback.secondarySubtitleTrack;
+          delete prog.playback.secondarySubtitleAssetUri;
+          delete prog.playback.secondarySubtitleOffsetSeconds;
+          u.readerProgressJson = JSON.stringify(prog);
+        }
+      }
+      return { ok: true };
     },
     async importLocalVideo(req) {
       const fileName = req.videoPath.split(/[/\\]/).pop() ?? "episode.mp4";
@@ -7532,6 +7582,7 @@ export function createMockServices(): AppServices {
         subtitleTrackId: null,
         liveSubText: null,
         tracks: [],
+        videoEnabled: mockVideoEnabled,
         error: null,
       };
     },
@@ -7546,7 +7597,10 @@ export function createMockServices(): AppServices {
         state: await this.nativeVideoMount({ x: 0, y: 0, width: 640, height: 360, dpr: 1 }),
       };
     },
-    async nativeVideoCommand() {
+    async nativeVideoCommand(command) {
+      if (command.type === "setVideoEnabled") {
+        mockVideoEnabled = command.enabled;
+      }
       return this.nativeVideoMount({ x: 0, y: 0, width: 640, height: 360, dpr: 1 });
     },
     async nativeVideoUnmount() {
@@ -8531,15 +8585,33 @@ export function createMockServices(): AppServices {
         ? input.archiveMember.split("/").pop() || input.fileName
         : input.fileName;
       const ext = resolvedName.split(".").pop()?.toLowerCase() ?? "ass";
+      const isSecondary = input.slot === "secondary";
       const track: import("./types").VideoSubtitleTrack = {
         unitUid: input.unitUid,
-        subtitleAssetUri: `managed://mock-jimaku-${input.unitUid}.${ext}`,
+        subtitleAssetUri: `managed://mock-jimaku-${isSecondary ? "secondary-" : ""}${input.unitUid}.${ext}`,
         fileName: resolvedName,
         format: ext,
         source: "jimaku",
         cues: DEFAULT_MOCK_VIDEO_CUES,
       };
-      mockSubtitlesByUnit.set(input.unitUid, track);
+      if (isSecondary) {
+        mockSecondarySubtitlesByUnit.set(input.unitUid, track);
+        const u = units.get(input.unitUid);
+        if (u) {
+          const prog = parseUnitReaderProgress(u.readerProgressJson);
+          prog.playback = {
+            ...prog.playback,
+            positionSeconds: prog.playback?.positionSeconds ?? 0,
+            durationSeconds: prog.playback?.durationSeconds ?? u.durationSeconds ?? 1440,
+            playbackRate: prog.playback?.playbackRate ?? 1.0,
+            secondarySubtitleTrack: resolvedName,
+            secondarySubtitleAssetUri: track.subtitleAssetUri,
+          };
+          u.readerProgressJson = JSON.stringify(prog);
+        }
+      } else {
+        mockSubtitlesByUnit.set(input.unitUid, track);
+      }
       return track;
     },
     async getMpvPluginsOverview() {

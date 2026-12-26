@@ -420,6 +420,12 @@ pub fn sanitize_reader_progress_for_sync(raw_json: &str) -> String {
                 changed = true;
             }
         }
+        if let Some(ref uri) = playback.secondary_subtitle_asset_uri {
+            if !is_portable_stream_uri(uri) {
+                playback.secondary_subtitle_asset_uri = None;
+                changed = true;
+            }
+        }
     }
     if changed {
         serde_json::to_string(&progress).unwrap_or_else(|_| raw_json.to_string())
@@ -428,13 +434,16 @@ pub fn sanitize_reader_progress_for_sync(raw_json: &str) -> String {
     }
 }
 
-/// Preserves existing local `mokuroAssetUri` / `subtitleAssetUri` bindings when materializing
-/// synced `reader_progress_json` onto a unit that already has local sidecar bindings.
+/// Preserves existing local `mokuroAssetUri` / `subtitleAssetUri` / `secondarySubtitleAssetUri`
+/// bindings when materializing synced `reader_progress_json` onto a unit that already has local sidecar bindings.
 fn preserve_local_sidecar_uris(existing_json: Option<&str>, incoming_json: &str) -> String {
     let Some(existing) = existing_json else {
         return incoming_json.to_string();
     };
-    if !existing.contains("mokuroAssetUri") && !existing.contains("subtitleAssetUri") {
+    if !existing.contains("mokuroAssetUri")
+        && !existing.contains("subtitleAssetUri")
+        && !existing.contains("secondarySubtitleAssetUri")
+    {
         return incoming_json.to_string();
     }
     let existing_prog = crate::media_assets::parse_unit_progress(existing);
@@ -452,7 +461,14 @@ fn preserve_local_sidecar_uris(existing_json: Option<&str>, incoming_json: &str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    if existing_mokuro.is_none() && existing_sub.is_none() {
+    let existing_secondary_sub = existing_prog
+        .playback
+        .as_ref()
+        .and_then(|p| p.secondary_subtitle_asset_uri.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if existing_mokuro.is_none() && existing_sub.is_none() && existing_secondary_sub.is_none() {
         return incoming_json.to_string();
     }
 
@@ -495,6 +511,19 @@ fn preserve_local_sidecar_uris(existing_json: Option<&str>, incoming_json: &str)
                 .is_none_or(|s| s.is_empty())
             {
                 playback.subtitle_asset_uri = Some(sub_uri);
+                changed = true;
+            }
+        }
+    }
+    if let Some(sec_sub_uri) = existing_secondary_sub {
+        if let Some(ref mut playback) = incoming_prog.playback {
+            if playback
+                .secondary_subtitle_asset_uri
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|s| s.is_empty())
+            {
+                playback.secondary_subtitle_asset_uri = Some(sec_sub_uri);
                 changed = true;
             }
         }

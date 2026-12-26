@@ -11,6 +11,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Headphones,
   Loader2,
   Maximize,
   Minimize,
@@ -29,8 +30,10 @@ import {
   Subtitles,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   Upload,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { DictionaryPopup } from "../dictionary/DictionaryPopup";
@@ -38,6 +41,7 @@ import {
   extractTextAtPoint,
   matchesDictionaryHoverTrigger,
 } from "../dictionary/triggerScan";
+import { CoverImage } from "../library/CoverImage";
 import { formatTimestampSeconds } from "../reader/progress";
 import type {
   AppServices,
@@ -50,6 +54,7 @@ import type {
   MpvPluginsOverview,
   ScreenshotMode,
   SubtitleCue,
+  SubtitleSlot,
   SubtitleTokenAnnotation,
   Unit,
   VideoSubtitleTrack,
@@ -58,8 +63,35 @@ import type {
 import { formatCueRangeLabel, resolveCueTiming } from "./cueTiming";
 import { JimakuSearchModal } from "./JimakuSearchModal";
 import { keyboardEventToMpvKey } from "./mpvKeyMap";
+import { PlaybackHoldSet } from "./playbackHoldSet";
+import { useMediaSession } from "./useMediaSession";
+import { useTouchGestures } from "./useTouchGestures";
 import { useVideoEngine } from "./useVideoEngine";
+import { VideoSubtitleOverlay } from "./VideoSubtitleOverlay";
 import { VirtualizedTranscriptSidebar } from "./VirtualizedTranscriptSidebar";
+import {
+  loadWatchDevicePrefs,
+  loadWatchPortablePrefs,
+  saveWatchDevicePrefs,
+  saveWatchPortablePrefs,
+  type SecondarySubtitleAnchor,
+  type SubtitleObscureMode,
+  type TouchDoubleTapAction,
+  type WatchDevicePrefs,
+  type WatchPortablePrefs,
+} from "./watchPreferences";
+
+const SPEED_PRESETS = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2] as const;
+const OBSCURE_MODES: readonly SubtitleObscureMode[] = ["none", "blur", "hide"];
+
+function nextObscureMode(mode: SubtitleObscureMode): SubtitleObscureMode {
+  return OBSCURE_MODES[(OBSCURE_MODES.indexOf(mode) + 1) % OBSCURE_MODES.length];
+}
+
+function formatSpeedLabel(rate: number): string {
+  const fixed = rate.toFixed(2);
+  return `${fixed.endsWith("0") ? fixed.slice(0, -1) : fixed}×`;
+}
 
 export interface VideoPlayerProps {
   services: AppServices;
@@ -95,24 +127,68 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
+  const secondarySubFileInputRef = useRef<HTMLInputElement | null>(null);
   const subOverlayRef = useRef<HTMLDivElement | null>(null);
   const lastHoverScanRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
   const seenCuesRef = useRef<Set<string>>(new Set());
   const inFlightCuesRef = useRef<Set<string>>(new Set());
-  const pausedByLookupRef = useRef(false);
+  const holdSetRef = useRef<PlaybackHoldSet>(new PlaybackHoldSet());
   const autoSelectedNativeSubRef = useRef<string | null>(null);
   const autoExtractedUnitRef = useRef<string | null>(null);
   const userChoseSubRef = useRef(false);
   const lastHeartbeatAtRef = useRef<number | null>(null);
+  const lastAutoPausedCueIdxRef = useRef<number | null>(null);
+  const activePlayingCueIdxRef = useRef<number | null>(null);
+  const replayPauseCueIdxRef = useRef<number | null>(null);
+  const savedRateBeforeLongPressRef = useRef<number | null>(null);
+  const lastTouchAtRef = useRef(0);
+
+  const [portablePrefs, setPortablePrefs] = useState<WatchPortablePrefs>(() =>
+    loadWatchPortablePrefs(),
+  );
+  const [devicePrefs, setDevicePrefs] = useState<WatchDevicePrefs>(() =>
+    loadWatchDevicePrefs(),
+  );
+  const portablePrefsRef = useRef(portablePrefs);
+  portablePrefsRef.current = portablePrefs;
+
+  const updatePortablePrefs = useCallback((patch: Partial<WatchPortablePrefs>) => {
+    setPortablePrefs((prev) => {
+      const next = { ...prev, ...patch };
+      portablePrefsRef.current = next;
+      saveWatchPortablePrefs(next);
+      return next;
+    });
+  }, []);
+
+  const updateDevicePrefs = useCallback((patch: Partial<WatchDevicePrefs>) => {
+    setDevicePrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveWatchDevicePrefs(next);
+      return next;
+    });
+  }, []);
 
   const [subTrack, setSubTrack] = useState<VideoSubtitleTrack | null>(null);
+  const [secondarySubTrack, setSecondarySubTrack] =
+    useState<VideoSubtitleTrack | null>(null);
   const [subsHydrated, setSubsHydrated] = useState(false);
+  const subsHydratedRef = useRef(subsHydrated);
+  subsHydratedRef.current = subsHydrated;
   const [subError, setSubError] = useState<string | null>(null);
   const [uploadingSub, setUploadingSub] = useState(false);
+  const [uploadingSecondarySub, setUploadingSecondarySub] = useState(false);
   const [showJimakuSearch, setShowJimakuSearch] = useState(false);
+  const [jimakuDefaultSlot, setJimakuDefaultSlot] =
+    useState<SubtitleSlot>("primary");
   const [showMpvPluginsBar, setShowMpvPluginsBar] = useState(false);
   const [mpvPlugins, setMpvPlugins] = useState<MpvPluginsOverview | null>(null);
   const [extractingTrackId, setExtractingTrackId] = useState<number | null>(null);
+  const [extractingSecondaryTrackId, setExtractingSecondaryTrackId] = useState<
+    number | null
+  >(null);
+  const [selectedSecondaryEmbeddedId, setSelectedSecondaryEmbeddedId] =
+    useState<string>("");
   const isMediaServerUnit = Boolean(
     unit.mediaAssetUri?.startsWith("kyaru-mediaserver://"),
   );
@@ -132,8 +208,17 @@ export function VideoPlayer({
   const initialPosForMediaServerRef = useRef(
     initialPlayback?.positionSeconds ?? 0,
   );
+  const initialSubOffsetSecRef = useRef(
+    initialPlayback?.subtitleOffsetSeconds ?? 0,
+  );
+  const initialSecondarySubOffsetSecRef = useRef(
+    initialPlayback?.secondarySubtitleOffsetSeconds ?? 0,
+  );
   const unitUpdatedAtRef = useRef(unit.updatedAt || 0);
   initialPosForMediaServerRef.current = initialPlayback?.positionSeconds ?? 0;
+  initialSubOffsetSecRef.current = initialPlayback?.subtitleOffsetSeconds ?? 0;
+  initialSecondarySubOffsetSecRef.current =
+    initialPlayback?.secondarySubtitleOffsetSeconds ?? 0;
   unitUpdatedAtRef.current = unit.updatedAt || 0;
   const [dictConfig, setDictConfig] = useState<DictionaryConfig | null>(null);
   const [miningSettings, setMiningSettings] = useState<WatchMiningSettings>({
@@ -158,8 +243,14 @@ export function VideoPlayer({
   const [subOffsetMs, setSubOffsetMs] = useState(
     Math.round((initialPlayback?.subtitleOffsetSeconds ?? 0) * 1000),
   );
-  const [subFontSize, setSubFontSize] = useState(22);
-  const [autoPauseOnLookup, setAutoPauseOnLookup] = useState(true);
+  const [secondarySubOffsetMs, setSecondarySubOffsetMs] = useState(
+    Math.round((initialPlayback?.secondarySubtitleOffsetSeconds ?? 0) * 1000),
+  );
+  const subOffsetMsRef = useRef(subOffsetMs);
+  const secondarySubOffsetMsRef = useRef(secondarySubOffsetMs);
+  subOffsetMsRef.current = subOffsetMs;
+  secondarySubOffsetMsRef.current = secondarySubOffsetMs;
+
   const [showSubSettings, setShowSubSettings] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
   const [transcriptQuery, setTranscriptQuery] = useState("");
@@ -167,6 +258,14 @@ export function VideoPlayer({
   const [oscActive, setOscActive] = useState(true);
   const [hoveringOsc, setHoveringOsc] = useState(false);
   const [cursorActive, setCursorActive] = useState(true);
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const [brightness, setBrightness] = useState(1);
+  const [coverArtworkUrl, setCoverArtworkUrl] = useState<string | null>(null);
+  const [isPortraitStudy, setIsPortraitStudy] = useState(() =>
+    typeof window !== "undefined"
+      ? window.innerWidth < 768 && window.innerHeight > window.innerWidth
+      : false,
+  );
   const isFullscreenRef = useRef(false);
   const oscActiveRef = useRef(true);
   const hoveringOscRef = useRef(false);
@@ -182,10 +281,14 @@ export function VideoPlayer({
   oscActiveRef.current = oscActive;
   hoveringOscRef.current = hoveringOsc;
 
-  // A-B Loop & Multi-cue selection
-  const [abLoop, setAbLoop] = useState<{ start: number; end: number } | null>(
-    null,
-  );
+  // A-B Loop (infinite or finite N×) & Multi-cue selection
+  const [abLoop, setAbLoop] = useState<{
+    start: number;
+    end: number;
+    remaining: number | null;
+  } | null>(null);
+  const abLoopRef = useRef(abLoop);
+  abLoopRef.current = abLoop;
   const [selectedRange, setSelectedRange] = useState<{
     startIdx: number;
     endIdx: number;
@@ -222,6 +325,13 @@ export function VideoPlayer({
   const onLiveStatsRef = useRef(onLiveStats);
   onLiveStatsRef.current = onLiveStats;
 
+  const cuesRef = useRef<SubtitleCue[]>([]);
+  const isPlayingRef = useRef(false);
+  const eofReachedRef = useRef(false);
+  const playbackRateRef = useRef(1);
+  const enginePauseRef = useRef<() => void>(() => {});
+  const enginePlayRef = useRef<() => void>(() => {});
+
   const persistProgress = useCallback(
     (
       pos: number,
@@ -229,8 +339,10 @@ export function VideoPlayer({
       rate: number,
       offsetMs: number,
       audioTrack?: string | null,
+      secOffsetMs?: number,
     ) => {
       const pct = dur > 0 ? Math.min(100, (pos / dur) * 100) : 0;
+      const resolvedSecOffsetMs = secOffsetMs ?? secondarySubOffsetMsRef.current;
       onSavePlaybackRef.current(
         {
           positionSeconds: pos,
@@ -241,14 +353,29 @@ export function VideoPlayer({
           subtitleOffsetSeconds: offsetMs / 1000,
           subtitleAssetUri:
             subTrack?.subtitleAssetUri ?? initialPlayback?.subtitleAssetUri ?? null,
+          secondarySubtitleTrack: subsHydratedRef.current
+            ? secondarySubTrack?.fileName ?? null
+            : secondarySubTrack?.fileName ??
+              initialPlayback?.secondarySubtitleTrack ??
+              null,
+          secondarySubtitleAssetUri: subsHydratedRef.current
+            ? secondarySubTrack?.subtitleAssetUri ?? null
+            : secondarySubTrack?.subtitleAssetUri ??
+              initialPlayback?.secondarySubtitleAssetUri ??
+              null,
+          secondarySubtitleOffsetSeconds: resolvedSecOffsetMs / 1000,
         },
         pct,
       );
     },
     [
       initialPlayback?.audioTrack,
+      initialPlayback?.secondarySubtitleAssetUri,
+      initialPlayback?.secondarySubtitleTrack,
       initialPlayback?.subtitleAssetUri,
       initialPlayback?.subtitleTrack,
+      secondarySubTrack?.fileName,
+      secondarySubTrack?.subtitleAssetUri,
       subTrack?.fileName,
       subTrack?.subtitleAssetUri,
     ],
@@ -258,17 +385,117 @@ export function VideoPlayer({
     unit.mediaAssetUri?.startsWith("kyaru-connect://"),
   );
 
+  const handleAbLoopTick = useCallback((t: number): number | null => {
+    const loop = abLoopRef.current;
+    if (!loop || t < loop.end) return null;
+    if (loop.remaining === null) {
+      return loop.start;
+    }
+    if (loop.remaining > 1) {
+      const next = { ...loop, remaining: loop.remaining - 1 };
+      abLoopRef.current = next;
+      setAbLoop(next);
+      return loop.start;
+    }
+    abLoopRef.current = null;
+    setAbLoop(null);
+    return null;
+  }, []);
+
+  const handleCueTick = useCallback((t: number, playing: boolean) => {
+    if (!playing) return;
+    const list = cuesRef.current;
+    if (list.length === 0) return;
+    const adjT = t + subOffsetMsRef.current / 1000;
+
+    // One-shot Replay-and-Pause (Shift+R)
+    if (replayPauseCueIdxRef.current !== null) {
+      const target = list.find((c) => c.index === replayPauseCueIdxRef.current);
+      if (target && adjT >= target.endSeconds - 0.04) {
+        replayPauseCueIdxRef.current = null;
+        lastAutoPausedCueIdxRef.current = target.index;
+        holdSetRef.current.acquire("cue_end_pause", {
+          isPlaying: true,
+          isAtNaturalEnd: eofReachedRef.current,
+        });
+        enginePauseRef.current();
+      }
+      return;
+    }
+
+    // Continuous Auto-Pause at Cue End (yields to active cue loops)
+    if (!portablePrefsRef.current.autoPauseAtCueEnd || abLoopRef.current) {
+      return;
+    }
+
+    const currentInside = list.find(
+      (c) => adjT >= c.startSeconds && adjT < c.endSeconds - 0.04,
+    );
+    if (currentInside) {
+      activePlayingCueIdxRef.current = currentInside.index;
+      if (
+        lastAutoPausedCueIdxRef.current !== null &&
+        lastAutoPausedCueIdxRef.current !== currentInside.index
+      ) {
+        lastAutoPausedCueIdxRef.current = null;
+      }
+      return;
+    }
+
+    const endingCue =
+      (activePlayingCueIdxRef.current !== null
+        ? list.find(
+            (c) =>
+              c.index === activePlayingCueIdxRef.current &&
+              adjT >= c.endSeconds - 0.04,
+          )
+        : undefined) ??
+      list.find(
+        (c) =>
+          adjT >= Math.max(c.startSeconds, c.endSeconds - 0.04) &&
+          adjT <= c.endSeconds + 0.5,
+      );
+
+    if (endingCue && lastAutoPausedCueIdxRef.current !== endingCue.index) {
+      lastAutoPausedCueIdxRef.current = endingCue.index;
+      activePlayingCueIdxRef.current = null;
+      holdSetRef.current.acquire("cue_end_pause", {
+        isPlaying: true,
+        isAtNaturalEnd: eofReachedRef.current,
+      });
+      enginePauseRef.current();
+    }
+  }, []);
+
+  const handleVideoEnded = useCallback(() => {
+    if (nextUnit && onSelectUnit && portablePrefsRef.current.upNextAutoPlay) {
+      setUpNextCountdown(5);
+    }
+  }, [nextUnit, onSelectUnit]);
+
   const engine = useVideoEngine({
     services,
     unitUid: unit.uid,
     isConnectUnit,
     initialPlayback,
     fallbackDurationSeconds: unit.durationSeconds || 0,
+    initialVolume: devicePrefs.volume,
+    initialMuted: devicePrefs.muted,
+    initialVideoEnabled: !devicePrefs.audioOnlyMode,
     stageRef,
     videoRef,
     onPersistProgress: (pos, dur, rate, audioTrack) =>
-      persistProgress(pos, dur, rate, subOffsetMs, audioTrack),
-    onAbLoopTick: (t) => (abLoop && t >= abLoop.end ? abLoop.start : null),
+      persistProgress(
+        pos,
+        dur,
+        rate,
+        subOffsetMsRef.current,
+        audioTrack,
+        secondarySubOffsetMsRef.current,
+      ),
+    onAbLoopTick: handleAbLoopTick,
+    onEnded: handleVideoEnded,
+    onCueTick: handleCueTick,
   });
 
   const {
@@ -285,6 +512,10 @@ export function VideoPlayer({
     currentTime,
     duration,
     playbackRate,
+    volume,
+    muted,
+    eofReached,
+    videoEnabled,
     bufferingPercent,
     pausedForCache,
     audioTracks,
@@ -298,8 +529,11 @@ export function VideoPlayer({
     togglePlayPause: engineTogglePlayPause,
     play: enginePlay,
     pause: enginePause,
-    seekTo,
+    seekTo: engineSeekTo,
     setSpeed,
+    setVolume: engineSetVolume,
+    toggleMute: engineToggleMute,
+    setVideoEnabled: engineSetVideoEnabled,
     setConnectQuality,
     setAudioTrack,
     setNativeSubtitleTrack,
@@ -309,13 +543,94 @@ export function VideoPlayer({
     html5Handlers,
   } = engine;
 
-  // Load external subtitles + DictionaryConfig + WatchMiningSettings + MPV plugins per unit
+  isPlayingRef.current = isPlaying;
+  eofReachedRef.current = eofReached;
+  playbackRateRef.current = playbackRate;
+  enginePauseRef.current = enginePause;
+  enginePlayRef.current = enginePlay;
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      lastAutoPausedCueIdxRef.current = null;
+      activePlayingCueIdxRef.current = null;
+      setUpNextCountdown(null);
+      engineSeekTo(seconds);
+    },
+    [engineSeekTo],
+  );
+
+  // Track narrow portrait layout for mobile study view
+  useEffect(() => {
+    const updatePortrait = () => {
+      setIsPortraitStudy(
+        window.innerWidth < 768 && window.innerHeight > window.innerWidth,
+      );
+    };
+    window.addEventListener("resize", updatePortrait);
+    return () => window.removeEventListener("resize", updatePortrait);
+  }, []);
+
+  // Load cover artwork URL for MediaSession & Audio-Only stage
   useEffect(() => {
     let active = true;
+    if (!unit.coverBlobSha256) {
+      setCoverArtworkUrl(null);
+      return;
+    }
+    void services
+      .loadCoverUrl(unit.coverBlobSha256)
+      .then((resolved) => {
+        if (active) setCoverArtworkUrl(resolved);
+      })
+      .catch(() => {
+        if (active) setCoverArtworkUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [services, unit.coverBlobSha256]);
+
+  // Cancel Up Next countdown if playback resumes
+  useEffect(() => {
+    if (isPlaying && upNextCountdown !== null) {
+      setUpNextCountdown(null);
+    }
+  }, [isPlaying, upNextCountdown]);
+
+  // Up Next 5s auto-play countdown ticker
+  useEffect(() => {
+    if (upNextCountdown === null) return;
+    if (upNextCountdown <= 0) {
+      setUpNextCountdown(null);
+      if (nextUnit && onSelectUnit) {
+        onSelectUnit(nextUnit.uid);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUpNextCountdown((c) => (c === null ? null : c - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextUnit, onSelectUnit, upNextCountdown]);
+
+  // Load external + secondary subtitles, DictionaryConfig, WatchMiningSettings & MPV plugins per unit
+  useEffect(() => {
+    let active = true;
+    holdSetRef.current.reset();
+    lastAutoPausedCueIdxRef.current = null;
+    activePlayingCueIdxRef.current = null;
+    replayPauseCueIdxRef.current = null;
+    setUpNextCountdown(null);
     setLookupContext(null);
     setAbLoop(null);
     setSubError(null);
     setSubTrack(null);
+    setSecondarySubTrack(null);
+    setSelectedSecondaryEmbeddedId("");
+    setSubOffsetMs(Math.round(initialSubOffsetSecRef.current * 1000));
+    setSecondarySubOffsetMs(
+      Math.round(initialSecondarySubOffsetSecRef.current * 1000),
+    );
     setSubsHydrated(false);
     setSelectedRange(null);
     setAnnotationsByCue(new Map());
@@ -338,14 +653,20 @@ export function VideoPlayer({
 
     void Promise.all([
       services.getUnitSubtitles(unit.uid).catch(() => null),
+      services.loadUnitSecondarySubtitles(unit.uid).catch(() => null),
       services.getDictionaryConfig().catch(() => null),
       services.getWatchMiningSettings().catch(() => null),
       mediaServerPrepPromise,
       services.getMpvPluginsOverview().catch(() => null),
-    ]).then(([subs, dCfg, mCfg, msCtx, pluginsOverview]) => {
+    ]).then(([subs, secSubs, dCfg, mCfg, msCtx, pluginsOverview]) => {
       if (!active) return;
       if (pluginsOverview) {
         setMpvPlugins(pluginsOverview);
+      }
+      if (secSubs && secSubs.cues.length > 0) {
+        setSecondarySubTrack(secSubs);
+      } else {
+        setSecondarySubTrack(null);
       }
       if (msCtx) {
         setMediaServerCtx(msCtx);
@@ -467,6 +788,12 @@ export function VideoPlayer({
   }, [services, syncProgressTwoWay, unit.uid]);
 
   const cues: SubtitleCue[] = useMemo(() => subTrack?.cues ?? [], [subTrack]);
+  cuesRef.current = cues;
+
+  const secondaryCues: SubtitleCue[] = useMemo(
+    () => secondarySubTrack?.cues ?? [],
+    [secondarySubTrack],
+  );
 
   // Auto-select the preferred Japanese (or first non-bitmap) embedded subtitle
   // track in libmpv so live sub-text and telemetry stay active even while
@@ -568,24 +895,74 @@ export function VideoPlayer({
     [activeCues],
   );
 
-  // Prefer structured external/extracted cue text (joining overlapping lines);
+  // Prefer structured external/extracted cue text (joining overlapping lines)
+  // and align lindera token annotations to exact trimmed UTF-16 offsets in the joined text;
   // fall back to live mpv `sub-text` while streaming an incomplete MKV torrent.
-  const displayedSubText = useMemo(() => {
+  const { displayedSubText, displayedPrimaryAnnotations } = useMemo(() => {
     if (activeCues.length > 0) {
       const uniqueLines: string[] = [];
+      const mergedAnnotations: SubtitleTokenAnnotation[] = [];
+      let lineOffset = 0;
+
       for (const c of activeCues) {
         const trimmed = c.text.trim();
-        if (trimmed && !uniqueLines.includes(trimmed)) {
-          uniqueLines.push(trimmed);
+        if (!trimmed || uniqueLines.includes(trimmed)) continue;
+        if (uniqueLines.length > 0) {
+          lineOffset += 1; // "\n" separator
         }
+        uniqueLines.push(trimmed);
+
+        const rawAnns = annotationsByCue.get(c.index);
+        if (rawAnns && rawAnns.length > 0) {
+          const trimStart = c.text.length - c.text.trimStart().length;
+          const trimEnd = trimStart + trimmed.length;
+          for (const ann of rawAnns) {
+            const start = Math.max(0, ann.startUtf16 - trimStart);
+            const end = Math.min(trimmed.length, ann.endUtf16 - trimStart);
+            if (ann.startUtf16 >= trimStart && ann.endUtf16 <= trimEnd && end > start) {
+              mergedAnnotations.push({
+                ...ann,
+                startUtf16: lineOffset + start,
+                endUtf16: lineOffset + end,
+              });
+            }
+          }
+        }
+        lineOffset += trimmed.length;
       }
+
       if (uniqueLines.length > 0) {
-        return uniqueLines.join("\n");
+        return {
+          displayedSubText: uniqueLines.join("\n"),
+          displayedPrimaryAnnotations:
+            mergedAnnotations.length > 0 ? mergedAnnotations : undefined,
+        };
       }
     }
     const liveTrimmed = liveSubText?.trim() ?? "";
-    return liveTrimmed.length > 0 ? liveTrimmed : null;
-  }, [activeCues, liveSubText]);
+    return {
+      displayedSubText: liveTrimmed.length > 0 ? liveTrimmed : null,
+      displayedPrimaryAnnotations: undefined,
+    };
+  }, [activeCues, annotationsByCue, liveSubText]);
+
+  const activeSecondaryCues = useMemo(() => {
+    if (secondaryCues.length === 0) return [];
+    const t = currentTime + secondarySubOffsetMs / 1000;
+    return secondaryCues.filter((c) => t >= c.startSeconds && t < c.endSeconds);
+  }, [secondaryCues, currentTime, secondarySubOffsetMs]);
+
+  const displayedSecondarySubText = useMemo(() => {
+    if (activeSecondaryCues.length === 0) return null;
+    const uniqueLines: string[] = [];
+    for (const c of activeSecondaryCues) {
+      const trimmed = c.text.trim();
+      if (trimmed && !uniqueLines.includes(trimmed)) {
+        uniqueLines.push(trimmed);
+      }
+    }
+    return uniqueLines.length > 0 ? uniqueLines.join("\n") : null;
+  }, [activeSecondaryCues]);
 
   // Emit unique subtitle cue reading events (deduplicated against replays / A-B loops),
   // capturing every active cue even when ASS signs/notes overlap dialogue.
@@ -720,9 +1097,144 @@ export function VideoPlayer({
   ]);
 
   const togglePlayPause = useCallback(() => {
-    pausedByLookupRef.current = false;
+    holdSetRef.current.markManualToggle();
+    if (holdSetRef.current.has("cue_end_pause")) {
+      holdSetRef.current.release("cue_end_pause", {
+        isAtNaturalEnd: eofReachedRef.current,
+      });
+    }
+    setUpNextCountdown(null);
     engineTogglePlayPause();
   }, [engineTogglePlayPause]);
+
+  const handleSetVolume = useCallback(
+    (vol: number) => {
+      const maxVol = backend === "libmpv" ? 150 : 100;
+      const clamped = Math.round(Math.max(0, Math.min(maxVol, vol)));
+      engineSetVolume(clamped);
+      if (clamped > 0 && muted) {
+        engineToggleMute();
+        updateDevicePrefs({ volume: clamped, muted: false });
+      } else {
+        updateDevicePrefs({ volume: clamped });
+      }
+    },
+    [backend, engineSetVolume, engineToggleMute, muted, updateDevicePrefs],
+  );
+
+  const handleToggleMute = useCallback(() => {
+    const nextMuted = !muted;
+    engineToggleMute();
+    updateDevicePrefs({ muted: nextMuted });
+  }, [engineToggleMute, muted, updateDevicePrefs]);
+
+  const handleToggleAudioOnly = useCallback(() => {
+    const nextAudioOnly = !devicePrefs.audioOnlyMode;
+    updateDevicePrefs({ audioOnlyMode: nextAudioOnly });
+    engineSetVideoEnabled(!nextAudioOnly);
+  }, [devicePrefs.audioOnlyMode, engineSetVideoEnabled, updateDevicePrefs]);
+
+  const handleStepSpeed = useCallback(
+    (delta: number) => {
+      const next = Math.max(
+        0.5,
+        Math.min(2.0, Math.round((playbackRateRef.current + delta) * 10) / 10),
+      );
+      setSpeed(next);
+    },
+    [setSpeed],
+  );
+
+  const handleSetTempSpeed = useCallback(
+    (speed: number | null) => {
+      if (speed !== null) {
+        if (savedRateBeforeLongPressRef.current === null) {
+          savedRateBeforeLongPressRef.current = playbackRateRef.current;
+        }
+        setSpeed(speed);
+      } else if (savedRateBeforeLongPressRef.current !== null) {
+        const restore = savedRateBeforeLongPressRef.current;
+        savedRateBeforeLongPressRef.current = null;
+        setSpeed(restore);
+      }
+    },
+    [setSpeed],
+  );
+
+  const handleUpdateSubOffsetMs = useCallback(
+    (nextOffsetMs: number) => {
+      const rounded = Math.round(nextOffsetMs);
+      subOffsetMsRef.current = rounded;
+      setSubOffsetMs(rounded);
+      persistProgress(
+        currentTime,
+        duration,
+        playbackRate,
+        rounded,
+        undefined,
+        secondarySubOffsetMsRef.current,
+      );
+    },
+    [currentTime, duration, persistProgress, playbackRate],
+  );
+
+  const handleUpdateSecondarySubOffsetMs = useCallback(
+    (nextOffsetMs: number) => {
+      const rounded = Math.round(nextOffsetMs);
+      secondarySubOffsetMsRef.current = rounded;
+      setSecondarySubOffsetMs(rounded);
+      persistProgress(
+        currentTime,
+        duration,
+        playbackRate,
+        subOffsetMsRef.current,
+        undefined,
+        rounded,
+      );
+    },
+    [currentTime, duration, persistProgress, playbackRate],
+  );
+
+  const handleAlignToCue = useCallback(
+    (direction: "prev" | "next") => {
+      if (cues.length === 0) return;
+      const adjT = currentTime + subOffsetMsRef.current / 1000;
+      const targetCue =
+        direction === "prev"
+          ? [...cues].reverse().find((c) => c.startSeconds <= adjT - 0.05) ?? cues[0]
+          : cues.find((c) => c.startSeconds > adjT + 0.05) ?? cues[cues.length - 1];
+      if (!targetCue) return;
+      // Active cues match when `currentTime + subOffsetMs / 1000 >= cue.startSeconds`.
+      const nextOffset = Math.round((targetCue.startSeconds - currentTime) * 1000);
+      handleUpdateSubOffsetMs(nextOffset);
+    },
+    [cues, currentTime, handleUpdateSubOffsetMs],
+  );
+
+  const openJimakuSearch = useCallback(
+    (slot: SubtitleSlot = "primary") => {
+      setJimakuDefaultSlot(slot);
+      setShowJimakuSearch(true);
+      const { shouldPause } = holdSetRef.current.acquire("subtitle_search", {
+        isPlaying: isPlayingRef.current,
+        isAtNaturalEnd: eofReachedRef.current,
+      });
+      if (shouldPause) {
+        enginePause();
+      }
+    },
+    [enginePause],
+  );
+
+  const closeJimakuSearch = useCallback(() => {
+    setShowJimakuSearch(false);
+    const { shouldResume } = holdSetRef.current.release("subtitle_search", {
+      isAtNaturalEnd: eofReachedRef.current,
+    });
+    if (shouldResume && !eofReachedRef.current) {
+      enginePlay();
+    }
+  }, [enginePlay]);
 
   const activeAudioStreamIndex = useMemo(() => {
     if (selectedAudioTrackId == null) return 0;
@@ -734,9 +1246,14 @@ export function VideoPlayer({
     (query: string, sentence: string, cueIndex?: number | null) => {
       const trimmed = query.trim();
       if (!trimmed) return;
-      if (autoPauseOnLookup && isPlaying) {
-        enginePause();
-        pausedByLookupRef.current = true;
+      if (portablePrefsRef.current.autoPauseOnLookup) {
+        const { shouldPause } = holdSetRef.current.acquire("lookup", {
+          isPlaying: isPlayingRef.current,
+          isAtNaturalEnd: eofReachedRef.current,
+        });
+        if (shouldPause) {
+          enginePause();
+        }
       }
       const mode = miningSettings.screenshotMode;
       setLookupContext({
@@ -769,10 +1286,8 @@ export function VideoPlayer({
     },
     [
       activeCue?.index,
-      autoPauseOnLookup,
       captureFrame,
       enginePause,
-      isPlaying,
       miningSettings.screenshotMode,
       unit.uid,
     ],
@@ -931,8 +1446,10 @@ export function VideoPlayer({
 
   const closeLookup = useCallback(() => {
     setLookupContext(null);
-    if (pausedByLookupRef.current) {
-      pausedByLookupRef.current = false;
+    const { shouldResume } = holdSetRef.current.release("lookup", {
+      isAtNaturalEnd: eofReachedRef.current,
+    });
+    if (shouldResume && !eofReachedRef.current) {
       enginePlay();
     }
   }, [enginePlay]);
@@ -987,7 +1504,7 @@ export function VideoPlayer({
     }
     const t = currentTime + subOffsetMs / 1000;
     const prev = [...cues].reverse().find((c) => c.startSeconds < t - 0.6);
-    seekTo(prev ? prev.startSeconds : 0);
+    seekTo(prev ? Math.max(0, prev.startSeconds - subOffsetMs / 1000) : 0);
   }, [cues, currentTime, seekTo, subOffsetMs]);
 
   const handleJumpNextCue = useCallback(() => {
@@ -997,10 +1514,11 @@ export function VideoPlayer({
     }
     const t = currentTime + subOffsetMs / 1000;
     const next = cues.find((c) => c.startSeconds > t + 0.15);
-    if (next) seekTo(next.startSeconds + 0.02);
+    if (next) seekTo(Math.max(0, next.startSeconds - subOffsetMs / 1000 + 0.02));
   }, [cues, currentTime, seekTo, subOffsetMs]);
 
   const handleReplayCue = useCallback(() => {
+    replayPauseCueIdxRef.current = null;
     if (activeCue) {
       seekTo(Math.max(0, activeCue.startSeconds - subOffsetMs / 1000 + 0.02));
     } else {
@@ -1008,17 +1526,57 @@ export function VideoPlayer({
     }
   }, [activeCue, currentTime, seekTo, subOffsetMs]);
 
+  const handleReplayAndPauseCue = useCallback(() => {
+    const t = currentTime + subOffsetMs / 1000;
+    const target =
+      activeCue ??
+      [...cues].reverse().find((c) => c.startSeconds <= t) ??
+      cues[0] ??
+      null;
+    if (!target) {
+      handleReplayCue();
+      return;
+    }
+    replayPauseCueIdxRef.current = target.index;
+    seekTo(Math.max(0, target.startSeconds - subOffsetMs / 1000 + 0.02));
+    enginePlay();
+  }, [activeCue, cues, currentTime, enginePlay, handleReplayCue, seekTo, subOffsetMs]);
+
   const handleToggleAbLoop = useCallback(() => {
     if (abLoop) {
+      abLoopRef.current = null;
       setAbLoop(null);
       return;
     }
-    if (activeCue) {
-      setAbLoop({ start: activeCue.startSeconds, end: activeCue.endSeconds });
-    } else if (cues.length > 0) {
-      setAbLoop({ start: cues[0].startSeconds, end: cues[0].endSeconds });
+    const target = activeCue ?? (cues.length > 0 ? cues[0] : null);
+    if (target) {
+      const offsetSec = subOffsetMs / 1000;
+      const start = Math.max(0, target.startSeconds - offsetSec);
+      const end = Math.max(start + 0.1, target.endSeconds - offsetSec);
+      const next = { start, end, remaining: null };
+      abLoopRef.current = next;
+      setAbLoop(next);
     }
-  }, [abLoop, activeCue, cues]);
+  }, [abLoop, activeCue, cues, subOffsetMs]);
+
+  const handleStartFiniteCueLoop = useCallback(
+    (count: number) => {
+      const t = currentTime + subOffsetMs / 1000;
+      const target =
+        activeCue ??
+        [...cues].reverse().find((c) => c.startSeconds <= t) ??
+        cues[0] ??
+        null;
+      if (!target) return;
+      const offsetSec = subOffsetMs / 1000;
+      const start = Math.max(0, target.startSeconds - offsetSec);
+      const end = Math.max(start + 0.1, target.endSeconds - offsetSec);
+      const next = { start, end, remaining: Math.max(1, count) };
+      abLoopRef.current = next;
+      setAbLoop(next);
+    },
+    [activeCue, cues, currentTime, subOffsetMs],
+  );
 
   const handleUpdateLastCard = useCallback(
     async (explicitSentence?: string) => {
@@ -1215,6 +1773,70 @@ export function VideoPlayer({
     }, 1500);
   }, []);
 
+  // Wire mobile touch gestures (strictly ignores desktop mouse & [data-subtitle-overlay]/[data-player-osc])
+  const { handlers: touchHandlers, feedback: touchFeedback } = useTouchGestures({
+    enabled: devicePrefs.touchGesturesEnabled,
+    doubleTapAction: devicePrefs.touchDoubleTapAction,
+    longPressSpeed: devicePrefs.touchLongPressSpeed,
+    currentTime,
+    duration,
+    volume,
+    brightness,
+    playbackRate,
+    onSeekTo: seekTo,
+    onStepCue: (dir) => {
+      if (dir < 0) handleJumpPrevCue();
+      else handleJumpNextCue();
+    },
+    onSetVolume: handleSetVolume,
+    onSetBrightness: (b) => setBrightness(Math.max(0.3, Math.min(1.5, b))),
+    onSetTempSpeed: handleSetTempSpeed,
+    onSingleTapStage: () => {
+      if (isFullscreenRef.current) {
+        if (oscActiveRef.current) setOscActive(false);
+        else scheduleOscHide();
+      } else {
+        togglePlayPause();
+      }
+    },
+  });
+
+  const handleMediaSessionPlay = useCallback(() => {
+    holdSetRef.current.markManualToggle();
+    if (holdSetRef.current.has("cue_end_pause")) {
+      holdSetRef.current.release("cue_end_pause", {
+        isAtNaturalEnd: eofReachedRef.current,
+      });
+    }
+    setUpNextCountdown(null);
+    enginePlay();
+  }, [enginePlay]);
+
+  const handleMediaSessionPause = useCallback(() => {
+    holdSetRef.current.markManualToggle();
+    enginePause();
+  }, [enginePause]);
+
+  // Wire OS MediaSession (lockscreen / Bluetooth / headset controls)
+  useMediaSession({
+    title: unit.numberLabel ? `${unit.numberLabel} · ${unit.title}` : unit.title,
+    artist: workTitle,
+    artworkUrl: coverArtworkUrl,
+    isPlaying,
+    currentTime,
+    duration,
+    playbackRate,
+    onPlay: handleMediaSessionPlay,
+    onPause: handleMediaSessionPause,
+    onSeekTo: seekTo,
+    onStepBackward: handleJumpPrevCue,
+    onStepForward: handleJumpNextCue,
+    onPrevEpisode:
+      prevUnit && onSelectUnit ? () => onSelectUnit(prevUnit.uid) : undefined,
+    onNextEpisode:
+      nextUnit && onSelectUnit ? () => onSelectUnit(nextUnit.uid) : undefined,
+  });
+
   const handlePlayerActivity = useCallback(
     (e: ReactMouseEvent<HTMLDivElement>) => {
       if (!isFullscreenRef.current) return;
@@ -1300,6 +1922,16 @@ export function VideoPlayer({
   const toggleFullscreen = useCallback(async () => {
     await setFullscreen(!isFullscreenRef.current);
   }, [setFullscreen]);
+
+  const handleStageMouseClick = useCallback(() => {
+    if (Date.now() - lastTouchAtRef.current < 550) return;
+    togglePlayPause();
+  }, [togglePlayPause]);
+
+  const handleStageMouseDoubleClick = useCallback(() => {
+    if (Date.now() - lastTouchAtRef.current < 550) return;
+    void toggleFullscreen();
+  }, [toggleFullscreen]);
 
   // Sync with external OS/compositor (e.g. Hyprland Super+F) and browser fullscreen changes
   useEffect(() => {
@@ -1387,7 +2019,8 @@ export function VideoPlayer({
     showMpvPluginsBar ||
     showJimakuSearch ||
     Boolean(subError) ||
-    Boolean(lastCardToast);
+    Boolean(lastCardToast) ||
+    upNextCountdown !== null;
   const oscVisible = keepOscVisible || oscActive;
 
   // Keyboard shortcuts (+ unbound key forwarding to libmpv plugins)
@@ -1396,6 +2029,7 @@ export function VideoPlayer({
       if (showJimakuSearch) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const lower = e.key.toLowerCase();
       if (e.key === " ") {
         e.preventDefault();
         togglePlayPause();
@@ -1405,29 +2039,62 @@ export function VideoPlayer({
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         handleJumpNextCue();
-      } else if (e.key.toLowerCase() === "r" && !e.ctrlKey && !e.altKey) {
+      } else if (lower === "r" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleReplayAndPauseCue();
+      } else if (lower === "r" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleReplayCue();
-      } else if (e.key.toLowerCase() === "l" && !e.ctrlKey && !e.altKey) {
+      } else if (lower === "l" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleStartFiniteCueLoop(3);
+      } else if (lower === "l" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleToggleAbLoop();
+      } else if (lower === "h" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        updatePortablePrefs({
+          secondaryObscure: nextObscureMode(portablePrefsRef.current.secondaryObscure),
+        });
+      } else if (lower === "h" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        updatePortablePrefs({
+          primaryObscure: nextObscureMode(portablePrefsRef.current.primaryObscure),
+        });
       } else if (
-        e.key.toLowerCase() === "f" &&
-        !e.ctrlKey &&
+        lower === "p" &&
         !e.altKey &&
-        !e.metaKey
+        !e.metaKey &&
+        ((e.ctrlKey && e.shiftKey) || (!e.ctrlKey && !e.shiftKey))
       ) {
         e.preventDefault();
-        void toggleFullscreen();
-      } else if (e.shiftKey && e.key.toLowerCase() === "m") {
+        updatePortablePrefs({
+          autoPauseAtCueEnd: !portablePrefsRef.current.autoPauseAtCueEnd,
+        });
+      } else if (lower === "m" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         void handleUpdateLastCard();
+      } else if (lower === "m" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleToggleMute();
+      } else if (e.key === "[" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleStepSpeed(-0.1);
+      } else if (e.key === "]" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleStepSpeed(0.1);
+      } else if (lower === "f" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        void toggleFullscreen();
       } else if (e.key === "Escape" && lookupContext) {
         e.preventDefault();
         closeLookup();
       } else if (e.key === "Escape" && isFullscreenRef.current) {
         e.preventDefault();
         void setFullscreen(false);
+      } else if (e.key === "Escape" && upNextCountdown !== null) {
+        e.preventDefault();
+        setUpNextCountdown(null);
       } else if (
         backend === "libmpv" &&
         mpvPlugins?.config.enabled &&
@@ -1449,8 +2116,12 @@ export function VideoPlayer({
     closeLookup,
     handleJumpNextCue,
     handleJumpPrevCue,
+    handleReplayAndPauseCue,
     handleReplayCue,
+    handleStartFiniteCueLoop,
+    handleStepSpeed,
     handleToggleAbLoop,
+    handleToggleMute,
     handleUpdateLastCard,
     lookupContext,
     mpvPlugins,
@@ -1459,6 +2130,8 @@ export function VideoPlayer({
     showJimakuSearch,
     toggleFullscreen,
     togglePlayPause,
+    upNextCountdown,
+    updatePortablePrefs,
   ]);
 
   const handleUploadSubtitleFile = async (file: File | null) => {
@@ -1479,6 +2152,63 @@ export function VideoPlayer({
       setSubError(err instanceof Error ? err.message : String(err));
     } finally {
       setUploadingSub(false);
+    }
+  };
+
+  const handleUploadSecondarySubtitleFile = async (file: File | null) => {
+    if (!file) return;
+    setUploadingSecondarySub(true);
+    setSubError(null);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const track = await services.attachUnitSecondarySubtitle(
+        unit.uid,
+        file.name,
+        bytes,
+      );
+      setSecondarySubTrack(track);
+      setSelectedSecondaryEmbeddedId("");
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploadingSecondarySub(false);
+    }
+  };
+
+  const handleSelectSecondaryEmbeddedTrack = async (value: string) => {
+    setSelectedSecondaryEmbeddedId(value);
+    if (!value) return;
+    const trackId = Number(value);
+    if (!Number.isFinite(trackId)) return;
+    const embeddedIndex = embeddedSubtitleTracks.findIndex(
+      (t) => t.id === trackId,
+    );
+    if (embeddedIndex < 0) return;
+    setExtractingSecondaryTrackId(trackId);
+    setSubError(null);
+    try {
+      const extracted = await services.extractEmbeddedUnitSubtitle(
+        unit.uid,
+        embeddedIndex,
+      );
+      setSecondarySubTrack(extracted);
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtractingSecondaryTrackId(null);
+    }
+  };
+
+  const handleClearSecondarySubtitles = async () => {
+    setSubError(null);
+    try {
+      await services.clearUnitSecondarySubtitles(unit.uid);
+      setSecondarySubTrack(null);
+      setSelectedSecondaryEmbeddedId("");
+      secondarySubOffsetMsRef.current = 0;
+      setSecondarySubOffsetMs(0);
+    } catch (err) {
+      setSubError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -1596,8 +2326,13 @@ export function VideoPlayer({
     const first = cues.find((c) => c.index === lo);
     const last = cues.find((c) => c.index === hi);
     if (first && last) {
-      setAbLoop({ start: first.startSeconds, end: last.endSeconds });
-      seekTo(Math.max(0, first.startSeconds - subOffsetMs / 1000 + 0.02));
+      const offsetSec = subOffsetMs / 1000;
+      const start = Math.max(0, first.startSeconds - offsetSec);
+      const end = Math.max(start + 0.1, last.endSeconds - offsetSec);
+      const next = { start, end, remaining: null };
+      abLoopRef.current = next;
+      setAbLoop(next);
+      seekTo(Math.max(0, start + 0.02));
     }
   };
 
@@ -1636,16 +2371,30 @@ export function VideoPlayer({
           ? "external"
           : "none";
 
+  const audioOnlyActive = !videoEnabled || devicePrefs.audioOnlyMode;
+  const roundedRate = Math.round(playbackRate * 100) / 100;
+  const speedOptions = useMemo(() => {
+    const set = new Set<number>(SPEED_PRESETS);
+    set.add(roundedRate);
+    return Array.from(set).sort((a, b) => a - b);
+  }, [roundedRate]);
+  const textEmbeddedSubtitleTracks = useMemo(
+    () => embeddedSubtitleTracks.filter((t) => !t.isBitmap),
+    [embeddedSubtitleTracks],
+  );
+  const portraitLayoutActive = isPortraitStudy && !isFullscreen;
+
   return (
     <div
       data-native-video-cutout="true"
       data-fullscreen={isFullscreen ? "true" : "false"}
+      data-portrait-study={portraitLayoutActive ? "true" : "false"}
       onMouseMove={handlePlayerActivity}
       className={`relative flex h-full w-full flex-col overflow-hidden text-[var(--m3-on-surface)] ${
         isFullscreen ? "bg-black" : "bg-[var(--m3-surface)]"
       }`}
     >
-      {/* Hidden subtitle picker */}
+      {/* Hidden primary subtitle picker */}
       <input
         ref={subFileInputRef}
         type="file"
@@ -1658,9 +2407,23 @@ export function VideoPlayer({
         }}
       />
 
+      {/* Hidden secondary subtitle picker */}
+      <input
+        ref={secondarySubFileInputRef}
+        type="file"
+        accept=".srt,.vtt,.ass,.ssa"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          void handleUploadSecondarySubtitleFile(f);
+        }}
+      />
+
       {/* Top Chrome Wrapper (floats & auto-hides over video in fullscreen) */}
       <div
         data-testid="video-player-topbar"
+        data-player-osc="true"
         data-osc-visible={oscVisible ? "true" : "false"}
         onMouseEnter={() => {
           if (isFullscreen && oscVisible) setHoveringOsc(true);
@@ -1693,7 +2456,14 @@ export function VideoPlayer({
           <button
             type="button"
             onClick={() => {
-              persistProgress(currentTime, duration, playbackRate, subOffsetMs);
+              persistProgress(
+                currentTime,
+                duration,
+                playbackRate,
+                subOffsetMs,
+                undefined,
+                secondarySubOffsetMs,
+              );
               if (isFullscreenRef.current) {
                 void services.setWindowFullscreen(false).catch(() => {});
               }
@@ -1718,6 +2488,11 @@ export function VideoPlayer({
                     ? "Live subtitle stream"
                     : "No subtitles paired"}
               </span>
+              {secondarySubTrack?.fileName && (
+                <span className="truncate text-[10px] text-[var(--m3-on-surface-variant)]">
+                  · 2nd: {secondarySubTrack.fileName}
+                </span>
+              )}
               <span
                 data-testid="video-backend-badge"
                 className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-mono text-[10px]"
@@ -1725,14 +2500,15 @@ export function VideoPlayer({
                 {backend === "libmpv" ? "libmpv" : "HTML5"}
               </span>
               {pausedForCache && (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium tabular-nums text-amber-300">
                   Buffering {Math.round(bufferingPercent)}%
                 </span>
               )}
               {abLoop && (
-                <span className="rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)]">
-                  A-B Loop {formatTimestampSeconds(abLoop.start)}–
-                  {formatTimestampSeconds(abLoop.end)}
+                <span className="rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--m3-on-primary-container)]">
+                  {abLoop.remaining != null
+                    ? `Loop ${abLoop.remaining}×`
+                    : `A-B Loop ${formatTimestampSeconds(abLoop.start)}–${formatTimestampSeconds(abLoop.end)}`}
                 </span>
               )}
             </div>
@@ -1840,8 +2616,10 @@ export function VideoPlayer({
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5">
             <input
               type="checkbox"
-              checked={autoPauseOnLookup}
-              onChange={(e) => setAutoPauseOnLookup(e.target.checked)}
+              checked={portablePrefs.autoPauseOnLookup}
+              onChange={(e) =>
+                updatePortablePrefs({ autoPauseOnLookup: e.target.checked })
+              }
               className="accent-[var(--m3-primary)]"
             />
             <span>Auto-pause on lookup</span>
@@ -1849,8 +2627,28 @@ export function VideoPlayer({
 
           <button
             type="button"
+            onClick={handleToggleAudioOnly}
+            aria-label="Audio-only mode"
+            aria-pressed={audioOnlyActive}
+            title={audioOnlyActive ? "Switch back to video" : "Audio-only mode (hide video)"}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium cursor-pointer ${
+              audioOnlyActive
+                ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                : "border border-[var(--border-subtle)] bg-[var(--m3-surface)] hover:bg-[var(--m3-surface-high)]"
+            }`}
+          >
+            <Headphones className="h-3.5 w-3.5" />
+            Audio Only
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowSubSettings((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 font-medium hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium cursor-pointer ${
+              showSubSettings
+                ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                : "border border-[var(--border-subtle)] bg-[var(--m3-surface)] hover:bg-[var(--m3-surface-high)]"
+            }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Subtitles
@@ -1961,41 +2759,50 @@ export function VideoPlayer({
         </div>
       )}
 
-      {/* Collapsible Subtitle & Mining Settings Strip */}
+      {/* Collapsible Subtitle, Study, Touch & Mining Settings Strip */}
       {showSubSettings && (
-        <div className="space-y-2.5 border-b border-[var(--border-subtle)] bg-[var(--m3-surface-lowest)] px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex items-center gap-2">
-              <span className="text-[var(--m3-on-surface-variant)]">Size</span>
-              <input
-                type="range"
-                min={16}
-                max={36}
-                value={subFontSize}
-                onChange={(e) => setSubFontSize(Number(e.target.value))}
-                className="w-24 accent-[var(--m3-primary)]"
-              />
-              <span className="font-mono">{subFontSize}px</span>
-            </label>
-
-            <div className="flex items-center gap-1.5">
+        <div className="max-h-[45vh] space-y-2.5 overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--m3-surface-lowest)] px-4 py-2.5 text-xs">
+          {/* Primary Subtitle Timing & Source */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[var(--m3-on-surface-variant)]">Timing Offset:</span>
               <button
                 type="button"
-                onClick={() => setSubOffsetMs((m) => m - 250)}
+                onClick={() => handleUpdateSubOffsetMs(subOffsetMs - 250)}
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 cursor-pointer"
               >
                 -250ms
               </button>
-              <span className="min-w-[54px] text-center font-mono">
+              <span
+                data-testid="primary-sub-offset-readout"
+                className="min-w-[60px] text-center font-mono tabular-nums"
+              >
                 {subOffsetMs > 0 ? `+${subOffsetMs}` : subOffsetMs} ms
               </span>
               <button
                 type="button"
-                onClick={() => setSubOffsetMs((m) => m + 250)}
+                onClick={() => handleUpdateSubOffsetMs(subOffsetMs + 250)}
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 cursor-pointer"
               >
                 +250ms
+              </button>
+              <button
+                type="button"
+                disabled={cues.length === 0}
+                onClick={() => handleAlignToCue("prev")}
+                title="Snap subtitle offset so the previous cue starts right now"
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-medium hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+              >
+                Align Prev Cue
+              </button>
+              <button
+                type="button"
+                disabled={cues.length === 0}
+                onClick={() => handleAlignToCue("next")}
+                title="Snap subtitle offset so the next cue starts right now"
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-medium hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+              >
+                Align Next Cue
               </button>
             </div>
 
@@ -2015,7 +2822,7 @@ export function VideoPlayer({
 
             <button
               type="button"
-              onClick={() => setShowJimakuSearch(true)}
+              onClick={() => openJimakuSearch("primary")}
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1 font-medium hover:bg-[var(--m3-surface-high)] cursor-pointer"
             >
               <Search className="h-3.5 w-3.5" />
@@ -2023,9 +2830,304 @@ export function VideoPlayer({
             </button>
           </div>
 
+          {/* Secondary Subtitle Controls */}
+          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
+            <span className="font-medium text-[var(--m3-on-surface-variant)]">
+              Secondary:
+            </span>
+            <span className="max-w-[200px] truncate text-[var(--m3-on-surface)]">
+              {secondarySubTrack?.fileName
+                ? `${secondarySubTrack.fileName} (${secondaryCues.length} cues)`
+                : "None"}
+            </span>
+
+            <button
+              type="button"
+              disabled={uploadingSecondarySub}
+              onClick={() => secondarySubFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+            >
+              {uploadingSecondarySub ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Upload className="h-3 w-3" />
+              )}
+              Attach Secondary
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openJimakuSearch("secondary")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            >
+              <Search className="h-3 w-3" />
+              Jimaku (Secondary)
+            </button>
+
+            {textEmbeddedSubtitleTracks.length > 0 &&
+              !isTorrentStream &&
+              !isMediaServerUnit && (
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="text-[var(--m3-on-surface-variant)]">MKV Track</span>
+                  {extractingSecondaryTrackId != null && (
+                    <Loader2 className="h-3 w-3 animate-spin text-[var(--m3-primary)]" />
+                  )}
+                  <select
+                    aria-label="Secondary embedded subtitle track"
+                    value={selectedSecondaryEmbeddedId}
+                    onChange={(e) =>
+                      void handleSelectSecondaryEmbeddedTrack(e.target.value)
+                    }
+                    className="max-w-[150px] rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 text-xs"
+                  >
+                    <option value="">Pick embedded…</option>
+                    {textEmbeddedSubtitleTracks.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.title || t.lang || `Track ${t.id}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+            {secondarySubTrack && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[var(--m3-on-surface-variant)]">2nd Offset:</span>
+                  <button
+                    type="button"
+                    aria-label="Secondary subtitle offset -250ms"
+                    onClick={() =>
+                      handleUpdateSecondarySubOffsetMs(secondarySubOffsetMs - 250)
+                    }
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 cursor-pointer"
+                  >
+                    -250ms
+                  </button>
+                  <span
+                    data-testid="secondary-sub-offset-readout"
+                    className="min-w-[60px] text-center font-mono tabular-nums"
+                  >
+                    {secondarySubOffsetMs > 0
+                      ? `+${secondarySubOffsetMs}`
+                      : secondarySubOffsetMs}{" "}
+                    ms
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Secondary subtitle offset +250ms"
+                    onClick={() =>
+                      handleUpdateSecondarySubOffsetMs(secondarySubOffsetMs + 250)
+                    }
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 cursor-pointer"
+                  >
+                    +250ms
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleClearSecondarySubtitles()}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] hover:text-rose-300 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Clear Secondary
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Overlay Styling, Obscure & Study Behavior */}
+          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Size</span>
+              <input
+                type="range"
+                aria-label="Subtitle font size"
+                min={16}
+                max={36}
+                value={portablePrefs.subFontSize}
+                onChange={(e) =>
+                  updatePortablePrefs({ subFontSize: Number(e.target.value) })
+                }
+                className="w-20 accent-[var(--m3-primary)]"
+              />
+              <span className="font-mono tabular-nums">{portablePrefs.subFontSize}px</span>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Bg</span>
+              <input
+                type="range"
+                aria-label="Subtitle background opacity"
+                min={0}
+                max={100}
+                step={5}
+                value={portablePrefs.subBgOpacity}
+                onChange={(e) =>
+                  updatePortablePrefs({ subBgOpacity: Number(e.target.value) })
+                }
+                className="w-20 accent-[var(--m3-primary)]"
+              />
+              <span className="font-mono tabular-nums">{portablePrefs.subBgOpacity}%</span>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Bottom</span>
+              <input
+                type="range"
+                aria-label="Subtitle bottom offset"
+                min={0}
+                max={160}
+                step={4}
+                value={portablePrefs.subBottomOffsetPx}
+                onChange={(e) =>
+                  updatePortablePrefs({ subBottomOffsetPx: Number(e.target.value) })
+                }
+                className="w-20 accent-[var(--m3-primary)]"
+              />
+              <span className="font-mono tabular-nums">{portablePrefs.subBottomOffsetPx}px</span>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={portablePrefs.subOutline}
+                onChange={(e) =>
+                  updatePortablePrefs({ subOutline: e.target.checked })
+                }
+                className="accent-[var(--m3-primary)]"
+              />
+              <span>Outline</span>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={portablePrefs.showOverlayTokenHints}
+                onChange={(e) =>
+                  updatePortablePrefs({ showOverlayTokenHints: e.target.checked })
+                }
+                className="accent-[var(--m3-primary)]"
+              />
+              <span>Show vocab underlines on video</span>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Secondary pos</span>
+              <select
+                aria-label="Secondary subtitle position"
+                value={portablePrefs.secondaryAnchor}
+                onChange={(e) =>
+                  updatePortablePrefs({
+                    secondaryAnchor: e.target.value as SecondarySubtitleAnchor,
+                  })
+                }
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
+              >
+                <option value="top">Top</option>
+                <option value="above_primary">Above Primary</option>
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Primary (H)</span>
+              <select
+                aria-label="Primary subtitle obscure mode"
+                value={portablePrefs.primaryObscure}
+                onChange={(e) =>
+                  updatePortablePrefs({
+                    primaryObscure: e.target.value as SubtitleObscureMode,
+                  })
+                }
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
+              >
+                <option value="none">Visible</option>
+                <option value="blur">Blur</option>
+                <option value="hide">Hide</option>
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">2nd (Shift+H)</span>
+              <select
+                aria-label="Secondary subtitle obscure mode"
+                value={portablePrefs.secondaryObscure}
+                onChange={(e) =>
+                  updatePortablePrefs({
+                    secondaryObscure: e.target.value as SubtitleObscureMode,
+                  })
+                }
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
+              >
+                <option value="none">Visible</option>
+                <option value="blur">Blur</option>
+                <option value="hide">Hide</option>
+              </select>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={portablePrefs.autoPauseAtCueEnd}
+                onChange={(e) =>
+                  updatePortablePrefs({ autoPauseAtCueEnd: e.target.checked })
+                }
+                className="accent-[var(--m3-primary)]"
+              />
+              <span>Auto-pause at cue end (P)</span>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={portablePrefs.upNextAutoPlay}
+                onChange={(e) =>
+                  updatePortablePrefs({ upNextAutoPlay: e.target.checked })
+                }
+                className="accent-[var(--m3-primary)]"
+              />
+              <span>Up Next auto-play</span>
+            </label>
+          </div>
+
+          {/* Device-Local Touch & Gesture Controls (never synced) */}
+          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={devicePrefs.touchGesturesEnabled}
+                onChange={(e) =>
+                  updateDevicePrefs({ touchGesturesEnabled: e.target.checked })
+                }
+                className="accent-[var(--m3-primary)]"
+              />
+              <span>Touch gestures</span>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-[var(--m3-on-surface-variant)]">Double-tap</span>
+              <select
+                aria-label="Touch double-tap action"
+                value={devicePrefs.touchDoubleTapAction}
+                onChange={(e) =>
+                  updateDevicePrefs({
+                    touchDoubleTapAction: e.target.value as TouchDoubleTapAction,
+                  })
+                }
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
+              >
+                <option value="seek_5s">±5s</option>
+                <option value="seek_10s">±10s</option>
+                <option value="cue_step">Prev/Next Cue</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+          </div>
+
           {/* Media Server Subtitle Track Switcher */}
           {isMediaServerUnit && mediaServerCtx && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)]/60 pt-2">
+            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
               <span className="inline-flex items-center gap-1 font-medium text-[var(--m3-on-surface-variant)]">
                 <Server className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
                 {mediaServerCtx.serverKind === "plex" ? "Plex" : "Jellyfin"} Subtitles:
@@ -2082,7 +3184,7 @@ export function VideoPlayer({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)]/60 pt-2">
+          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
             <label className="flex items-center gap-1.5">
               <span className="text-[var(--m3-on-surface-variant)]">Pad start</span>
               <input
@@ -2097,7 +3199,7 @@ export function VideoPlayer({
                     audioPadStartMs: Math.max(0, Number(e.target.value) || 0),
                   }))
                 }
-                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono"
+                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono tabular-nums"
               />
               <span className="text-[var(--m3-on-surface-variant)]">ms</span>
             </label>
@@ -2116,7 +3218,7 @@ export function VideoPlayer({
                     audioPadEndMs: Math.max(0, Number(e.target.value) || 0),
                   }))
                 }
-                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono"
+                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono tabular-nums"
               />
               <span className="text-[var(--m3-on-surface-variant)]">ms</span>
             </label>
@@ -2172,7 +3274,7 @@ export function VideoPlayer({
                         animatedAvifFps: Math.max(4, Math.min(24, Number(e.target.value) || 10)),
                       }))
                     }
-                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono"
+                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
                   />
                 </label>
                 <label className="flex items-center gap-1">
@@ -2192,7 +3294,7 @@ export function VideoPlayer({
                         ),
                       }))
                     }
-                    className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono"
+                    className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
                   />
                 </label>
                 <label className="flex items-center gap-1">
@@ -2211,7 +3313,7 @@ export function VideoPlayer({
                         ),
                       }))
                     }
-                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono"
+                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
                   />
                 </label>
               </>
@@ -2315,31 +3417,56 @@ export function VideoPlayer({
 
       </div>
 
-      {/* Main Split: Video Stage + Transcript Sidebar */}
+      {/* Main Split: Video Stage + Transcript Sidebar (or Portrait Study Stack on narrow phones) */}
       <div
         data-native-video-cutout="true"
-        className="flex min-h-0 flex-1 flex-col lg:flex-row"
+        className={
+          portraitLayoutActive
+            ? "flex min-h-0 flex-1 flex-col"
+            : "flex min-h-0 flex-1 flex-col lg:flex-row"
+        }
       >
         {/* Video Column */}
         <div
           data-native-video-cutout="true"
           className={
-            backend === "libmpv" || isFullscreen
-              ? "relative flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-0 p-0"
-              : "relative flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-3 p-4"
+            portraitLayoutActive
+              ? "relative flex shrink-0 flex-col gap-2 p-2"
+              : backend === "libmpv" || isFullscreen
+                ? "relative flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-0 p-0"
+                : "relative flex min-h-0 min-w-0 flex-1 flex-col justify-between gap-3 p-4"
           }
         >
           <div
             ref={stageRef}
             data-native-video-cutout="true"
-            onClick={backend === "libmpv" ? togglePlayPause : undefined}
-            onDoubleClick={() => void toggleFullscreen()}
-            className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden ${
-              backend === "libmpv"
-                ? "rounded-none border-0 bg-transparent"
-                : isFullscreen
-                  ? "rounded-none border-0 bg-black"
-                  : "rounded-2xl border border-[var(--border-subtle)] bg-black"
+            onClick={backend === "libmpv" ? handleStageMouseClick : undefined}
+            onDoubleClick={handleStageMouseDoubleClick}
+            onPointerDown={(e) => {
+              if (e.pointerType === "touch") lastTouchAtRef.current = Date.now();
+              touchHandlers.onPointerDown(e);
+            }}
+            onPointerMove={touchHandlers.onPointerMove}
+            onPointerUp={(e) => {
+              if (e.pointerType === "touch") lastTouchAtRef.current = Date.now();
+              touchHandlers.onPointerUp(e);
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerType === "touch") lastTouchAtRef.current = Date.now();
+              touchHandlers.onPointerCancel(e);
+            }}
+            className={`relative flex items-center justify-center overflow-hidden ${
+              portraitLayoutActive ? "aspect-video w-full shrink-0" : "min-h-0 flex-1"
+            } ${
+              audioOnlyActive
+                ? isFullscreen
+                  ? "rounded-none border-0 bg-[var(--m3-surface-low)]"
+                  : "rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)]"
+                : backend === "libmpv"
+                  ? "rounded-none border-0 bg-transparent"
+                  : isFullscreen
+                    ? "rounded-none border-0 bg-black"
+                    : "rounded-2xl border border-[var(--border-subtle)] bg-black"
             } ${
               isFullscreen && !oscVisible && !cursorActive
                 ? "cursor-none"
@@ -2358,51 +3485,155 @@ export function VideoPlayer({
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{streamError}</span>
               </div>
-            ) : backend === "libmpv" ? null : streamUrl ? (
-              <video
-                ref={videoRef}
-                src={streamUrl}
-                crossOrigin="anonymous"
-                playsInline
-                onLoadedMetadata={(e) => html5Handlers.onLoadedMetadata(e.currentTarget)}
-                onPlay={() => html5Handlers.onPlay()}
-                onPause={(e) => html5Handlers.onPause(e.currentTarget)}
-                onTimeUpdate={(e) => html5Handlers.onTimeUpdate(e.currentTarget)}
-                onClick={togglePlayPause}
-                className="h-full w-full object-contain"
-              />
             ) : (
-              <div className="text-xs text-white/60">
-                No video stream bound for this episode.
+              <>
+                {backend !== "libmpv" && streamUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={streamUrl}
+                    crossOrigin="anonymous"
+                    playsInline
+                    onLoadedMetadata={(e) =>
+                      html5Handlers.onLoadedMetadata(e.currentTarget)
+                    }
+                    onPlay={() => html5Handlers.onPlay()}
+                    onPause={(e) => html5Handlers.onPause(e.currentTarget)}
+                    onTimeUpdate={(e) =>
+                      html5Handlers.onTimeUpdate(e.currentTarget)
+                    }
+                    onEnded={() => html5Handlers.onEnded()}
+                    onClick={handleStageMouseClick}
+                    style={{
+                      filter:
+                        brightness !== 1 ? `brightness(${brightness})` : undefined,
+                    }}
+                    className={
+                      audioOnlyActive
+                        ? "sr-only"
+                        : "h-full w-full object-contain"
+                    }
+                  />
+                ) : backend !== "libmpv" && !audioOnlyActive ? (
+                  <div className="text-xs text-white/60">
+                    No video stream bound for this episode.
+                  </div>
+                ) : null}
+
+                {/* Calm minimal Audio-Only Stage */}
+                {audioOnlyActive && (
+                  <div
+                    data-testid="audio-only-stage"
+                    onClick={backend !== "libmpv" ? handleStageMouseClick : undefined}
+                    className="flex flex-col items-center justify-center gap-3 px-6 text-center"
+                  >
+                    {unit.coverBlobSha256 ? (
+                      <CoverImage
+                        services={services}
+                        sha256={unit.coverBlobSha256}
+                        title={workTitle}
+                        className="h-28 w-20 rounded-xl border border-[var(--border-subtle)]"
+                      />
+                    ) : (
+                      <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] text-[var(--m3-primary)]">
+                        <Headphones className="h-7 w-7" />
+                      </div>
+                    )}
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-semibold text-[var(--m3-on-surface)]">
+                        {workTitle}
+                      </div>
+                      <div className="text-xs text-[var(--m3-on-surface-variant)]">
+                        {unit.numberLabel ? `${unit.numberLabel} · ` : ""}
+                        {unit.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
+                        Audio-Only Mode
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Unified Dual Subtitle Overlay (Primary + Secondary + Obscure + Vocab Underlines) */}
+            <VideoSubtitleOverlay
+              primaryText={displayedSubText}
+              primaryAnnotations={displayedPrimaryAnnotations}
+              secondaryText={displayedSecondarySubText}
+              isPlaying={isPlaying}
+              lookupOpen={Boolean(lookupContext)}
+              oscVisible={isFullscreen && oscVisible}
+              prefs={portablePrefs}
+              overlayRef={subOverlayRef}
+              onPrimaryMouseMove={handleSubtitleMouseMove}
+              onPrimaryMouseUp={handleSubtitleMouseUp}
+              onPrimaryClick={(e) => {
+                e.stopPropagation();
+                handleSubtitleClick();
+              }}
+              onTokenClick={(ann) => {
+                if (displayedSubText) {
+                  openLookup(
+                    ann.headword || ann.surface,
+                    displayedSubText,
+                    activeCue?.index ?? null,
+                  );
+                }
+              }}
+            />
+
+            {/* Transient Mobile Touch Gesture OSD Pill */}
+            {touchFeedback && (
+              <div
+                data-testid="touch-gesture-osd"
+                className="pointer-events-none absolute top-1/2 left-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/15 bg-black/75 px-4 py-1.5 font-mono text-sm font-semibold tabular-nums text-white backdrop-blur-sm"
+              >
+                {touchFeedback.label}
               </div>
             )}
 
-            {/* Interactive Subtitle Overlay (React always owns subtitles) */}
-            {displayedSubText && (
+            {/* Up Next 5s Auto-Play Card */}
+            {upNextCountdown !== null && nextUnit && onSelectUnit && (
               <div
-                className={`pointer-events-none absolute inset-x-4 flex justify-center transition-[bottom] duration-200 ${
-                  isFullscreen
-                    ? oscVisible
-                      ? "bottom-28"
-                      : "bottom-6"
-                    : "bottom-4"
-                }`}
+                data-testid="up-next-card"
+                data-player-osc="true"
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-4 bottom-4 z-30 w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/95 p-3.5 text-xs shadow-xl backdrop-blur-md"
               >
-                <div
-                  ref={subOverlayRef}
-                  onMouseMove={handleSubtitleMouseMove}
-                  onMouseUp={handleSubtitleMouseUp}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSubtitleClick();
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                  }}
-                  style={{ fontSize: `${subFontSize}px` }}
-                  className="pointer-events-auto max-w-4xl cursor-text select-text rounded-xl bg-black/78 px-4 py-2 text-center font-semibold leading-relaxed text-white shadow-xl backdrop-blur-sm"
-                >
-                  {displayedSubText}
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--m3-on-surface-variant)]">
+                  <span className="font-semibold uppercase tracking-wider">
+                    Up Next
+                  </span>
+                  <span
+                    data-testid="up-next-countdown"
+                    className="font-mono tabular-nums"
+                  >
+                    {upNextCountdown}s
+                  </span>
+                </div>
+                <div className="mt-1 truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                  {nextUnit.numberLabel ? `${nextUnit.numberLabel} · ` : ""}
+                  {nextUnit.title}
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpNextCountdown(null);
+                      onSelectUnit(nextUnit.uid);
+                    }}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-[var(--m3-primary)] px-3 py-1.5 font-semibold text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
+                  >
+                    <Play className="h-3 w-3" />
+                    Play Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUpNextCountdown(null)}
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
             )}
@@ -2411,6 +3642,7 @@ export function VideoPlayer({
           {/* Opaque Bottom Dock / Floating Fullscreen OSC: Lookup Card + Scrubber Controls */}
           <div
             data-testid="video-player-osc"
+            data-player-osc="true"
             data-osc-visible={oscVisible ? "true" : "false"}
             onMouseEnter={() => {
               if (isFullscreen && oscVisible) setHoveringOsc(true);
@@ -2444,7 +3676,7 @@ export function VideoPlayer({
                   {resolvedLookupTiming && (
                     <span
                       data-testid="lookup-timing-range"
-                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--m3-on-surface-variant)]"
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-mono text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]"
                     >
                       {formatCueRangeLabel(
                         resolvedLookupTiming.startSeconds,
@@ -2486,7 +3718,7 @@ export function VideoPlayer({
                   >
                     -250ms
                   </button>
-                  <span className="min-w-[40px] text-center font-mono text-[10px]">
+                  <span className="min-w-[40px] text-center font-mono text-[10px] tabular-nums">
                     {lookupContext.startNudgeMs > 0
                       ? `+${lookupContext.startNudgeMs}`
                       : lookupContext.startNudgeMs}
@@ -2519,7 +3751,7 @@ export function VideoPlayer({
                   >
                     -250ms
                   </button>
-                  <span className="min-w-[40px] text-center font-mono text-[10px]">
+                  <span className="min-w-[40px] text-center font-mono text-[10px] tabular-nums">
                     {lookupContext.endNudgeMs > 0
                       ? `+${lookupContext.endNudgeMs}`
                       : lookupContext.endNudgeMs}
@@ -2700,6 +3932,7 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={handleReplayCue}
+                  title="Replay cue (r) · Replay & pause at end (Shift+R)"
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1.5 hover:bg-[var(--m3-surface-high)] cursor-pointer"
                 >
                   <RotateCcw className="h-3 w-3" />
@@ -2717,14 +3950,19 @@ export function VideoPlayer({
                 <button
                   type="button"
                   onClick={handleToggleAbLoop}
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-medium cursor-pointer ${
+                  title="Toggle infinite loop (l) · Start 3× loop (Shift+L)"
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-medium tabular-nums cursor-pointer ${
                     abLoop
                       ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
                       : "border border-[var(--border-subtle)] bg-[var(--m3-surface)]"
                   }`}
                 >
                   <Repeat className="h-3 w-3" />
-                  {abLoop ? "A-B Loop: On" : "A-B Loop"}
+                  {abLoop
+                    ? abLoop.remaining != null
+                      ? `Loop ${abLoop.remaining}×`
+                      : "A-B Loop: On"
+                    : "A-B Loop"}
                 </button>
 
                 <button
@@ -2743,7 +3981,40 @@ export function VideoPlayer({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Compact Mute + Volume Slider */}
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1">
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+                    title={muted || volume === 0 ? "Unmute (m)" : "Mute (m)"}
+                    className="text-[var(--m3-on-surface)] hover:text-[var(--m3-primary)] cursor-pointer"
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="h-3.5 w-3.5" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Volume"
+                    min={0}
+                    max={backend === "libmpv" ? 150 : 100}
+                    step={1}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => handleSetVolume(Number(e.target.value))}
+                    className="w-16 cursor-pointer accent-[var(--m3-primary)]"
+                  />
+                  <span
+                    data-testid="volume-readout"
+                    className="w-9 text-right font-mono text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]"
+                  >
+                    {muted ? 0 : Math.round(volume)}%
+                  </span>
+                </div>
+
                 {isConnectHostStream && (
                   <label className="flex items-center gap-1.5 text-[var(--m3-on-surface-variant)]">
                     <span>Quality</span>
@@ -2771,17 +4042,19 @@ export function VideoPlayer({
                 <label className="flex items-center gap-1.5 text-[var(--m3-on-surface-variant)]">
                   <span>Speed</span>
                   <select
-                    value={playbackRate}
+                    aria-label="Playback speed"
+                    value={roundedRate}
                     onChange={(e) => {
                       const rate = Number(e.target.value) || 1;
                       setSpeed(rate);
                     }}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-1 text-xs text-[var(--m3-on-surface)]"
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--m3-on-surface)]"
                   >
-                    <option value={0.75}>0.75×</option>
-                    <option value={1}>1.0×</option>
-                    <option value={1.25}>1.25×</option>
-                    <option value={1.5}>1.5×</option>
+                    {speedOptions.map((rate) => (
+                      <option key={rate} value={rate}>
+                        {formatSpeedLabel(rate)}
+                      </option>
+                    ))}
                   </select>
                 </label>
 
@@ -2842,24 +4115,51 @@ export function VideoPlayer({
           </div>
         </div>
 
-        {/* Virtualized Transcript Sidebar with inline semantic token highlights */}
-        <VirtualizedTranscriptSidebar
-          cues={cues}
-          annotationsByCue={annotationsByCue}
-          activeCueIndex={activeCue?.index ?? null}
-          searchQuery={transcriptQuery}
-          onSearchChange={setTranscriptQuery}
-          selectedRange={selectedRange}
-          onCueClick={handleCueRowClick}
-          onTokenClick={handleTokenClick}
-          onLoopRange={handleLoopSelectedCues}
-          onMineRange={handleMineSelectedCues}
-          onUpdateLastCardRange={handleUpdateLastCardRange}
-          onClearRange={() => setSelectedRange(null)}
-          formatTime={formatTimestampSeconds}
-          open={showSidebar}
-          onClose={() => setShowSidebar(false)}
-        />
+        {/* Virtualized Transcript Sidebar (full-width stacked below video in Portrait Study Layout) */}
+        {portraitLayoutActive ? (
+          showSidebar && (
+            <div
+              data-testid="portrait-transcript-pane"
+              className="min-h-0 w-full flex-1 overflow-hidden border-t border-[var(--border-subtle)] [&>aside]:w-full [&>aside]:border-l-0"
+            >
+              <VirtualizedTranscriptSidebar
+                cues={cues}
+                annotationsByCue={annotationsByCue}
+                activeCueIndex={activeCue?.index ?? null}
+                searchQuery={transcriptQuery}
+                onSearchChange={setTranscriptQuery}
+                selectedRange={selectedRange}
+                onCueClick={handleCueRowClick}
+                onTokenClick={handleTokenClick}
+                onLoopRange={handleLoopSelectedCues}
+                onMineRange={handleMineSelectedCues}
+                onUpdateLastCardRange={handleUpdateLastCardRange}
+                onClearRange={() => setSelectedRange(null)}
+                formatTime={formatTimestampSeconds}
+                open={showSidebar}
+                onClose={() => setShowSidebar(false)}
+              />
+            </div>
+          )
+        ) : (
+          <VirtualizedTranscriptSidebar
+            cues={cues}
+            annotationsByCue={annotationsByCue}
+            activeCueIndex={activeCue?.index ?? null}
+            searchQuery={transcriptQuery}
+            onSearchChange={setTranscriptQuery}
+            selectedRange={selectedRange}
+            onCueClick={handleCueRowClick}
+            onTokenClick={handleTokenClick}
+            onLoopRange={handleLoopSelectedCues}
+            onMineRange={handleMineSelectedCues}
+            onUpdateLastCardRange={handleUpdateLastCardRange}
+            onClearRange={() => setSelectedRange(null)}
+            formatTime={formatTimestampSeconds}
+            open={showSidebar}
+            onClose={() => setShowSidebar(false)}
+          />
+        )}
       </div>
 
       {showJimakuSearch && (
@@ -2868,14 +4168,22 @@ export function VideoPlayer({
           unitUid={unit.uid}
           workTitle={workTitle}
           unitLabel={unit.numberLabel || unit.title}
-          onAttached={(track) => {
-            userChoseSubRef.current = true;
-            setSubTrack(track);
-            setNativeSubtitleTrack(null);
-            setSelectedServerTrackId(null);
-            setSubError(null);
+          defaultSlot={jimakuDefaultSlot}
+          allowSlotChoice
+          onAttached={(track, slot) => {
+            if (slot === "secondary") {
+              setSecondarySubTrack(track);
+              setSelectedSecondaryEmbeddedId("");
+              setSubError(null);
+            } else {
+              userChoseSubRef.current = true;
+              setSubTrack(track);
+              setNativeSubtitleTrack(null);
+              setSelectedServerTrackId(null);
+              setSubError(null);
+            }
           }}
-          onClose={() => setShowJimakuSearch(false)}
+          onClose={closeJimakuSearch}
         />
       )}
     </div>

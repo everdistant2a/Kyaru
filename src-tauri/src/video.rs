@@ -84,6 +84,14 @@ pub struct SubtitleCue {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleSlot {
+    #[default]
+    Primary,
+    Secondary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoSubtitleTrack {
@@ -637,6 +645,21 @@ fn find_sibling_subtitle_path(video_path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn default_playback_progress() -> MediaPlaybackProgress {
+    MediaPlaybackProgress {
+        position_seconds: 0.0,
+        duration_seconds: 0.0,
+        playback_rate: 1.0,
+        subtitle_track: None,
+        audio_track: None,
+        subtitle_offset_seconds: None,
+        subtitle_asset_uri: None,
+        secondary_subtitle_track: None,
+        secondary_subtitle_asset_uri: None,
+        secondary_subtitle_offset_seconds: None,
+    }
+}
+
 fn update_unit_subtitle_uri(
     conn: &Connection,
     device_id: &str,
@@ -653,18 +676,51 @@ fn update_unit_subtitle_uri(
         .map_err(|_| DbError::NotFound(format!("Unit '{unit_uid}' not found")))?;
 
     let mut progress: UnitReaderProgress = parse_unit_progress(&existing_json);
-    let mut playback = progress.playback.unwrap_or(MediaPlaybackProgress {
-        position_seconds: 0.0,
-        duration_seconds: 0.0,
-        playback_rate: 1.0,
-        subtitle_track: None,
-        audio_track: None,
-        subtitle_offset_seconds: None,
-        subtitle_asset_uri: None,
-    });
+    let mut playback = progress.playback.unwrap_or_else(default_playback_progress);
     playback.subtitle_asset_uri = subtitle_uri;
     if let Some(label) = subtitle_track_label {
         playback.subtitle_track = Some(label);
+    }
+    progress.playback = Some(playback);
+    if progress.active_surface.is_none() {
+        progress.active_surface = Some("video".to_string());
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    progress.updated_at = now;
+    let serialized = serde_json::to_string(&progress)
+        .map_err(|e| DbError::Validation(format!("Failed to serialize progress: {e}")))?;
+
+    conn.execute(
+        "UPDATE units
+         SET reader_progress_json = ?1,
+             updated_at = ?2,
+             updated_by_device_id = ?3
+         WHERE uid = ?4",
+        params![serialized, now, device_id, unit_uid],
+    )?;
+    Ok(())
+}
+
+fn update_unit_secondary_subtitle_uri(
+    conn: &Connection,
+    device_id: &str,
+    unit_uid: &str,
+    secondary_subtitle_uri: Option<String>,
+    secondary_subtitle_track_label: Option<String>,
+) -> Result<(), DbError> {
+    let existing_json: String = conn
+        .query_row(
+            "SELECT reader_progress_json FROM units WHERE uid = ?1",
+            params![unit_uid],
+            |r| r.get(0),
+        )
+        .map_err(|_| DbError::NotFound(format!("Unit '{unit_uid}' not found")))?;
+
+    let mut progress: UnitReaderProgress = parse_unit_progress(&existing_json);
+    let mut playback = progress.playback.unwrap_or_else(default_playback_progress);
+    playback.secondary_subtitle_asset_uri = secondary_subtitle_uri;
+    if let Some(label) = secondary_subtitle_track_label {
+        playback.secondary_subtitle_track = Some(label);
     }
     progress.playback = Some(playback);
     if progress.active_surface.is_none() {
@@ -1036,6 +1092,179 @@ pub fn attach_unit_subtitle_bytes(
         source: None,
         cues,
     })
+}
+
+pub fn get_unit_secondary_subtitles(
+    conn: &Connection,
+    media_store: &MediaAssetStore,
+    unit_uid: &str,
+    redact_lan: bool,
+) -> Result<Option<VideoSubtitleTrack>, DbError> {
+    let progress_json: String = conn
+        .query_row(
+            "SELECT reader_progress_json FROM units WHERE uid = ?1",
+            params![unit_uid],
+            |r| r.get(0),
+        )
+        .map_err(|_| DbError::NotFound(format!("Unit '{unit_uid}' not found")))?;
+
+    let progress = parse_unit_progress(&progress_json);
+    let playback = progress.playback.as_ref();
+    let Some(uri) = playback
+        .and_then(|p| p.secondary_subtitle_asset_uri.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    let (path, file_name, format) = if uri.starts_with(MANAGED_URI_PREFIX) {
+        let Ok(path) = media_store.resolve_managed_path(uri) else {
+            return Ok(None);
+        };
+        let ext = parse_managed_uri(uri)
+            .map(|(_, e)| e)
+            .unwrap_or_else(|| "srt".to_string());
+        let name = playback
+            .and_then(|p| p.secondary_subtitle_track.clone())
+            .unwrap_or_else(|| format!("subtitles.{ext}"));
+        (path, name, ext)
+    } else {
+        let p = PathBuf::from(uri);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("srt")
+            .to_ascii_lowercase();
+        let name = playback
+            .and_then(|p| p.secondary_subtitle_track.clone())
+            .unwrap_or_else(|| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("subtitles.srt")
+                    .to_string()
+            });
+        (p, name, ext)
+    };
+
+    if !path.is_file() {
+        return Ok(None);
+    }
+
+    let bytes = std::fs::read(&path)?;
+    if bytes.len() > MAX_SUBTITLE_BYTES {
+        return Err(DbError::Validation(
+            "Subtitle file exceeds 20 MiB limit".into(),
+        ));
+    }
+    let raw_text = String::from_utf8_lossy(&bytes);
+    let cues = parse_subtitle_content(&raw_text, &format);
+
+    let exposed_uri = if redact_lan && is_local_filesystem_uri(uri) {
+        redact_local_path(uri)
+    } else {
+        uri.to_string()
+    };
+
+    Ok(Some(VideoSubtitleTrack {
+        unit_uid: unit_uid.to_string(),
+        subtitle_asset_uri: Some(exposed_uri),
+        file_name: Some(file_name),
+        format: Some(format),
+        source: None,
+        cues,
+    }))
+}
+
+pub async fn load_unit_secondary_subtitles(
+    db: &DbHandle,
+    store: &MediaAssetStore,
+    unit_uid: &str,
+) -> Result<Option<VideoSubtitleTrack>, DbError> {
+    let store_c = store.clone();
+    let uid = unit_uid.to_string();
+    db.read(move |conn| get_unit_secondary_subtitles(conn, &store_c, &uid, false))
+        .await
+}
+
+pub async fn attach_unit_secondary_subtitle_bytes(
+    db: &DbHandle,
+    store: &MediaAssetStore,
+    unit_uid: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<VideoSubtitleTrack, DbError> {
+    let (managed_uri, ext) = store_managed_subtitle_bytes(store, file_name, bytes)?;
+    let display_name = Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("subtitles.srt")
+        .to_string();
+    let raw_text = String::from_utf8_lossy(bytes);
+    let cues = parse_subtitle_content(&raw_text, ext);
+
+    let uid = unit_uid.to_string();
+    let dev = db.device_id().to_string();
+    let uri_for_db = managed_uri.clone();
+    let label_for_db = display_name.clone();
+    db.write(DbPriority::High, move |conn| {
+        update_unit_secondary_subtitle_uri(
+            conn,
+            &dev,
+            &uid,
+            Some(uri_for_db),
+            Some(label_for_db),
+        )
+    })
+    .await?;
+
+    Ok(VideoSubtitleTrack {
+        unit_uid: unit_uid.to_string(),
+        subtitle_asset_uri: Some(managed_uri),
+        file_name: Some(display_name),
+        format: Some(ext.to_string()),
+        source: None,
+        cues,
+    })
+}
+
+pub async fn clear_unit_secondary_subtitles(
+    db: &DbHandle,
+    unit_uid: &str,
+) -> Result<(), DbError> {
+    let uid = unit_uid.to_string();
+    let dev = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        let existing_json: String = conn
+            .query_row(
+                "SELECT reader_progress_json FROM units WHERE uid = ?1",
+                params![uid],
+                |r| r.get(0),
+            )
+            .map_err(|_| DbError::NotFound(format!("Unit '{uid}' not found")))?;
+
+        let mut progress: UnitReaderProgress = parse_unit_progress(&existing_json);
+        if let Some(playback) = progress.playback.as_mut() {
+            playback.secondary_subtitle_track = None;
+            playback.secondary_subtitle_asset_uri = None;
+            playback.secondary_subtitle_offset_seconds = None;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        progress.updated_at = now;
+        let serialized = serde_json::to_string(&progress)
+            .map_err(|e| DbError::Validation(format!("Failed to serialize progress: {e}")))?;
+
+        conn.execute(
+            "UPDATE units
+             SET reader_progress_json = ?1,
+                 updated_at = ?2,
+                 updated_by_device_id = ?3
+             WHERE uid = ?4",
+            params![serialized, now, dev, uid],
+        )?;
+        Ok(())
+    })
+    .await
 }
 
 // =========================================================================
@@ -3767,5 +3996,166 @@ mod tests {
         let limited = scan_video_folder_fs_with_limit(&root.to_string_lossy(), 2).unwrap();
         assert!(limited.truncated);
         assert_eq!(limited.scanned_entries, 2);
+    }
+
+    #[tokio::test]
+    async fn secondary_subtitle_attach_load_primary_intact_and_clear_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("secondary_subs.db")).unwrap();
+        let store = MediaAssetStore::new(dir.path().join("media")).unwrap();
+
+        let (work_uid, unit_uid): (String, String) = db
+            .write(DbPriority::High, |conn| {
+                let work = create_work(
+                    conn,
+                    "dev-test",
+                    CreateWorkInput {
+                        title: "Dual Sub Show".to_string(),
+                        variant: String::new(),
+                        category: MediaCategory::Watching,
+                        subcategory: "Anime".to_string(),
+                        status: WorkStatus::Active,
+                        tracking_status: TrackingStatus::Ongoing,
+                        language: "ja".to_string(),
+                        description: String::new(),
+                        cover_blob_sha256: None,
+                        character_count_target: 0,
+                        unit_count_target: 12,
+                        extra_data: BTreeMap::new(),
+                        tag_uids: Vec::new(),
+                    },
+                )?;
+                let unit = upsert_unit(
+                    conn,
+                    "dev-test",
+                    UpsertUnitInput {
+                        uid: None,
+                        work_uid: work.work.uid.clone(),
+                        unit_kind: UnitKind::Episode,
+                        sort_index: 1,
+                        number_label: "1".to_string(),
+                        title: "Episode 1".to_string(),
+                        character_count: 0,
+                        page_count: 0,
+                        duration_seconds: 1440,
+                        cover_blob_sha256: None,
+                        tracking_status: TrackingStatus::Ongoing,
+                    },
+                )?;
+                Ok((work.work.uid, unit.uid))
+            })
+            .await
+            .unwrap();
+        let _ = work_uid;
+
+        // Initially no secondary subtitle is attached -> Ok(None)
+        let initial = load_unit_secondary_subtitles(&db, &store, &unit_uid)
+            .await
+            .unwrap();
+        assert!(initial.is_none());
+
+        // Attach a primary Japanese subtitle first
+        let ja_srt = b"1\n00:00:01,000 --> 00:00:03,000\n\xe3\x81\x8a\xe3\x81\xaf\xe3\x82\x88\xe3\x81\x86\xe3\x81\x94\xe3\x81\x96\xe3\x81\x84\xe3\x81\xbe\xe3\x81\x99\n";
+        let store_c = store.clone();
+        let uid_c = unit_uid.clone();
+        let dev = db.device_id().to_string();
+        let primary_attached = db
+            .write(DbPriority::High, move |conn| {
+                attach_unit_subtitle_bytes(conn, &store_c, &dev, &uid_c, "ep01.ja.srt", ja_srt)
+            })
+            .await
+            .unwrap();
+        assert_eq!(primary_attached.cues.len(), 1);
+        assert_eq!(primary_attached.cues[0].text, "おはようございます");
+
+        // Attach a secondary English subtitle
+        let en_srt = b"1\n00:00:01,000 --> 00:00:03,000\nGood morning!\n\n2\n00:00:04,000 --> 00:00:06,000\nLet's go.\n";
+        let sec_attached = attach_unit_secondary_subtitle_bytes(
+            &db,
+            &store,
+            &unit_uid,
+            "ep01.en.srt",
+            en_srt,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sec_attached.unit_uid, unit_uid);
+        assert_eq!(sec_attached.file_name.as_deref(), Some("ep01.en.srt"));
+        assert_eq!(sec_attached.format.as_deref(), Some("srt"));
+        assert!(sec_attached
+            .subtitle_asset_uri
+            .as_deref()
+            .unwrap_or("")
+            .starts_with(MANAGED_URI_PREFIX));
+        assert_eq!(sec_attached.cues.len(), 2);
+        assert_eq!(sec_attached.cues[0].text, "Good morning!");
+        assert_eq!(sec_attached.cues[1].text, "Let's go.");
+
+        // Load secondary subtitles back and verify cues match
+        let sec_loaded = load_unit_secondary_subtitles(&db, &store, &unit_uid)
+            .await
+            .unwrap()
+            .expect("secondary subtitle should be loaded");
+        assert_eq!(sec_loaded.file_name.as_deref(), Some("ep01.en.srt"));
+        assert_eq!(sec_loaded.cues, sec_attached.cues);
+
+        // Verify primary subtitle is 100% intact
+        let store_c2 = store.clone();
+        let uid_c2 = unit_uid.clone();
+        let primary_after = db
+            .read(move |conn| get_unit_subtitles(conn, &store_c2, &uid_c2, false))
+            .await
+            .unwrap();
+        assert_eq!(primary_after.subtitle_asset_uri, primary_attached.subtitle_asset_uri);
+        assert_eq!(primary_after.file_name.as_deref(), Some("ep01.ja.srt"));
+        assert_eq!(primary_after.cues.len(), 1);
+        assert_eq!(primary_after.cues[0].text, "おはようございます");
+
+        // Set a secondary subtitle offset and verify clear_unit_secondary_subtitles wipes all 3 secondary fields
+        let uid_c3 = unit_uid.clone();
+        db.write(DbPriority::High, move |conn| {
+            let raw: String = conn.query_row(
+                "SELECT reader_progress_json FROM units WHERE uid = ?1",
+                params![uid_c3],
+                |r| r.get(0),
+            )?;
+            let mut prog = parse_unit_progress(&raw);
+            prog.playback.as_mut().unwrap().secondary_subtitle_offset_seconds = Some(0.75);
+            let serialized = serde_json::to_string(&prog).unwrap();
+            conn.execute(
+                "UPDATE units SET reader_progress_json = ?1 WHERE uid = ?2",
+                params![serialized, uid_c3],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        clear_unit_secondary_subtitles(&db, &unit_uid).await.unwrap();
+
+        let after_clear = load_unit_secondary_subtitles(&db, &store, &unit_uid)
+            .await
+            .unwrap();
+        assert!(after_clear.is_none());
+
+        // Primary must STILL be intact and all 3 secondary fields must be None
+        let uid_c4 = unit_uid.clone();
+        let prog_after_clear = db
+            .read(move |conn| {
+                let raw: String = conn.query_row(
+                    "SELECT reader_progress_json FROM units WHERE uid = ?1",
+                    params![uid_c4],
+                    |r| r.get(0),
+                )?;
+                Ok(parse_unit_progress(&raw))
+            })
+            .await
+            .unwrap();
+        let pb = prog_after_clear.playback.expect("playback progress intact");
+        assert_eq!(pb.subtitle_asset_uri, primary_attached.subtitle_asset_uri);
+        assert_eq!(pb.subtitle_track.as_deref(), Some("ep01.ja.srt"));
+        assert!(pb.secondary_subtitle_track.is_none());
+        assert!(pb.secondary_subtitle_asset_uri.is_none());
+        assert!(pb.secondary_subtitle_offset_seconds.is_none());
     }
 }

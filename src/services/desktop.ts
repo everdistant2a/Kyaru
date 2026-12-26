@@ -102,6 +102,15 @@ function buildKyaruMediaUrl(...segments: string[]): string {
   return encoded ? `${origin}/${encoded}` : origin;
 }
 
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(""));
+}
+
 export function createDesktopServices(): AppServices {
   return {
     getLibrarySnapshot(req?: LibrarySnapshotRequest): Promise<LibrarySnapshot> {
@@ -771,6 +780,19 @@ export function createDesktopServices(): AppServices {
         fileName,
         bytes,
       });
+    },
+    loadUnitSecondarySubtitles(unitUid) {
+      return invoke("load_unit_secondary_subtitles_cmd", { unitUid });
+    },
+    attachUnitSecondarySubtitle(unitUid, fileName, bytes) {
+      return invoke("attach_unit_secondary_subtitle_cmd", {
+        unitUid,
+        fileName,
+        bytesBase64: uint8ArrayToBase64(bytes),
+      });
+    },
+    clearUnitSecondarySubtitles(unitUid) {
+      return invoke("clear_unit_secondary_subtitles_cmd", { unitUid });
     },
     importLocalVideo(req) {
       return invoke("import_local_video_cmd", { req });
