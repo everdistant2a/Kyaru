@@ -209,3 +209,19 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 - [docs/core-beliefs.md](docs/core-beliefs.md) — Documentation and repository navigation rules.
 - [docs/planning.md](docs/planning.md) — Plan guidelines for small and large tasks.
 - [docs/testing-guidelines.md](docs/testing-guidelines.md) — Behavioral test rules for Rust (`cargo test`, `proptest`) and TypeScript (`vitest`).
+
+## Acknowledgments
+
+Kyaru uses ideas and open formats from these Japanese immersion projects:
+
+- **[Kechimochi](https://github.com/Morgawr/kechimochi)**: Guided the hexagonal service layer, `(title, variant)` catalog, `extra_data` DNF filters, metadata importers, and `/api/*` shim.
+- **[GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner)**: Guided fine-grained line telemetry, the `2.5×` speed cap, Kanji Grid stats, `AnkiConnect` mirror data, and `Update Last Card`.
+- **[Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)** and **[Hoshi Reader Desktop](https://github.com/Manhhao/Hoshi-Reader-Desktop)**: Guided the EPUB reader layout, 5-color highlights, progress schema, and sync adapters.
+- **[ttu-ebook-reader](https://github.com/ttu-ttu/ebook-reader)**: Guided Japanese EPUB character count rules and vertical layout controls.
+- **[Mokuro](https://github.com/kha-white/mokuro)** and **[mokuro-reader](https://github.com/Gnathonic/mokuro-reader)**: Guided selectable manga OCR overlays, `.mokuro` archive support, and `mokuro.moe` catalog search.
+- **[Fushi](https://github.com/hajisensai/Fushi)**: Guided `Kyaru Connect` and Watch tools (dual subtitles, obscure modes, auto-pause, touch gestures, portrait layout, and audio-only mode).
+- **[SubMiner](https://github.com/ksyasuda/SubMiner)**: Guided `libmpv` subtitle workflows, cue audio offsets, and `ffmpeg` media capture for Anki cards.
+- **[Hachidori](https://github.com/bee-san/hachidori)** and **[Yomitan](https://github.com/yomidevs/yomitan)**: Supply the dictionary runtime (`hoshidicts` WebAssembly and relay bridge) and dictionary archive format.
+- **[AnkiConnect](https://github.com/FooSoft/anki-connect)**: Supplies the local Anki API for card creation, media updates, and review history sync.
+- **[Videoclip](https://github.com/Ajatt-Tools/videoclip)** and **[mpv_sponsorblock](https://github.com/po5/mpv_sponsorblock)**: Supply the curated `libmpv` plugins in the desktop video player.
+- **[Jiten.moe](https://jiten.moe)** and **[Jimaku.cc](https://jimaku.cc)**: Supply Japanese media metadata decks, volume character counts, and Japanese subtitle search.
