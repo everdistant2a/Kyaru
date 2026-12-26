@@ -4,7 +4,7 @@
 
 Status: active  
 Last verified: 2026-05-23  
-Owner: Malik  
+Owner: everdistant2a  
 Read when: the task spans multiple files, subsystems, or verification lanes
 
 ## Plan Types

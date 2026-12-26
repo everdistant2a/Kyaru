@@ -4,7 +4,7 @@
 
 Status: active  
 Last verified: 2026-10-04  
-Owner: Malik  
+Owner: everdistant2a  
 Read when: adding or changing tests
 
 This page covers what a good test looks like here.

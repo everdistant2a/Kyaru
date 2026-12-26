@@ -4,7 +4,7 @@
 
 Status: active  
 Last verified: 2026-03-13  
-Owner: Malik  
+Owner: everdistant2a  
 Read when: making decisions about agent ergonomics, doc structure, or repository guidance
 
 ## Agent-First Principles
