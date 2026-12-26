@@ -526,6 +526,7 @@ export function VideoPlayer({
     liveSubText,
     liveSubStart,
     liveSubEnd,
+    forcedScriptKeys,
     togglePlayPause: engineTogglePlayPause,
     play: enginePlay,
     pause: enginePause,
@@ -1746,6 +1747,24 @@ export function VideoPlayer({
     [activeMpvPlugins],
   );
 
+  // Live refresh MPV plugins when Settings panel updates config or plugins
+  useEffect(() => {
+    let active = true;
+    const onPluginsChanged = () => {
+      void services
+        .getMpvPluginsOverview()
+        .then((overview) => {
+          if (active) setMpvPlugins(overview);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("kyaru:mpv-plugins-changed", onPluginsChanged);
+    return () => {
+      active = false;
+      window.removeEventListener("kyaru:mpv-plugins-changed", onPluginsChanged);
+    };
+  }, [services]);
+
   const TOP_OSC_ZONE_PX = 72;
   const BOTTOM_OSC_ZONE_PX = 136;
 
@@ -2023,20 +2042,39 @@ export function VideoPlayer({
     upNextCountdown !== null;
   const oscVisible = keepOscVisible || oscActive;
 
-  // Keyboard shortcuts (+ unbound key forwarding to libmpv plugins)
+  // Keyboard shortcuts (+ forced & unbound key forwarding to libmpv plugins)
   useEffect(() => {
+    const canForwardToMpv =
+      backend === "libmpv" &&
+      Boolean(mpvPlugins?.config.enabled) &&
+      Boolean(mpvPlugins?.config.forwardUnboundKeys) &&
+      activeMpvPlugins.length > 0;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (showJimakuSearch) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      // Active forced script bindings (e.g., interactive OSD menus like Videoclip's r/p/s/e/ESC)
+      // take priority over Kyaru's own shortcuts while active.
+      if (canForwardToMpv && forcedScriptKeys.length > 0) {
+        const mpvKey = keyboardEventToMpvKey(e);
+        if (mpvKey && forcedScriptKeys.includes(mpvKey)) {
+          e.preventDefault();
+          sendKeypress(mpvKey);
+          return;
+        }
+      }
+
       const lower = e.key.toLowerCase();
-      if (e.key === " ") {
+      const noMods = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+      if (e.key === " " && noMods) {
         e.preventDefault();
         togglePlayPause();
-      } else if (e.key === "ArrowLeft") {
+      } else if (e.key === "ArrowLeft" && noMods) {
         e.preventDefault();
         handleJumpPrevCue();
-      } else if (e.key === "ArrowRight") {
+      } else if (e.key === "ArrowRight" && noMods) {
         e.preventDefault();
         handleJumpNextCue();
       } else if (lower === "r" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -2051,12 +2089,12 @@ export function VideoPlayer({
       } else if (lower === "l" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleToggleAbLoop();
-      } else if (lower === "h" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      } else if (lower === "b" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         updatePortablePrefs({
           secondaryObscure: nextObscureMode(portablePrefsRef.current.secondaryObscure),
         });
-      } else if (lower === "h" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      } else if (lower === "b" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         updatePortablePrefs({
           primaryObscure: nextObscureMode(portablePrefsRef.current.primaryObscure),
@@ -2095,12 +2133,7 @@ export function VideoPlayer({
       } else if (e.key === "Escape" && upNextCountdown !== null) {
         e.preventDefault();
         setUpNextCountdown(null);
-      } else if (
-        backend === "libmpv" &&
-        mpvPlugins?.config.enabled &&
-        mpvPlugins.config.forwardUnboundKeys &&
-        activeMpvPlugins.length > 0
-      ) {
+      } else if (canForwardToMpv) {
         const mpvKey = keyboardEventToMpvKey(e);
         if (mpvKey) {
           e.preventDefault();
@@ -2114,6 +2147,7 @@ export function VideoPlayer({
     activeMpvPlugins.length,
     backend,
     closeLookup,
+    forcedScriptKeys,
     handleJumpNextCue,
     handleJumpPrevCue,
     handleReplayAndPauseCue,
@@ -3031,7 +3065,7 @@ export function VideoPlayer({
             </label>
 
             <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">Primary (H)</span>
+              <span className="text-[var(--m3-on-surface-variant)]">Primary (B)</span>
               <select
                 aria-label="Primary subtitle obscure mode"
                 value={portablePrefs.primaryObscure}
@@ -3049,7 +3083,7 @@ export function VideoPlayer({
             </label>
 
             <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">2nd (Shift+H)</span>
+              <span className="text-[var(--m3-on-surface-variant)]">2nd (Shift+B)</span>
               <select
                 aria-label="Secondary subtitle obscure mode"
                 value={portablePrefs.secondaryObscure}

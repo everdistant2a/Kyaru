@@ -2221,11 +2221,16 @@ pub fn get_video_backend_capabilities_cmd(
 }
 
 #[tauri::command]
-pub fn native_video_mount_cmd(
+pub async fn native_video_mount_cmd(
     window: tauri::WebviewWindow,
+    db: State<'_, DbHandle>,
+    sync: State<'_, crate::sync::SyncController>,
     native_video: State<'_, crate::mpv::NativeVideoController>,
     rect: crate::mpv::surface::SurfaceRect,
 ) -> Result<crate::mpv::NativeVideoState, DbError> {
+    if !native_video.has_plugin_plan() {
+        sync_mpv_plugin_plan(db.inner(), sync.inner(), native_video.inner()).await;
+    }
     native_video.mount(&window, rect)
 }
 

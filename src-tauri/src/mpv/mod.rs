@@ -111,6 +111,8 @@ pub struct NativeVideoState {
     pub tracks: Vec<NativeMediaTrack>,
     #[serde(default)]
     pub chapters: Vec<NativeChapter>,
+    #[serde(default)]
+    pub forced_script_keys: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -139,6 +141,7 @@ impl Default for NativeVideoState {
             live_sub_end: None,
             tracks: Vec::new(),
             chapters: Vec::new(),
+            forced_script_keys: Vec::new(),
             error: None,
         }
     }
@@ -351,6 +354,14 @@ impl NativeVideoController {
         }
     }
 
+    pub fn has_plugin_plan(&self) -> bool {
+        self.inner
+            .plugin_plan
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<NativeVideoState> {
         self.inner.events.subscribe()
     }
@@ -474,6 +485,27 @@ impl NativeVideoController {
                         let _ = unsafe { (lib.set_option_string)(handle, kc.as_ptr(), vc.as_ptr()) };
                     }
                 }
+                // libmpv defaults `input-default-bindings=no`, which silently disables
+                // script `mp.add_key_binding(...)` hotkeys. Disable compiled-in `etc/input.conf`
+                // defaults first (`input-builtin-bindings=no`, libmpv >= 0.34) and only enable
+                // `input-default-bindings=yes` when that succeeds so built-in keys like
+                // `q`/`Q`/`Ctrl+c` can never quit the embedded player.
+                let builtin_rc = unsafe {
+                    (lib.set_option_string)(
+                        handle,
+                        c"input-builtin-bindings".as_ptr(),
+                        c"no".as_ptr(),
+                    )
+                };
+                if builtin_rc >= 0 {
+                    let _ = unsafe {
+                        (lib.set_option_string)(
+                            handle,
+                            c"input-default-bindings".as_ptr(),
+                            c"yes".as_ptr(),
+                        )
+                    };
+                }
                 for script_path in &p.script_paths {
                     let sp = script_path.to_string_lossy();
                     if let (Ok(kc), Ok(vc)) = (CString::new("scripts-append"), CString::new(sp.as_ref())) {
@@ -567,6 +599,11 @@ impl NativeVideoController {
                 )));
             }
         }
+        // Best-effort observe `input-bindings` (added in libmpv 0.35) so the UI can detect
+        // active forced script bindings (e.g. interactive plugin OSD menus like Videoclip).
+        let _ = unsafe {
+            (lib.observe_property)(handle, 0, c"input-bindings".as_ptr(), MPV_FORMAT_NODE)
+        };
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_lib = Arc::clone(&lib);
@@ -1073,6 +1110,11 @@ unsafe fn apply_property_change(
                 st.audio_track_id = None;
                 changed
             }
+            "input-bindings" => {
+                let changed = !st.forced_script_keys.is_empty();
+                st.forced_script_keys.clear();
+                changed
+            }
             _ => false,
         };
     }
@@ -1172,9 +1214,86 @@ unsafe fn apply_property_change(
                 return true;
             }
         }
+        ("input-bindings", MPV_FORMAT_NODE) => {
+            let node = &*(data as *const mpv_node);
+            if let Some(keys) = parse_input_bindings_node(node) {
+                if st.forced_script_keys != keys {
+                    st.forced_script_keys = keys;
+                    return true;
+                }
+            }
+        }
         _ => {}
     }
     false
+}
+
+unsafe fn parse_input_bindings_node(node: &mpv_node) -> Option<Vec<String>> {
+    if node.format != MPV_FORMAT_NODE_ARRAY || node.u.list.is_null() {
+        return None;
+    }
+    let arr = &*node.u.list;
+    if arr.num <= 0 || arr.values.is_null() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for i in 0..arr.num as usize {
+        let item = &*arr.values.add(i);
+        if item.format != MPV_FORMAT_NODE_MAP || item.u.list.is_null() {
+            continue;
+        }
+        let map = &*item.u.list;
+        if map.num <= 0 || map.keys.is_null() || map.values.is_null() {
+            continue;
+        }
+        let mut key: Option<String> = None;
+        let mut cmd: Option<String> = None;
+        let mut owner: Option<String> = None;
+        let mut is_weak = false;
+        let mut priority: i64 = 0;
+
+        for j in 0..map.num as usize {
+            let kp = *map.keys.add(j);
+            if kp.is_null() {
+                continue;
+            }
+            let k = CStr::from_ptr(kp).to_string_lossy();
+            let v = &*map.values.add(j);
+            match (k.as_ref(), v.format) {
+                ("key", MPV_FORMAT_STRING) if !v.u.string.is_null() => {
+                    let s = CStr::from_ptr(v.u.string).to_string_lossy().trim().to_string();
+                    if !s.is_empty() {
+                        key = Some(s);
+                    }
+                }
+                ("cmd", MPV_FORMAT_STRING) if !v.u.string.is_null() => {
+                    let s = CStr::from_ptr(v.u.string).to_string_lossy().trim().to_string();
+                    if !s.is_empty() {
+                        cmd = Some(s);
+                    }
+                }
+                ("owner", MPV_FORMAT_STRING) if !v.u.string.is_null() => {
+                    let s = CStr::from_ptr(v.u.string).to_string_lossy().trim().to_string();
+                    if !s.is_empty() {
+                        owner = Some(s);
+                    }
+                }
+                ("is_weak", MPV_FORMAT_FLAG) => is_weak = v.u.flag != 0,
+                ("priority", MPV_FORMAT_INT64) => priority = v.u.int64,
+                _ => {}
+            }
+        }
+
+        let has_valid_cmd = cmd.as_deref().is_some_and(|c| !c.is_empty() && c != "ignore");
+        if !is_weak && priority >= 0 && owner.is_some() && has_valid_cmd {
+            if let Some(k) = key {
+                out.push(k);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
 }
 
 unsafe fn parse_chapter_list_node(node: &mpv_node) -> Option<Vec<NativeChapter>> {
@@ -1365,5 +1484,300 @@ mod tests {
             cmd_on,
             NativeVideoCommand::SetVideoEnabled { enabled: true }
         ));
+    }
+
+    struct TestBindingSpec<'a> {
+        key: Option<&'a str>,
+        cmd: Option<&'a str>,
+        is_weak: bool,
+        owner: Option<&'a str>,
+        priority: i64,
+    }
+
+    struct OwnedBindingMap {
+        _strings: Vec<CString>,
+        keys: Vec<*mut c_char>,
+        values: Vec<mpv_node>,
+        list: ffi::mpv_node_list,
+    }
+
+    impl OwnedBindingMap {
+        fn from_spec(spec: &TestBindingSpec<'_>) -> Box<Self> {
+            let mut strings: Vec<CString> = Vec::new();
+            let mut keys: Vec<*mut c_char> = Vec::new();
+            let mut values: Vec<mpv_node> = Vec::new();
+
+            let mut push_str = |k: &str, v: &str| {
+                let ck = CString::new(k).unwrap();
+                let cv = CString::new(v).unwrap();
+                keys.push(ck.as_ptr() as *mut c_char);
+                values.push(mpv_node {
+                    u: mpv_node_u {
+                        string: cv.as_ptr() as *mut c_char,
+                    },
+                    format: MPV_FORMAT_STRING,
+                });
+                strings.push(ck);
+                strings.push(cv);
+            };
+
+            if let Some(k) = spec.key {
+                push_str("key", k);
+            }
+            if let Some(c) = spec.cmd {
+                push_str("cmd", c);
+            }
+            if let Some(o) = spec.owner {
+                push_str("owner", o);
+            }
+
+            let ck_weak = CString::new("is_weak").unwrap();
+            keys.push(ck_weak.as_ptr() as *mut c_char);
+            values.push(mpv_node {
+                u: mpv_node_u {
+                    flag: if spec.is_weak { 1 } else { 0 },
+                },
+                format: MPV_FORMAT_FLAG,
+            });
+            strings.push(ck_weak);
+
+            let ck_prio = CString::new("priority").unwrap();
+            keys.push(ck_prio.as_ptr() as *mut c_char);
+            values.push(mpv_node {
+                u: mpv_node_u {
+                    int64: spec.priority,
+                },
+                format: MPV_FORMAT_INT64,
+            });
+            strings.push(ck_prio);
+
+            let mut boxed = Box::new(Self {
+                _strings: strings,
+                keys,
+                values,
+                list: ffi::mpv_node_list {
+                    num: 0,
+                    values: std::ptr::null_mut(),
+                    keys: std::ptr::null_mut(),
+                },
+            });
+            boxed.list.num = boxed.values.len() as c_int;
+            boxed.list.keys = boxed.keys.as_mut_ptr();
+            boxed.list.values = boxed.values.as_mut_ptr();
+            boxed
+        }
+
+        fn as_node(&mut self) -> mpv_node {
+            mpv_node {
+                u: mpv_node_u {
+                    list: &mut self.list as *mut ffi::mpv_node_list,
+                },
+                format: MPV_FORMAT_NODE_MAP,
+            }
+        }
+    }
+
+    fn with_input_bindings_node<R>(specs: &[TestBindingSpec<'_>], f: impl FnOnce(&mpv_node) -> R) -> R {
+        let mut maps: Vec<Box<OwnedBindingMap>> =
+            specs.iter().map(OwnedBindingMap::from_spec).collect();
+        let mut item_nodes: Vec<mpv_node> = maps.iter_mut().map(|m| m.as_node()).collect();
+        let mut arr_list = ffi::mpv_node_list {
+            num: item_nodes.len() as c_int,
+            values: if item_nodes.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                item_nodes.as_mut_ptr()
+            },
+            keys: std::ptr::null_mut(),
+        };
+        let root = mpv_node {
+            u: mpv_node_u {
+                list: &mut arr_list as *mut ffi::mpv_node_list,
+            },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        f(&root)
+    }
+
+    #[test]
+    fn parses_input_bindings_filtering_forced_active_script_keys_sorted_and_deduped() {
+        let specs = [
+            // Active forced script keys (Videoclip interactive menu)
+            TestBindingSpec {
+                key: Some("r"),
+                cmd: Some("script-binding videoclip/record"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+            TestBindingSpec {
+                key: Some("ESC"),
+                cmd: Some("script-binding videoclip/cancel"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+            TestBindingSpec {
+                key: Some("p"),
+                cmd: Some("script-binding videoclip/preview"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 0,
+            },
+            // Duplicate forced key from another binding -> deduped
+            TestBindingSpec {
+                key: Some("r"),
+                cmd: Some("script-binding other/r"),
+                is_weak: false,
+                owner: Some("other_script"),
+                priority: 500,
+            },
+            // Weak script key (normal `mp.add_key_binding`) -> excluded
+            TestBindingSpec {
+                key: Some("c"),
+                cmd: Some("script-binding videoclip/menu"),
+                is_weak: true,
+                owner: Some("videoclip"),
+                priority: 0,
+            },
+            // Disabled section (`priority < 0`) -> excluded
+            TestBindingSpec {
+                key: Some("s"),
+                cmd: Some("script-binding videoclip/start"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: -1,
+            },
+            // `"ignore"` cmd -> excluded
+            TestBindingSpec {
+                key: Some("x"),
+                cmd: Some("ignore"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+            // Empty cmd -> excluded
+            TestBindingSpec {
+                key: Some("y"),
+                cmd: Some("   "),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+            // Missing owner (e.g. input.conf / builtin) -> excluded
+            TestBindingSpec {
+                key: Some("q"),
+                cmd: Some("quit"),
+                is_weak: false,
+                owner: None,
+                priority: 0,
+            },
+            // Empty owner -> excluded
+            TestBindingSpec {
+                key: Some("z"),
+                cmd: Some("script-binding anon/z"),
+                is_weak: false,
+                owner: Some(""),
+                priority: 1000,
+            },
+        ];
+
+        let parsed = with_input_bindings_node(&specs, |node| unsafe {
+            parse_input_bindings_node(node)
+        })
+        .unwrap();
+        assert_eq!(parsed, vec!["ESC", "p", "r"]);
+    }
+
+    #[test]
+    fn apply_property_change_updates_forced_script_keys_only_when_changed() {
+        let mut st = NativeVideoState::default();
+        assert!(st.forced_script_keys.is_empty());
+
+        let menu_open = [
+            TestBindingSpec {
+                key: Some("r"),
+                cmd: Some("script-binding videoclip/record"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+            TestBindingSpec {
+                key: Some("ESC"),
+                cmd: Some("script-binding videoclip/cancel"),
+                is_weak: false,
+                owner: Some("videoclip"),
+                priority: 1000,
+            },
+        ];
+
+        with_input_bindings_node(&menu_open, |node| unsafe {
+            let ptr = (node as *const mpv_node) as *mut c_void;
+            assert!(apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NODE,
+                ptr
+            ));
+            assert_eq!(st.forced_script_keys, vec!["ESC", "r"]);
+
+            // Identical bindings should not trigger another update.
+            assert!(!apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NODE,
+                ptr
+            ));
+        });
+
+        // Empty array clears forced keys and returns true once, then false.
+        with_input_bindings_node(&[], |node| unsafe {
+            let ptr = (node as *const mpv_node) as *mut c_void;
+            assert!(apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NODE,
+                ptr
+            ));
+            assert!(st.forced_script_keys.is_empty());
+            assert!(!apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NODE,
+                ptr
+            ));
+        });
+
+        // MPV_FORMAT_NONE clears forced keys when non-empty.
+        st.forced_script_keys = vec!["ESC".into()];
+        unsafe {
+            assert!(apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NONE,
+                std::ptr::null_mut()
+            ));
+            assert!(st.forced_script_keys.is_empty());
+            assert!(!apply_property_change(
+                &mut st,
+                "input-bindings",
+                MPV_FORMAT_NONE,
+                std::ptr::null_mut()
+            ));
+        }
+    }
+
+    #[test]
+    fn forced_script_keys_serializes_camel_case_and_defaults_empty() {
+        let st = NativeVideoState {
+            forced_script_keys: vec!["ESC".into(), "r".into()],
+            ..NativeVideoState::default()
+        };
+        let mut val = serde_json::to_value(&st).unwrap();
+        assert_eq!(val["forcedScriptKeys"], serde_json::json!(["ESC", "r"]));
+
+        val.as_object_mut().unwrap().remove("forcedScriptKeys");
+        let parsed: NativeVideoState = serde_json::from_value(val).unwrap();
+        assert!(parsed.forced_script_keys.is_empty());
     }
 }

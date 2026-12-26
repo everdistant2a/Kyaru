@@ -64,6 +64,7 @@ export interface VideoEngineApi {
   liveSubText: string | null;
   liveSubStart: number | null;
   liveSubEnd: number | null;
+  forcedScriptKeys: string[];
   togglePlayPause: () => void;
   play: () => void;
   pause: () => void;
@@ -86,6 +87,8 @@ export interface VideoEngineApi {
     onEnded: () => void;
   };
 }
+
+const EMPTY_FORCED_SCRIPT_KEYS: string[] = [];
 
 function clampVolume(vol: number, maxVol: number): number {
   if (!Number.isFinite(vol)) return 100;
@@ -176,6 +179,9 @@ export function useVideoEngine({
   const [liveSubText, setLiveSubText] = useState<string | null>(null);
   const [liveSubStart, setLiveSubStart] = useState<number | null>(null);
   const [liveSubEnd, setLiveSubEnd] = useState<number | null>(null);
+  const [forcedScriptKeys, setForcedScriptKeys] = useState<string[]>(
+    EMPTY_FORCED_SCRIPT_KEYS,
+  );
 
   const initialSeekDoneRef = useRef(false);
   const initialAudioAppliedRef = useRef(false);
@@ -253,6 +259,7 @@ export function useVideoEngine({
     setLiveSubText(null);
     setLiveSubStart(null);
     setLiveSubEnd(null);
+    setForcedScriptKeys(EMPTY_FORCED_SCRIPT_KEYS);
     setPausedForCache(false);
     setBufferingPercent(0);
     setSelectedAudioTrackId(null);
@@ -300,6 +307,15 @@ export function useVideoEngine({
       setLiveSubText(st.liveSubText);
       setLiveSubStart(st.liveSubStart ?? null);
       setLiveSubEnd(st.liveSubEnd ?? null);
+      if (Array.isArray(st.forcedScriptKeys)) {
+        const nextForced = st.forcedScriptKeys;
+        setForcedScriptKeys((prev) =>
+          prev.length === nextForced.length &&
+          prev.every((k, i) => k === nextForced[i])
+            ? prev
+            : nextForced,
+        );
+      }
 
       // Apply or synchronize volume, mute, and videoEnabled
       const stateVideoEnabled = st.videoEnabled ?? true;
@@ -854,6 +870,8 @@ export function useVideoEngine({
     liveSubText,
     liveSubStart,
     liveSubEnd,
+    forcedScriptKeys:
+      backend === "libmpv" ? forcedScriptKeys : EMPTY_FORCED_SCRIPT_KEYS,
     togglePlayPause,
     play,
     pause,

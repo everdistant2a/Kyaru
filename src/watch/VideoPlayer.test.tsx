@@ -904,7 +904,7 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
     expect(nativeVideoCommand).not.toHaveBeenCalledWith({ type: "play" });
   });
 
-  it("renders dual subtitles with secondary default blur obscure and cycles H / Shift+H modes", async () => {
+  it("renders dual subtitles with secondary default blur obscure and cycles B / Shift+B modes", async () => {
     const { services } = makeLibmpvHarness({
       secondaryCues: [
         { index: 0, startSeconds: 1.0, endSeconds: 4.0, text: "The start of a journey" },
@@ -931,16 +931,16 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
     expect(secondary.getAttribute("data-obscure-mode")).toBe("blur");
     expect(secondary.textContent).toContain("The start of a journey");
 
-    // H cycles primary: none -> blur -> hide
-    fireEvent.keyDown(window, { key: "h" });
+    // B cycles primary: none -> blur -> hide
+    fireEvent.keyDown(window, { key: "b" });
     expect(screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode")).toBe("blur");
-    fireEvent.keyDown(window, { key: "h" });
+    fireEvent.keyDown(window, { key: "b" });
     expect(screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode")).toBe("hide");
 
-    // Shift+H cycles secondary: blur -> hide -> none
-    fireEvent.keyDown(window, { key: "H", shiftKey: true });
+    // Shift+B cycles secondary: blur -> hide -> none
+    fireEvent.keyDown(window, { key: "B", shiftKey: true });
     expect(screen.getByTestId("video-subtitle-secondary").getAttribute("data-obscure-mode")).toBe("hide");
-    fireEvent.keyDown(window, { key: "H", shiftKey: true });
+    fireEvent.keyDown(window, { key: "B", shiftKey: true });
     expect(screen.getByTestId("video-subtitle-secondary").getAttribute("data-obscure-mode")).toBe("none");
   });
 

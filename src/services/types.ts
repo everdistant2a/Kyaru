@@ -2714,6 +2714,7 @@ export interface NativeVideoState {
   tracks: NativeMediaTrack[];
   chapters?: NativeChapter[];
   videoEnabled?: boolean;
+  forcedScriptKeys?: string[];
   error: string | null;
 }
 

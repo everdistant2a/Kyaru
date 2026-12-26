@@ -816,18 +816,13 @@ pub fn run() {
                 torrents.clone(),
                 tauri::async_runtime::handle().inner().clone(),
             );
-            let nv_plugins_boot = native_video.clone();
-            let db_plugins_boot = db.clone();
-            let app_data_plugins_boot = app_data_dir.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Ok(cfg) = crate::mpv::plugins::get_config(&db_plugins_boot).await {
-                    let plan = crate::mpv::plugins::build_runtime_plan_from_config(
-                        &app_data_plugins_boot,
-                        &cfg,
-                    );
-                    nv_plugins_boot.set_plugin_plan(plan);
-                }
-            });
+            if let Ok(cfg) =
+                tauri::async_runtime::block_on(crate::mpv::plugins::get_config(&db))
+            {
+                let plan =
+                    crate::mpv::plugins::build_runtime_plan_from_config(&app_data_dir, &cfg);
+                native_video.set_plugin_plan(plan);
+            }
             let nv_events = app.handle().clone();
             let mut nv_rx = native_video.subscribe();
             tauri::async_runtime::spawn(async move {

@@ -82,6 +82,13 @@ export function MpvPluginsSettingsPanel({
     void loadOverview();
   }, [loadOverview]);
 
+  const notifyChanged = useCallback(() => {
+    onChanged?.();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("kyaru:mpv-plugins-changed"));
+    }
+  }, [onChanged]);
+
   const handleToggleConfig = async (
     patch: Partial<{
       enabled: boolean;
@@ -95,7 +102,7 @@ export function MpvPluginsSettingsPanel({
     try {
       const updated = await services.updateMpvPluginsConfig(patch);
       setOverview(updated);
-      onChanged?.();
+      notifyChanged();
       setNotice("Saved. Reopen the player to apply.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings.");
@@ -111,7 +118,7 @@ export function MpvPluginsSettingsPanel({
     try {
       const updated = await services.installMpvPlugin(plugin.id);
       setOverview(updated);
-      onChanged?.();
+      notifyChanged();
       setNotice(`Installed ${plugin.name}.`);
     } catch (err) {
       setError(
@@ -134,7 +141,7 @@ export function MpvPluginsSettingsPanel({
         !plugin.enabled,
       );
       setOverview(updated);
-      onChanged?.();
+      notifyChanged();
     } catch (err) {
       setError(
         err instanceof Error
@@ -154,7 +161,7 @@ export function MpvPluginsSettingsPanel({
       const updated = await services.uninstallMpvPlugin(plugin.id);
       setOverview(updated);
       setConfirmUninstallId(null);
-      onChanged?.();
+      notifyChanged();
       setNotice(`Removed ${plugin.name}.`);
     } catch (err) {
       setError(
@@ -199,7 +206,7 @@ export function MpvPluginsSettingsPanel({
       setOptDraft(saved.content);
       const updated = await services.getMpvPluginsOverview();
       setOverview(updated);
-      onChanged?.();
+      notifyChanged();
       setNotice(`Saved ${saved.name}.conf. Reopen the player to apply.`);
     } catch (err) {
       setError(
