@@ -237,8 +237,10 @@ export function MokuroCatalogPanel({
         if (s.nativeTitle?.toLowerCase().includes(q)) return true;
         if (s.romajiTitle?.toLowerCase().includes(q)) return true;
         if (s.englishTitle?.toLowerCase().includes(q)) return true;
+        if (s.tag?.toLowerCase().includes(q)) return true;
         if (s.synonyms.some((syn) => syn.toLowerCase().includes(q))) return true;
-        return (s.genres ?? []).some((g) => g.toLowerCase().includes(q));
+        if ((s.genres ?? []).some((g) => g.toLowerCase().includes(q))) return true;
+        return (s.communityTags ?? []).some((t) => t.toLowerCase().includes(q));
       });
     }
     if (selectedTag !== "all") {
@@ -794,8 +796,8 @@ export function MokuroCatalogPanel({
                   setSearchQuery(e.target.value);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                placeholder="Search Mokuro catalog (Japanese, Romaji, English, or synonyms)..."
-                className="w-full rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] py-1.5 pr-3 pl-8 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                placeholder="Search title, genre, or tag (e.g. Comedy, Drama, Seinen)..."
+                className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] py-1.5 pr-3 pl-8 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
               />
             </div>
 
@@ -803,7 +805,7 @@ export function MokuroCatalogPanel({
               aria-label="Catalog title language"
               value={titleLang}
               onChange={(e) => setTitleLang(e.target.value as TitleLangPref)}
-              className="rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
             >
               <option value="native">Native Title</option>
               <option value="romaji">Romaji</option>
@@ -818,7 +820,7 @@ export function MokuroCatalogPanel({
                   setSelectedTag(e.target.value);
                   setVisibleCount(PAGE_SIZE);
                 }}
-                className="rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
               >
                 <option value="all">All Editions</option>
                 {catalog.tags.map((t) => (
@@ -833,7 +835,7 @@ export function MokuroCatalogPanel({
               aria-label="Catalog sort"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as CatalogSort)}
-              className="rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
             >
               <option value="title">Sort: Title</option>
               <option value="latest">Sort: Latest Updated</option>
@@ -844,7 +846,7 @@ export function MokuroCatalogPanel({
               type="button"
               disabled={loadingCatalog}
               onClick={() => void loadCatalog(baseUrl)}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
               title="Refresh catalog"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingCatalog ? "animate-spin" : ""}`} />
@@ -857,8 +859,32 @@ export function MokuroCatalogPanel({
             <div
               role="group"
               aria-label="Catalog genre tags"
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] pb-2.5"
             >
+              <button
+                type="button"
+                aria-pressed={selectedGenres.size === 0}
+                onClick={() => {
+                  setSelectedGenres(new Set());
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                  selectedGenres.size === 0
+                    ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                    : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                }`}
+              >
+                <span>All</span>
+                <span
+                  className={`text-[10px] tabular-nums ${
+                    selectedGenres.size === 0
+                      ? "text-[var(--m3-on-primary-container)]/80"
+                      : "text-[var(--m3-on-surface-variant)]"
+                  }`}
+                >
+                  {catalog.totalSeries}
+                </span>
+              </button>
               {catalog.genreCounts.map((gc) => {
                 const active = selectedGenres.has(gc.name);
                 return (
@@ -870,7 +896,7 @@ export function MokuroCatalogPanel({
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
                       active
                         ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                        : "border-[var(--m3-outline-variant)]/70 bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                        : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
                     }`}
                   >
                     <span>{gc.name}</span>
@@ -893,7 +919,7 @@ export function MokuroCatalogPanel({
                     setSelectedGenres(new Set());
                     setVisibleCount(PAGE_SIZE);
                   }}
-                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--m3-outline-variant)] px-2.5 py-1 text-[11px] font-medium text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
                 >
                   <X className="h-3 w-3" />
                   Clear tags
@@ -910,14 +936,14 @@ export function MokuroCatalogPanel({
           )}
 
           {loadingCatalog && !catalog ? (
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] py-12 text-xs text-[var(--m3-on-surface-variant)]">
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] py-12 text-xs text-[var(--m3-on-surface-variant)]">
               <Loader2 className="h-4 w-4 animate-spin text-[var(--m3-primary)]" />
               Fetching catalog index from {baseUrl}...
             </div>
           ) : (
             <>
               <div className="flex items-center justify-between text-[11px] text-[var(--m3-on-surface-variant)]">
-                <span>
+                <span className="tabular-nums">
                   Showing {Math.min(visibleCount, filteredSeries.length)} of{" "}
                   {filteredSeries.length} series
                   {catalog ? ` (${catalog.totalSeries} total)` : ""}
@@ -926,7 +952,7 @@ export function MokuroCatalogPanel({
               </div>
 
               {filteredSeries.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[var(--m3-outline-variant)] py-10 text-center text-xs text-[var(--m3-on-surface-variant)]">
+                <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] py-10 text-center text-xs text-[var(--m3-on-surface-variant)]">
                   No catalog series matched your search.
                 </div>
               ) : (
@@ -937,10 +963,16 @@ export function MokuroCatalogPanel({
                       titleLang === "native"
                         ? entry.englishTitle || entry.romajiTitle
                         : entry.nativeTitle;
+                    const visibleGenres = (entry.genres ?? []).slice(0, 3);
+                    const remainingGenreCount = Math.max(
+                      0,
+                      (entry.genres ?? []).length - visibleGenres.length,
+                    );
                     return (
                       <button
                         key={entry.seriesTitle}
                         type="button"
+                        aria-label={heading}
                         onClick={() =>
                           void openSeries(
                             entry.seriesTitle,
@@ -948,7 +980,7 @@ export function MokuroCatalogPanel({
                             entry.coverUrl,
                           )
                         }
-                        className="flex items-center gap-3 rounded-2xl border border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] p-2.5 text-left transition hover:border-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                        className="flex items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2.5 text-left transition hover:border-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
                       >
                         {entry.coverUrl ? (
                           <img
@@ -977,6 +1009,19 @@ export function MokuroCatalogPanel({
                                 {entry.tag}
                               </span>
                             )}
+                            {visibleGenres.map((genre) => (
+                              <span
+                                key={genre}
+                                className="rounded-full border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--m3-on-surface-variant)]"
+                              >
+                                {genre}
+                              </span>
+                            ))}
+                            {remainingGenreCount > 0 && (
+                              <span className="text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                                +{remainingGenreCount}
+                              </span>
+                            )}
                             {entry.anilistId && (
                               <span className="rounded-full bg-[var(--m3-surface)] px-1.5 py-0.5 text-[10px] text-[var(--m3-on-surface-variant)]">
                                 AniList
@@ -995,7 +1040,7 @@ export function MokuroCatalogPanel({
                   <button
                     type="button"
                     onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
-                    className="rounded-full border border-[var(--m3-outline-variant)] px-4 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                    className="rounded-full border border-[var(--border-subtle)] px-4 py-1.5 text-xs font-medium tabular-nums text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
                   >
                     Show more ({filteredSeries.length - visibleCount} remaining)
                   </button>

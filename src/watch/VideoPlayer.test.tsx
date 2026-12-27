@@ -1368,6 +1368,101 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
       }
     }
   });
+
+  it("handles player hotkeys when focus is on range sliders or checkboxes, blurs range sliders on pointer release, and still ignores text/number inputs", async () => {
+    const { services, nativeVideoCommand } = makeLibmpvHarness({
+      state: { timePos: 2.5, paused: false },
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-frieren"
+        workTitle="葬送のフリーレン"
+        workCategory="Watching"
+        workSubcategory="Anime"
+        unit={SAMPLE_UNIT}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const primary = await screen.findByTestId("video-subtitle-primary");
+    expect(primary.getAttribute("data-obscure-mode")).toBe("none");
+
+    // 1. Focus timeline seekbar (<input type="range">) -> Space, r, and b still execute and prevent default
+    const seekSlider = screen.getByTestId("video-seek-slider") as HTMLInputElement;
+    seekSlider.focus();
+    expect(document.activeElement).toBe(seekSlider);
+
+    nativeVideoCommand.mockClear();
+    const spaceOnRange = new KeyboardEvent("keydown", {
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      seekSlider.dispatchEvent(spaceOnRange);
+    });
+    expect(spaceOnRange.defaultPrevented).toBe(true);
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "togglePause" });
+
+    fireEvent.keyDown(seekSlider, { key: "b" });
+    expect(
+      screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode"),
+    ).toBe("blur");
+
+    // Releasing pointer on range slider blurs it cleanly
+    fireEvent.pointerUp(seekSlider);
+    expect(document.activeElement).not.toBe(seekSlider);
+
+    // 2. Focus "Auto-pause on lookup" (<input type="checkbox">) -> Space toggles play/pause instead of double-actuating checkbox
+    const autoPauseCheckbox = screen.getByRole("checkbox", {
+      name: /auto-pause on lookup/i,
+    }) as HTMLInputElement;
+    autoPauseCheckbox.focus();
+    expect(document.activeElement).toBe(autoPauseCheckbox);
+
+    nativeVideoCommand.mockClear();
+    const spaceOnCheckbox = new KeyboardEvent("keydown", {
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      autoPauseCheckbox.dispatchEvent(spaceOnCheckbox);
+    });
+    expect(spaceOnCheckbox.defaultPrevented).toBe(true);
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "togglePause" });
+
+    // 3. Typing inside Transcript search (<input type="search">) must NOT trigger player hotkeys
+    const searchInput = screen.getByLabelText("Search transcript lines") as HTMLInputElement;
+    searchInput.focus();
+    nativeVideoCommand.mockClear();
+    const bInSearch = new KeyboardEvent("keydown", {
+      key: "b",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      searchInput.dispatchEvent(bInSearch);
+    });
+    expect(bInSearch.defaultPrevented).toBe(false);
+    expect(
+      screen.getByTestId("video-subtitle-primary").getAttribute("data-obscure-mode"),
+    ).toBe("blur");
+    expect(nativeVideoCommand).not.toHaveBeenCalled();
+
+    // 4. Entering fullscreen while Subtitles settings strip is open closes it and hides OSC immediately
+    fireEvent.click(screen.getByRole("button", { name: /^Subtitles$/i }));
+    expect(screen.getByTestId("primary-sub-offset-readout")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("video-fullscreen-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("primary-sub-offset-readout")).toBeNull();
+      expect(screen.getByTestId("video-player-osc").getAttribute("data-osc-visible")).toBe(
+        "false",
+      );
+    });
+  });
 });
-
-

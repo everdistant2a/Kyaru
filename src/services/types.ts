@@ -2135,6 +2135,7 @@ export interface MokuroCatalogSeries {
   synonyms: string[];
   tag: string | null;
   genres: string[];
+  communityTags?: string[];
   anilistId: number | null;
   malId: number | null;
   updatedAt: string | null;

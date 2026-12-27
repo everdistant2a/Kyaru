@@ -19,6 +19,7 @@ import {
   Loader2,
   Minus,
   MoreHorizontal,
+  Pencil,
   Play,
   Plus,
   Search,
@@ -313,6 +314,12 @@ export function BookshelfView({
     text: string;
     targetWorkUid: string;
   } | null>(null);
+
+  const [renamingWorkUid, setRenamingWorkUid] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [importModalMode, setImportModalMode] = useState<"novel" | "manga" | null>(
     null,
@@ -625,6 +632,105 @@ export function BookshelfView({
 
   const posterMinWidth = Math.round(182 * (prefs.gridZoom / 100));
 
+  const cancelRenameWork = useCallback(() => {
+    setRenamingWorkUid(null);
+    setRenameDraft("");
+    setRenameError(null);
+  }, []);
+
+  const startRenameWork = useCallback(
+    (work: Pick<BookshelfWork, "uid" | "title">) => {
+      setOpenMenuWorkUid(null);
+      setRenamingWorkUid(work.uid);
+      setRenameDraft(work.title);
+      setRenameError(null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!renamingWorkUid) return;
+    const input = renameInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [renamingWorkUid]);
+
+  const submitRenameWork = useCallback(
+    async (workUid: string, currentTitle: string) => {
+      if (renameBusy) return;
+      const trimmed = renameDraft.trim();
+      if (!trimmed) {
+        setRenameError("Series title cannot be empty.");
+        return;
+      }
+      if (trimmed === currentTitle.trim()) {
+        cancelRenameWork();
+        return;
+      }
+
+      setRenameBusy(true);
+      setRenameError(null);
+      try {
+        const detail = await services.getWorkDetail(workUid);
+        const targetVariant = detail.work.variant.trim();
+        const duplicateOnShelf = books.find(
+          (b) =>
+            b.uid !== detail.work.uid &&
+            b.title.trim() === trimmed &&
+            b.variant.trim() === targetVariant,
+        );
+        if (duplicateOnShelf) {
+          throw new Error(
+            targetVariant
+              ? `A series named "${trimmed}" (${targetVariant}) already exists.`
+              : `A series named "${trimmed}" already exists.`,
+          );
+        }
+
+        await services.updateWork({
+          uid: detail.work.uid,
+          title: trimmed,
+          variant: detail.work.variant,
+          category: detail.work.category,
+          subcategory: detail.work.subcategory,
+          status: detail.work.status,
+          trackingStatus: detail.work.trackingStatus,
+          language: detail.work.language,
+          description: detail.work.description,
+          coverBlobSha256: detail.work.coverBlobSha256,
+          characterCountTarget: detail.work.characterCountTarget,
+          unitCountTarget: detail.work.unitCountTarget,
+          extraData: detail.work.extraData,
+          tagUids: detail.tags.map((t) => t.uid),
+        });
+
+        await loadBookshelf();
+        if (!mountedRef.current) return;
+        cancelRenameWork();
+        onShelfMutated?.();
+      } catch (err) {
+        if (mountedRef.current) {
+          setRenameError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setRenameBusy(false);
+        }
+      }
+    },
+    [
+      books,
+      cancelRenameWork,
+      loadBookshelf,
+      onShelfMutated,
+      renameBusy,
+      renameDraft,
+      services,
+    ],
+  );
+
   const toggleSelectionMode = useCallback(() => {
     setSelectionMode((prev) => {
       const next = !prev;
@@ -633,10 +739,11 @@ export function BookshelfView({
       } else {
         setOpenMenuWorkUid(null);
         setSeriesNotice(null);
+        cancelRenameWork();
       }
       return next;
     });
-  }, []);
+  }, [cancelRenameWork]);
 
   const exitSelectionMode = useCallback(() => {
     setSelectionMode(false);
@@ -663,12 +770,16 @@ export function BookshelfView({
     setSelectedWorkUids(new Set());
   }, []);
 
-  const openSeriesModalFor = useCallback((workUids: string[]) => {
-    if (workUids.length === 0) return;
-    setOpenMenuWorkUid(null);
-    setError(null);
-    setSeriesModalWorkUids(workUids);
-  }, []);
+  const openSeriesModalFor = useCallback(
+    (workUids: string[]) => {
+      if (workUids.length === 0) return;
+      setOpenMenuWorkUid(null);
+      cancelRenameWork();
+      setError(null);
+      setSeriesModalWorkUids(workUids);
+    },
+    [cancelRenameWork],
+  );
 
   const seriesModalBooks = useMemo(() => {
     if (!seriesModalWorkUids || seriesModalWorkUids.length === 0) return [];
@@ -701,12 +812,14 @@ export function BookshelfView({
   );
 
   if (selectedSeries) {
+    const isRenamingSelectedSeries = renamingWorkUid === selectedSeries.uid;
     return (
       <div className="mx-auto w-full max-w-7xl space-y-5 px-5 py-6 sm:px-8">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
             onClick={() => {
+              cancelRenameWork();
               setSelectedSeriesUid(null);
               setShowRelinkBar(false);
               setRelinkNotice(null);
@@ -802,17 +915,91 @@ export function BookshelfView({
             className="h-52 w-36 shrink-0 self-center rounded-2xl shadow-lg sm:self-start"
           />
           <div className="min-w-0 flex-1 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-                {selectedSeries.title}
-              </h1>
-              <span className="rounded-full bg-[var(--m3-surface-high)] px-3 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                {selectedSeries.subcategory}
-              </span>
-              <span className="m3-display-num rounded-full bg-[var(--m3-primary-container)] px-3 py-0.5 text-xs font-semibold text-[var(--m3-on-primary-container)]">
-                {selectedSeries.boundUnitCount}/{selectedSeries.units.length} files ready
-              </span>
-            </div>
+            {isRenamingSelectedSeries ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void submitRenameWork(selectedSeries.uid, selectedSeries.title);
+                }}
+                className="w-full max-w-xl space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    aria-label="Series title"
+                    value={renameDraft}
+                    disabled={renameBusy}
+                    onChange={(e) => {
+                      setRenameDraft(e.target.value);
+                      if (renameError) setRenameError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (!renameBusy) cancelRenameWork();
+                      } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void submitRenameWork(
+                          selectedSeries.uid,
+                          selectedSeries.title,
+                        );
+                      }
+                    }}
+                    placeholder="Enter series title..."
+                    className="h-9 min-w-[200px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 text-sm font-semibold text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={renameBusy}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3.5 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {renameBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    <span>Save</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={renameBusy}
+                    onClick={cancelRenameWork}
+                    className="inline-flex h-9 shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <span>Cancel</span>
+                  </button>
+                </div>
+                {renameError && (
+                  <p role="alert" className="px-2 text-xs text-[var(--m3-error)]">
+                    {renameError}
+                  </p>
+                )}
+              </form>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
+                  {selectedSeries.title}
+                </h1>
+                <button
+                  type="button"
+                  onClick={() => startRenameWork(selectedSeries)}
+                  aria-label="Rename series"
+                  title="Rename series"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>Rename</span>
+                </button>
+                <span className="rounded-full bg-[var(--m3-surface-high)] px-3 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                  {selectedSeries.subcategory}
+                </span>
+                <span className="m3-display-num rounded-full bg-[var(--m3-primary-container)] px-3 py-0.5 text-xs font-semibold text-[var(--m3-on-primary-container)]">
+                  {selectedSeries.boundUnitCount}/{selectedSeries.units.length} files ready
+                </span>
+              </div>
+            )}
             {selectedSeries.description && (
               <p className="max-w-2xl text-sm leading-relaxed text-[var(--m3-on-surface-variant)]">
                 {selectedSeries.description}
@@ -1353,6 +1540,7 @@ export function BookshelfView({
             <button
               type="button"
               onClick={() => {
+                cancelRenameWork();
                 setSelectedSeriesUid(seriesNotice.targetWorkUid);
                 setSeriesNotice(null);
               }}
@@ -1492,14 +1680,16 @@ export function BookshelfView({
                         : effectivePct > 0
                           ? `Read · ${Math.max(1, Math.round(effectivePct))}%`
                           : "Read"
-                  : "Open Bookshelf";
+                  : "Read Series";
               const progressSummary = formatBookshelfSummary(book);
+              const isRenamingCard = !selectionMode && renamingWorkUid === book.uid;
 
               const handleCardPrimaryAction = () => {
                 if (selectionMode) {
                   toggleBookSelected(book.uid);
                   return;
                 }
+                cancelRenameWork();
                 if (isSingle && singleUnit) {
                   if (singleUnit.isBound) {
                     onOpenReader(book.uid, singleUnit.uid);
@@ -1636,6 +1826,18 @@ export function BookshelfView({
                               role="menuitem"
                               onClick={(e) => {
                                 e.stopPropagation();
+                                startRenameWork(book);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
+                              <span>Rename Series</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 openSeriesModalFor([book.uid]);
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
@@ -1652,6 +1854,7 @@ export function BookshelfView({
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setOpenMenuWorkUid(null);
+                                      cancelRenameWork();
                                       setSelectedSeriesUid(book.uid);
                                     }}
                                     className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
@@ -1684,6 +1887,7 @@ export function BookshelfView({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setOpenMenuWorkUid(null);
+                                  cancelRenameWork();
                                   setSelectedSeriesUid(book.uid);
                                 }}
                                 className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
@@ -1698,36 +1902,100 @@ export function BookshelfView({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!selectionMode && Boolean(singleDownload)}
-                    onClick={handleCardPrimaryAction}
-                    className="min-w-0 space-y-1 px-0.5 pt-2.5 text-left cursor-pointer disabled:cursor-wait"
-                  >
-                    <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-[var(--m3-on-surface)]">
-                      {book.title}
-                    </h3>
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 font-medium text-[var(--m3-on-surface-variant)]">
-                        {book.subcategory}
-                      </span>
-                      {singleDownload ? (
-                        <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[var(--m3-primary)]">
-                          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                          <span>{formatDownloadProgress(singleDownload)}</span>
-                        </span>
-                      ) : singleCloudAvailable && singleUnit ? (
-                        <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[var(--m3-primary)]">
-                          <CloudDownload className="h-3 w-3 shrink-0" />
-                          <span>{formatRemoteSourceLabel(singleUnit)}</span>
-                        </span>
-                      ) : (
-                        <span className="m3-display-num text-[var(--m3-on-surface-variant)]">
-                          {progressSummary}
-                        </span>
+                  {isRenamingCard ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitRenameWork(book.uid, book.title);
+                      }}
+                      className="min-w-0 space-y-1.5 px-0.5 pt-2.5"
+                    >
+                      <input
+                        ref={renameInputRef}
+                        type="text"
+                        aria-label="Series title"
+                        value={renameDraft}
+                        disabled={renameBusy}
+                        onChange={(e) => {
+                          setRenameDraft(e.target.value);
+                          if (renameError) setRenameError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!renameBusy) cancelRenameWork();
+                          } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void submitRenameWork(book.uid, book.title);
+                          }
+                        }}
+                        placeholder="Enter series title..."
+                        className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs font-semibold text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="submit"
+                          disabled={renameBusy}
+                          className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--m3-primary)] px-2.5 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {renameBusy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Check className="h-3 w-3" />
+                          )}
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={renameBusy}
+                          onClick={cancelRenameWork}
+                          className="inline-flex h-7 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      {renameError && (
+                        <p
+                          role="alert"
+                          className="text-[11px] leading-snug text-[var(--m3-error)]"
+                        >
+                          {renameError}
+                        </p>
                       )}
-                    </div>
-                  </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!selectionMode && Boolean(singleDownload)}
+                      onClick={handleCardPrimaryAction}
+                      className="min-w-0 space-y-1 px-0.5 pt-2.5 text-left cursor-pointer disabled:cursor-wait"
+                    >
+                      <h3 className="line-clamp-2 text-sm font-semibold leading-snug text-[var(--m3-on-surface)]">
+                        {book.title}
+                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 font-medium text-[var(--m3-on-surface-variant)]">
+                          {book.subcategory}
+                        </span>
+                        {singleDownload ? (
+                          <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[var(--m3-primary)]">
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                            <span>{formatDownloadProgress(singleDownload)}</span>
+                          </span>
+                        ) : singleCloudAvailable && singleUnit ? (
+                          <span className="inline-flex items-center gap-1 font-medium tabular-nums text-[var(--m3-primary)]">
+                            <CloudDownload className="h-3 w-3 shrink-0" />
+                            <span>{formatRemoteSourceLabel(singleUnit)}</span>
+                          </span>
+                        ) : (
+                          <span className="m3-display-num text-[var(--m3-on-surface-variant)]">
+                            {progressSummary}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )}
                 </div>
               );
             })}

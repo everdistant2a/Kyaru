@@ -22,6 +22,7 @@ import { VideoPlayer } from "./VideoPlayer";
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  vi.useRealTimers();
 });
 
 const YT_UNIT: Unit = {
@@ -527,4 +528,187 @@ describe("MPV plugins integration (Videoclip & SponsorBlock)", () => {
       expect(commands).toEqual([]);
     });
   });
+
+  it("resets Plugins bar on entering fullscreen and does not pin fullscreen OSC visible when Plugins is opened or plugin OSD menus activate", async () => {
+    const { services, commands, emitState } = await makePluginPlayerHarness({
+      installPlugins: ["videoclip", "sponsorblock"],
+      withSubtitles: true,
+    });
+    let osFullscreen = false;
+    services.isWindowFullscreen = vi.fn().mockImplementation(async () => osFullscreen);
+    services.setWindowFullscreen = vi
+      .fn()
+      .mockImplementation(async (next: boolean) => {
+        osFullscreen = next;
+        return next;
+      });
+
+    const { container } = render(
+      <VideoPlayer
+        services={services}
+        workUid="work-yt-1"
+        workTitle="Japanese Immersion Vlog"
+        workCategory="Watching"
+        workSubcategory="YouTube"
+        unit={YT_UNIT}
+        onSavePlayback={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    const playerRoot = container.firstElementChild as HTMLElement;
+    vi.spyOn(playerRoot, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 1920,
+      bottom: 1080,
+      width: 1920,
+      height: 1080,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const pluginsBtn = await screen.findByTestId("video-player-mpv-plugins-btn");
+
+    // (a) Open Plugins bar in windowed mode, then enter fullscreen -> resets showMpvPluginsBar and hides OSC
+    fireEvent.click(pluginsBtn);
+    expect(screen.getByTestId("video-player-mpv-plugins-bar")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("video-fullscreen-btn"));
+    await waitFor(() => {
+      expect(services.setWindowFullscreen).toHaveBeenLastCalledWith(true);
+    });
+
+    const osc = screen.getByTestId("video-player-osc");
+    const topbar = screen.getByTestId("video-player-topbar");
+    expect(screen.queryByTestId("video-player-mpv-plugins-bar")).toBeNull();
+    expect(osc.getAttribute("data-osc-visible")).toBe("false");
+    expect(topbar.getAttribute("data-osc-visible")).toBe("false");
+
+    // (b) Open Plugins while in fullscreen -> hovering keeps it open, leaving + idle timer hides OSC
+    vi.useFakeTimers();
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+
+    // Move pointer to top edge to reveal fullscreen chrome and hover top bar
+    fireEvent.mouseMove(playerRoot, { clientX: 960, clientY: 20 });
+    expect(osc.getAttribute("data-osc-visible")).toBe("true");
+    expect(topbar.getAttribute("data-osc-visible")).toBe("true");
+
+    fireEvent.mouseEnter(topbar);
+    fireEvent.click(screen.getByTestId("video-player-mpv-plugins-btn"));
+    expect(screen.getByTestId("video-player-mpv-plugins-bar")).toBeTruthy();
+
+    // While hovering top bar/plugins strip, chrome remains visible past 1.5s
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(osc.getAttribute("data-osc-visible")).toBe("true");
+
+    // Once pointer leaves top bar and idle timer fires, OSC is NOT pinned open by showMpvPluginsBar
+    fireEvent.mouseLeave(topbar);
+    act(() => {
+      vi.advanceTimersByTime(1600);
+    });
+    expect(osc.getAttribute("data-osc-visible")).toBe("false");
+    expect(topbar.getAttribute("data-osc-visible")).toBe("false");
+
+    // Reveal top bar again and click "Videoclip Menu (c)" -> closes Plugins bar and hides OSC immediately
+    fireEvent.mouseMove(playerRoot, { clientX: 960, clientY: 20 });
+    expect(osc.getAttribute("data-osc-visible")).toBe("true");
+    fireEvent.mouseEnter(topbar);
+    const bar = screen.getByTestId("video-player-mpv-plugins-bar");
+    commands.length = 0;
+    fireEvent.click(within(bar).getByRole("button", { name: /videoclip menu/i }));
+
+    expect(commands).toContainEqual({ type: "keypress", key: "c" });
+    expect(screen.queryByTestId("video-player-mpv-plugins-bar")).toBeNull();
+    expect(osc.getAttribute("data-osc-visible")).toBe("false");
+    expect(topbar.getAttribute("data-osc-visible")).toBe("false");
+
+    // Reveal OSC via bottom edge, then activate forced script keys (e.g. pressing 'c' opens Videoclip OSD) -> immediately hides OSC
+    fireEvent.mouseMove(playerRoot, { clientX: 960, clientY: 1040 });
+    expect(osc.getAttribute("data-osc-visible")).toBe("true");
+
+    emitState({ forcedScriptKeys: ["ESC", "c", "p", "r"] });
+    expect(osc.getAttribute("data-osc-visible")).toBe("false");
+    expect(topbar.getAttribute("data-osc-visible")).toBe("false");
+  });
+
+  it("forwards plugin hotkeys (c and g) when focus is on timeline seekbar or checkboxes instead of swallowing them", async () => {
+    const { services, commands } = await makePluginPlayerHarness({
+      installPlugins: ["videoclip", "sponsorblock"],
+      withSubtitles: true,
+    });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-yt-1"
+        workTitle="Japanese Immersion Vlog"
+        workCategory="Watching"
+        workSubcategory="YouTube"
+        unit={YT_UNIT}
+        onSavePlayback={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await screen.findByTestId("video-player-mpv-plugins-btn");
+
+    // Focus timeline seekbar (<input type="range">) and press 'c' and 'g'
+    const seekSlider = screen.getByTestId("video-seek-slider") as HTMLInputElement;
+    seekSlider.focus();
+    expect(document.activeElement).toBe(seekSlider);
+
+    commands.length = 0;
+    const cOnSeek = new KeyboardEvent("keydown", {
+      key: "c",
+      bubbles: true,
+      cancelable: true,
+    });
+    const gOnSeek = new KeyboardEvent("keydown", {
+      key: "g",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      seekSlider.dispatchEvent(cOnSeek);
+      seekSlider.dispatchEvent(gOnSeek);
+    });
+    expect(cOnSeek.defaultPrevented).toBe(true);
+    expect(gOnSeek.defaultPrevented).toBe(true);
+    expect(commands).toEqual([
+      { type: "keypress", key: "c" },
+      { type: "keypress", key: "g" },
+    ]);
+
+    // Focus "Auto-pause on lookup" (<input type="checkbox">) and press 'c' and 'g'
+    const autoPauseCheckbox = screen.getByRole("checkbox", {
+      name: /auto-pause on lookup/i,
+    }) as HTMLInputElement;
+    autoPauseCheckbox.focus();
+    expect(document.activeElement).toBe(autoPauseCheckbox);
+
+    commands.length = 0;
+    fireEvent.keyDown(autoPauseCheckbox, { key: "c" });
+    fireEvent.keyDown(autoPauseCheckbox, { key: "g" });
+    expect(commands).toEqual([
+      { type: "keypress", key: "c" },
+      { type: "keypress", key: "g" },
+    ]);
+
+    // Typing 'c' or 'g' in Transcript search (<input type="search">) must NOT forward to libmpv
+    const searchInput = screen.getByLabelText(
+      "Search transcript lines",
+    ) as HTMLInputElement;
+    searchInput.focus();
+    commands.length = 0;
+    fireEvent.keyDown(searchInput, { key: "c" });
+    fireEvent.keyDown(searchInput, { key: "g" });
+    expect(commands).toEqual([]);
+  });
 });
+

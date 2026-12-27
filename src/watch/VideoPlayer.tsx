@@ -93,6 +93,39 @@ function formatSpeedLabel(rate: number): string {
   return `${fixed.endsWith("0") ? fixed.slice(0, -1) : fixed}×`;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "range",
+  "checkbox",
+  "radio",
+  "button",
+  "file",
+  "reset",
+  "submit",
+]);
+
+export function isTextEntryElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as HTMLElement;
+  if (
+    el.isContentEditable ||
+    el.getAttribute?.("contenteditable") === "true" ||
+    el.getAttribute?.("contenteditable") === ""
+  ) {
+    return true;
+  }
+  const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const inputType = ((el as HTMLInputElement).type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(inputType);
+  }
+  return false;
+}
+
+function blurRangeInput(e: { currentTarget: HTMLInputElement }): void {
+  e.currentTarget.blur();
+}
+
 export interface VideoPlayerProps {
   services: AppServices;
   workUid: string;
@@ -1769,12 +1802,14 @@ export function VideoPlayer({
   const BOTTOM_OSC_ZONE_PX = 136;
 
   const scheduleOscHide = useCallback(() => {
+    oscActiveRef.current = true;
     setOscActive(true);
     if (oscHideTimerRef.current !== null) {
       window.clearTimeout(oscHideTimerRef.current);
       oscHideTimerRef.current = null;
     }
     oscHideTimerRef.current = window.setTimeout(() => {
+      oscActiveRef.current = false;
       setOscActive(false);
       oscHideTimerRef.current = null;
     }, 1500);
@@ -1812,8 +1847,12 @@ export function VideoPlayer({
     onSetTempSpeed: handleSetTempSpeed,
     onSingleTapStage: () => {
       if (isFullscreenRef.current) {
-        if (oscActiveRef.current) setOscActive(false);
-        else scheduleOscHide();
+        if (oscActiveRef.current) {
+          oscActiveRef.current = false;
+          setOscActive(false);
+        } else {
+          scheduleOscHide();
+        }
       } else {
         togglePlayPause();
       }
@@ -1873,11 +1912,25 @@ export function VideoPlayer({
           window.clearTimeout(oscHideTimerRef.current);
           oscHideTimerRef.current = null;
         }
+        oscActiveRef.current = false;
         setOscActive(false);
       }
     },
     [scheduleCursorHide, scheduleOscHide],
   );
+
+  const dismissFullscreenChromeForPlugin = useCallback(() => {
+    if (!isFullscreenRef.current) return;
+    if (oscHideTimerRef.current !== null) {
+      window.clearTimeout(oscHideTimerRef.current);
+      oscHideTimerRef.current = null;
+    }
+    hoveringOscRef.current = false;
+    oscActiveRef.current = false;
+    setShowMpvPluginsBar(false);
+    setHoveringOsc(false);
+    setOscActive(false);
+  }, []);
 
   const applyFullscreenUiState = useCallback((next: boolean) => {
     isFullscreenRef.current = next;
@@ -1895,12 +1948,18 @@ export function VideoPlayer({
       if (sidebarBeforeFullscreenRef.current === null) {
         sidebarBeforeFullscreenRef.current = showSidebarRef.current;
       }
+      hoveringOscRef.current = false;
+      oscActiveRef.current = false;
       setShowSidebar(false);
+      setShowMpvPluginsBar(false);
+      setShowSubSettings(false);
       setHoveringOsc(false);
       setOscActive(false);
       setCursorActive(false);
     } else {
       usesViewportFallbackFsRef.current = false;
+      hoveringOscRef.current = false;
+      oscActiveRef.current = true;
       setOscActive(true);
       setHoveringOsc(false);
       setCursorActive(true);
@@ -2030,12 +2089,23 @@ export function VideoPlayer({
     };
   }, [services]);
 
+  // When an MPV script opens a forced OSD menu in fullscreen (e.g., pressing 'c' for Videoclip),
+  // hide Kyaru's top/bottom chrome immediately so it does not cover the plugin OSD.
+  const hadForcedScriptKeysRef = useRef(forcedScriptKeys.length > 0);
+  useEffect(() => {
+    const hasForced = forcedScriptKeys.length > 0;
+    const transitionedToActive = hasForced && !hadForcedScriptKeysRef.current;
+    hadForcedScriptKeysRef.current = hasForced;
+    if (transitionedToActive && isFullscreenRef.current) {
+      dismissFullscreenChromeForPlugin();
+    }
+  }, [dismissFullscreenChromeForPlugin, forcedScriptKeys]);
+
   const keepOscVisible =
     !isFullscreen ||
     hoveringOsc ||
     Boolean(lookupContext) ||
     showSubSettings ||
-    showMpvPluginsBar ||
     showJimakuSearch ||
     Boolean(subError) ||
     Boolean(lastCardToast) ||
@@ -2052,8 +2122,7 @@ export function VideoPlayer({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (showJimakuSearch) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isTextEntryElement(e.target)) return;
 
       // Active forced script bindings (e.g., interactive OSD menus like Videoclip's r/p/s/e/ESC)
       // take priority over Kyaru's own shortcuts while active.
@@ -2460,10 +2529,14 @@ export function VideoPlayer({
         data-player-osc="true"
         data-osc-visible={oscVisible ? "true" : "false"}
         onMouseEnter={() => {
-          if (isFullscreen && oscVisible) setHoveringOsc(true);
+          if (isFullscreen && oscVisible) {
+            hoveringOscRef.current = true;
+            setHoveringOsc(true);
+          }
         }}
         onMouseLeave={() => {
           if (isFullscreen) {
+            hoveringOscRef.current = false;
             setHoveringOsc(false);
             scheduleOscHide();
           }
@@ -2732,7 +2805,10 @@ export function VideoPlayer({
           {videoclipActive && (
             <button
               type="button"
-              onClick={() => sendKeypress("c")}
+              onClick={() => {
+                sendKeypress("c");
+                dismissFullscreenChromeForPlugin();
+              }}
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
             >
               <Scissors className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
@@ -2744,27 +2820,30 @@ export function VideoPlayer({
             <>
               <button
                 type="button"
-                onClick={() =>
-                  triggerScriptBinding("sponsorblock/set_segment")
-                }
+                onClick={() => {
+                  triggerScriptBinding("sponsorblock/set_segment");
+                  dismissFullscreenChromeForPlugin();
+                }}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
               >
                 Mark Sponsor (g)
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  triggerScriptBinding("sponsorblock/submit_segment")
-                }
+                onClick={() => {
+                  triggerScriptBinding("sponsorblock/submit_segment");
+                  dismissFullscreenChromeForPlugin();
+                }}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
               >
                 Submit (G)
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  triggerScriptBinding("sponsorblock/upvote_segment")
-                }
+                onClick={() => {
+                  triggerScriptBinding("sponsorblock/upvote_segment");
+                  dismissFullscreenChromeForPlugin();
+                }}
                 title="Upvote last SponsorBlock segment (h)"
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
               >
@@ -2773,9 +2852,10 @@ export function VideoPlayer({
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  triggerScriptBinding("sponsorblock/downvote_segment")
-                }
+                onClick={() => {
+                  triggerScriptBinding("sponsorblock/downvote_segment");
+                  dismissFullscreenChromeForPlugin();
+                }}
                 title="Downvote last SponsorBlock segment (H)"
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
               >
@@ -2984,6 +3064,9 @@ export function VideoPlayer({
                 onChange={(e) =>
                   updatePortablePrefs({ subFontSize: Number(e.target.value) })
                 }
+                onPointerUp={blurRangeInput}
+                onMouseUp={blurRangeInput}
+                onTouchEnd={blurRangeInput}
                 className="w-20 accent-[var(--m3-primary)]"
               />
               <span className="font-mono tabular-nums">{portablePrefs.subFontSize}px</span>
@@ -3001,6 +3084,9 @@ export function VideoPlayer({
                 onChange={(e) =>
                   updatePortablePrefs({ subBgOpacity: Number(e.target.value) })
                 }
+                onPointerUp={blurRangeInput}
+                onMouseUp={blurRangeInput}
+                onTouchEnd={blurRangeInput}
                 className="w-20 accent-[var(--m3-primary)]"
               />
               <span className="font-mono tabular-nums">{portablePrefs.subBgOpacity}%</span>
@@ -3018,6 +3104,9 @@ export function VideoPlayer({
                 onChange={(e) =>
                   updatePortablePrefs({ subBottomOffsetPx: Number(e.target.value) })
                 }
+                onPointerUp={blurRangeInput}
+                onMouseUp={blurRangeInput}
+                onTouchEnd={blurRangeInput}
                 className="w-20 accent-[var(--m3-primary)]"
               />
               <span className="font-mono tabular-nums">{portablePrefs.subBottomOffsetPx}px</span>
@@ -3679,10 +3768,14 @@ export function VideoPlayer({
             data-player-osc="true"
             data-osc-visible={oscVisible ? "true" : "false"}
             onMouseEnter={() => {
-              if (isFullscreen && oscVisible) setHoveringOsc(true);
+              if (isFullscreen && oscVisible) {
+                hoveringOscRef.current = true;
+                setHoveringOsc(true);
+              }
             }}
             onMouseLeave={() => {
               if (isFullscreen) {
+                hoveringOscRef.current = false;
                 setHoveringOsc(false);
                 scheduleOscHide();
               }
@@ -3900,11 +3993,16 @@ export function VideoPlayer({
               <div className="relative flex flex-1 items-center">
                 <input
                   type="range"
+                  aria-label="Seek timeline"
+                  data-testid="video-seek-slider"
                   min={0}
                   max={Math.max(1, duration)}
                   step={0.1}
                   value={Math.min(currentTime, Math.max(1, duration))}
                   onChange={(e) => seekTo(Number(e.target.value))}
+                  onPointerUp={blurRangeInput}
+                  onMouseUp={blurRangeInput}
+                  onTouchEnd={blurRangeInput}
                   className="w-full cursor-pointer accent-[var(--m3-primary)]"
                 />
                 {duration > 0 && chapters.length > 0 && (
@@ -4039,6 +4137,9 @@ export function VideoPlayer({
                     step={1}
                     value={muted ? 0 : volume}
                     onChange={(e) => handleSetVolume(Number(e.target.value))}
+                    onPointerUp={blurRangeInput}
+                    onMouseUp={blurRangeInput}
+                    onTouchEnd={blurRangeInput}
                     className="w-16 cursor-pointer accent-[var(--m3-primary)]"
                   />
                   <span

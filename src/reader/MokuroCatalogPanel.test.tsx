@@ -30,7 +30,9 @@ describe("Mokuro Catalog importer inside Import Manga", () => {
     expect(await screen.findByText("葬送のフリーレン")).toBeTruthy();
 
     // Filter by English / Romaji query
-    const searchInput = screen.getByPlaceholderText(/Search Mokuro catalog/i);
+    const searchInput = screen.getByPlaceholderText(
+      /Search title, genre, or tag/i,
+    );
     fireEvent.change(searchInput, { target: { value: "Frieren" } });
     expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
     expect(screen.queryByText("ぼっち・ざ・ろっく!")).toBeNull();
@@ -87,7 +89,7 @@ describe("Mokuro Catalog importer inside Import Manga", () => {
     });
   });
 
-  it("filters catalog series by multi-select genre tag pills", async () => {
+  it("filters catalog series by multi-select genre pills (Comedy, Drama, Music) and All/Clear reset", async () => {
     const services = createMockServices();
     const snap = await services.getLibrarySnapshot();
 
@@ -105,18 +107,78 @@ describe("Mokuro Catalog importer inside Import Manga", () => {
     await screen.findByText("葬送のフリーレン");
 
     // Click Comedy pill -> keeps Yotsubato & Bocchi, hides Frieren
-    fireEvent.click(screen.getByRole("button", { name: /Comedy/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Comedy\b/i }));
     expect(screen.getByText("よつばと!")).toBeTruthy();
     expect(screen.getByText("ぼっち・ざ・ろっく!")).toBeTruthy();
     expect(screen.queryByText("葬送のフリーレン")).toBeNull();
 
     // Add Music pill -> narrows to Bocchi only (AND filter)
-    fireEvent.click(screen.getByRole("button", { name: /Music/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Music\b/i }));
     expect(screen.getByText("ぼっち・ざ・ろっく!")).toBeTruthy();
     expect(screen.queryByText("よつばと!")).toBeNull();
 
+    // All pill resets genre filter back to full catalog
+    fireEvent.click(screen.getByRole("button", { name: /^All\b/i }));
+    expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
+    expect(screen.getByText("よつばと!")).toBeTruthy();
+
+    // Click Drama pill -> narrows to Frieren only
+    fireEvent.click(screen.getByRole("button", { name: /^Drama\b/i }));
+    expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
+    expect(screen.queryByText("よつばと!")).toBeNull();
+    expect(screen.queryByText("ぼっち・ざ・ろっく!")).toBeNull();
+
     // Clear tags restores all series
     fireEvent.click(screen.getByRole("button", { name: /Clear tags/i }));
+    expect(screen.getByText("よつばと!")).toBeTruthy();
+    expect(screen.getByText("ぼっち・ざ・ろっく!")).toBeTruthy();
+  });
+
+  it("matches genres, communityTags, and edition tags in the search input and renders card genre labels", async () => {
+    const services = createMockServices();
+    const snap = await services.getLibrarySnapshot();
+
+    render(
+      <EpubImportModal
+        services={services}
+        existingWorks={snap.works}
+        mode="manga"
+        onImported={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Mokuro Catalog/i }));
+    const frierenCard = await screen.findByRole("button", {
+      name: "葬送のフリーレン",
+    });
+    expect(frierenCard.textContent).toContain("Adventure");
+    expect(frierenCard.textContent).toContain("Drama");
+    expect(frierenCard.textContent).toContain("Fantasy");
+
+    const searchInput = screen.getByPlaceholderText(
+      /Search title, genre, or tag/i,
+    );
+
+    // Search by communityTag ("seinen") -> matches Bocchi only
+    fireEvent.change(searchInput, { target: { value: "seinen" } });
+    expect(screen.getByText("ぼっち・ざ・ろっく!")).toBeTruthy();
+    expect(screen.queryByText("よつばと!")).toBeNull();
+    expect(screen.queryByText("葬送のフリーレン")).toBeNull();
+
+    // Search by communityTag ("iyashikei") -> matches Yotsubato only
+    fireEvent.change(searchInput, { target: { value: "iyashikei" } });
+    expect(screen.getByText("よつばと!")).toBeTruthy();
+    expect(screen.queryByText("ぼっち・ざ・ろっく!")).toBeNull();
+
+    // Search by genre ("drama") -> matches Frieren only
+    fireEvent.change(searchInput, { target: { value: "drama" } });
     expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
+    expect(screen.queryByText("よつばと!")).toBeNull();
+
+    // Search by edition tag ("hd scan") -> matches Frieren only
+    fireEvent.change(searchInput, { target: { value: "hd scan" } });
+    expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
+    expect(screen.queryByText("ぼっち・ざ・ろっく!")).toBeNull();
   });
 });

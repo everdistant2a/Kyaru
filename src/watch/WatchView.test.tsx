@@ -427,4 +427,217 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
     expect(screen.getByLabelText("Select show Anime Series 01")).toBeTruthy();
     expect(screen.getByLabelText("Select show Anime Series 25")).toBeTruthy();
   });
+
+  it("selects individual episodes without launching playback and removes only the selected episodes while keeping remaining episodes", async () => {
+    const services = createMockServices();
+    const ep1 = await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Frieren/ep01.mkv",
+      workTitle: "Frieren",
+      numberLabel: "Ep. 1",
+      unitTitle: "The Journey's End",
+      subcategory: "Anime",
+    });
+    const ep2 = await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Frieren/ep02.mkv",
+      workUid: ep1.workUid,
+      numberLabel: "Ep. 2",
+      unitTitle: "It Didn't Have to Be Magic",
+      subcategory: "Anime",
+    });
+    const ep3 = await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Frieren/ep03.mkv",
+      workUid: ep1.workUid,
+      numberLabel: "Ep. 3",
+      unitTitle: "Killing Magic",
+      subcategory: "Anime",
+    });
+
+    const onOpenPlayer = vi.fn();
+    const onShelfMutated = vi.fn();
+    const deleteSpy = vi.spyOn(services, "deleteUnit");
+
+    render(
+      <WatchView
+        services={services}
+        onOpenPlayer={onOpenPlayer}
+        onShelfMutated={onShelfMutated}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("Frieren"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Frieren" })).toBeTruthy();
+      expect(screen.getByText(/3 episodes/i)).toBeTruthy();
+    });
+
+    // Enter episode selection mode
+    const selectToggle = screen.getByRole("button", {
+      name: /Select Episodes/i,
+    });
+    fireEvent.click(selectToggle);
+    expect(selectToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("0 selected")).toBeTruthy();
+
+    // Test Select All and Clear helpers
+    fireEvent.click(screen.getByRole("button", { name: /^Select All$/i }));
+    expect(screen.getByText("3 selected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Clear$/i }));
+    expect(screen.getByText("0 selected")).toBeTruthy();
+
+    // Select Ep. 1 via checkbox and Ep. 3 via row click without triggering playback
+    const ep1Checkbox = screen.getByRole("checkbox", {
+      name: /Select episode Ep\. 1/i,
+    }) as HTMLInputElement;
+    const ep3Checkbox = screen.getByRole("checkbox", {
+      name: /Select episode Ep\. 3/i,
+    }) as HTMLInputElement;
+
+    fireEvent.click(ep1Checkbox);
+    fireEvent.click(screen.getByText("Killing Magic"));
+
+    expect(ep1Checkbox.checked).toBe(true);
+    expect(ep3Checkbox.checked).toBe(true);
+    expect(onOpenPlayer).not.toHaveBeenCalled();
+    expect(screen.getByText("2 selected")).toBeTruthy();
+
+    // Cancel confirmation leaves episodes untouched
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+    );
+    expect(
+      screen.getByText(/Remove 2 episodes from “Frieren”\?/i),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    // Confirm removal deletes Ep. 1 and Ep. 3 and leaves Ep. 2 playable in the show
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Remove/i }));
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledTimes(2);
+      expect(deleteSpy).toHaveBeenCalledWith(ep1.unitUid);
+      expect(deleteSpy).toHaveBeenCalledWith(ep3.unitUid);
+      expect(deleteSpy).not.toHaveBeenCalledWith(ep2.unitUid);
+      expect(
+        screen.getByText(/Removed 2 episodes from "Frieren"\./i),
+      ).toBeTruthy();
+    });
+
+    expect(onShelfMutated).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "Frieren" })).toBeTruthy();
+    expect(screen.getByText(/1 episode$/i)).toBeTruthy();
+    expect(screen.getByText("It Didn't Have to Be Magic")).toBeTruthy();
+    expect(screen.queryByText("The Journey's End")).toBeNull();
+    expect(screen.queryByText("Killing Magic")).toBeNull();
+
+    // Remaining episode still launches player cleanly once selection mode has exited
+    fireEvent.click(screen.getByRole("button", { name: /^Watch$/i }));
+    expect(onOpenPlayer).toHaveBeenCalledWith(ep1.workUid, ep2.unitUid);
+  });
+
+  it("returns cleanly to the Watch shelf when all episodes of a show are removed and resets selection state across shows", async () => {
+    const services = createMockServices();
+    for (const seeded of await services.listWatchShelf()) {
+      for (const u of seeded.units) {
+        await services.deleteUnit(u.uid);
+      }
+    }
+    const alpha1 = await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Alpha/ep01.mkv",
+      workTitle: "Show Alpha",
+      numberLabel: "Ep. 1",
+      unitTitle: "Alpha One",
+      subcategory: "Anime",
+    });
+    await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Alpha/ep02.mkv",
+      workUid: alpha1.workUid,
+      numberLabel: "Ep. 2",
+      unitTitle: "Alpha Two",
+      subcategory: "Anime",
+    });
+    await services.importLocalVideo({
+      videoPath: "/Users/demo/Videos/Beta/ep01.mkv",
+      workTitle: "Show Beta",
+      numberLabel: "Ep. 1",
+      unitTitle: "Beta One",
+      subcategory: "Anime",
+    });
+
+    const onTitleChange = vi.fn();
+
+    render(
+      <WatchView
+        services={services}
+        onOpenPlayer={vi.fn()}
+        onTitleChange={onTitleChange}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("Show Alpha"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Show Alpha" })).toBeTruthy();
+    });
+
+    // Select an episode in Show Alpha, exit to All Shows, and switch to Show Beta -> selection state resets
+    fireEvent.click(screen.getByRole("button", { name: /Select Episodes/i }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Select episode Ep\. 1/i }),
+    );
+    expect(screen.getByText("1 selected")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /All Shows/i }));
+    fireEvent.click(await screen.findByText("Show Beta"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Show Beta" })).toBeTruthy();
+    });
+    expect(
+      screen
+        .getByRole("button", { name: /Select Episodes/i })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    // Go back and remove all episodes of Show Alpha -> returns cleanly to main Watch shelf with Show Beta intact
+    fireEvent.click(screen.getByRole("button", { name: /All Shows/i }));
+    fireEvent.click(await screen.findByText("Show Alpha"));
+    fireEvent.click(screen.getByRole("button", { name: /Select Episodes/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Select All$/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Remove/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Watch" })).toBeTruthy();
+      expect(
+        screen.getByText(/Removed 2 episodes from "Show Alpha"\./i),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByText("Show Alpha")).toBeNull();
+    expect(screen.getByText("Show Beta")).toBeTruthy();
+    expect(onTitleChange).toHaveBeenLastCalledWith("Watch");
+
+    // Removing the only episode of the final show returns to the empty Watch shelf state
+    fireEvent.click(screen.getByText("Show Beta"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Show Beta" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Select Episodes/i }));
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Select episode Ep\. 1/i }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Remove Selected \(1\)/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Remove/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Watch" })).toBeTruthy();
+      expect(screen.getByText("No videos bound yet")).toBeTruthy();
+    });
+  });
 });

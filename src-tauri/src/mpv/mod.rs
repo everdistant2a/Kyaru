@@ -15,8 +15,9 @@ pub mod plugins;
 pub mod stream_cb;
 pub mod surface;
 
+use std::collections::HashSet;
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -245,6 +246,94 @@ pub fn encode_bgra_frame_to_webp_data_url(
 }
 
 // =========================================================================
+// `"scripts"` `MPV_FORMAT_NODE` (`MPV_FORMAT_NODE_ARRAY`) FFI Builder Helpers
+// =========================================================================
+
+fn script_path_to_cstring(path: &Path) -> Option<CString> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        CString::new(path.as_os_str().as_bytes()).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        CString::new(path.to_string_lossy().as_bytes()).ok()
+    }
+}
+
+/// Builds an ABI-valid `MPV_FORMAT_NODE` (`MPV_FORMAT_NODE_ARRAY` of `MPV_FORMAT_STRING`)
+/// for `mpv_set_option(handle, "scripts", MPV_FORMAT_NODE, &mut root_node)` and invokes `f`
+/// while all backing `CString`s, `Vec<mpv_node>`, and `mpv_node_list` remain alive in memory.
+fn with_scripts_option_node<R>(
+    script_paths: &[PathBuf],
+    f: impl FnOnce(&mut mpv_node, &[PathBuf]) -> R,
+) -> R {
+    let mut accepted_paths = Vec::with_capacity(script_paths.len());
+    let mut cstrings = Vec::with_capacity(script_paths.len());
+    for path in script_paths {
+        if let Some(cs) = script_path_to_cstring(path) {
+            accepted_paths.push(path.clone());
+            cstrings.push(cs);
+        } else if !path.as_os_str().is_empty() {
+            eprintln!(
+                "[kyaru:mpv] skipping script path containing interior NUL byte: {:?}",
+                path
+            );
+        }
+    }
+    let mut elem_nodes: Vec<mpv_node> = cstrings
+        .iter()
+        .map(|cs| mpv_node {
+            u: mpv_node_u {
+                string: cs.as_ptr() as *mut c_char,
+            },
+            format: MPV_FORMAT_STRING,
+        })
+        .collect();
+    let mut list = ffi::mpv_node_list {
+        num: elem_nodes.len() as c_int,
+        values: if elem_nodes.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            elem_nodes.as_mut_ptr()
+        },
+        keys: std::ptr::null_mut(),
+    };
+    let mut root_node = mpv_node {
+        u: mpv_node_u {
+            list: &mut list as *mut ffi::mpv_node_list,
+        },
+        format: MPV_FORMAT_NODE_ARRAY,
+    };
+    let out = f(&mut root_node, &accepted_paths);
+    // Keep backing allocations alive until after `f` finishes inspecting raw pointers.
+    drop(elem_nodes);
+    drop(cstrings);
+    out
+}
+
+fn diff_new_script_paths(
+    plan_scripts: &[PathBuf],
+    already_loaded: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for sp in plan_scripts {
+        if script_path_to_cstring(sp).is_none() {
+            continue;
+        }
+        if already_loaded.contains(sp) || !seen.insert(sp.clone()) {
+            continue;
+        }
+        out.push(sp.clone());
+    }
+    out
+}
+
+// =========================================================================
 // NativeVideoController
 // =========================================================================
 
@@ -254,6 +343,8 @@ struct MpvInstance {
     stream_registry: Arc<TorrentStreamRegistry>,
     stop_flag: Arc<AtomicBool>,
     event_thread: Mutex<Option<JoinHandle<()>>>,
+    loaded_scripts: Mutex<HashSet<PathBuf>>,
+    input_default_bindings_enabled: bool,
 }
 
 unsafe impl Send for MpvInstance {}
@@ -287,6 +378,7 @@ struct ControllerInner {
     load_probe: Mutex<Option<Result<Arc<LibMpv>, String>>>,
     instance: Mutex<Option<Arc<MpvInstance>>>,
     plugin_plan: Mutex<Option<plugins::MpvRuntimePluginPlan>>,
+    plugin_plan_dirty: AtomicBool,
     surface: Box<dyn NativeVideoSurface>,
     mount_generation: std::sync::atomic::AtomicU64,
     state: Arc<Mutex<NativeVideoState>>,
@@ -306,6 +398,15 @@ impl NativeVideoController {
         torrents: TorrentController,
         runtime: TokioHandle,
     ) -> Self {
+        Self::new_with_surface(resource_dirs, torrents, runtime, create_platform_surface())
+    }
+
+    fn new_with_surface(
+        resource_dirs: Vec<PathBuf>,
+        torrents: TorrentController,
+        runtime: TokioHandle,
+        surface: Box<dyn NativeVideoSurface>,
+    ) -> Self {
         let (events, _) = broadcast::channel(64);
         Self {
             inner: Arc::new(ControllerInner {
@@ -313,7 +414,8 @@ impl NativeVideoController {
                 load_probe: Mutex::new(None),
                 instance: Mutex::new(None),
                 plugin_plan: Mutex::new(None),
-                surface: create_platform_surface(),
+                plugin_plan_dirty: AtomicBool::new(false),
+                surface,
                 mount_generation: std::sync::atomic::AtomicU64::new(0),
                 state: Arc::new(Mutex::new(NativeVideoState::default())),
                 events,
@@ -326,31 +428,61 @@ impl NativeVideoController {
     /// Updates the runtime plugin plan (enabled scripts, `config-dir`, and OSD mode).
     /// When the video surface is not mounted, drops any idle cached `libmpv` instance so
     /// the next player session boots cleanly with the updated scripts and `script-opts`.
-    /// When currently mounted, applies `osd-level` immediately.
+    /// When currently mounted, marks `plugin_plan_dirty` so `unmount()` tears down the
+    /// instance for the next session, applies `osd-level` immediately, and dynamically
+    /// loads any newly added script paths if `input-default-bindings=yes` is already active.
     pub fn set_plugin_plan(&self, plan: plugins::MpvRuntimePluginPlan) {
         let allow_osd = plan.allow_mpv_osd;
+        let plan_enabled = plan.enabled;
+        let plan_scripts = plan.script_paths.clone();
         if let Ok(mut guard) = self.inner.plugin_plan.lock() {
             *guard = Some(plan);
         }
         if !self.inner.surface.is_mounted() {
+            self.inner.plugin_plan_dirty.store(false, Ordering::Release);
             let taken = self.inner.instance.lock().ok().and_then(|mut g| g.take());
             if let Some(inst) = taken {
                 inst.stop_event_thread();
                 drop(inst);
             }
-        } else if let Some(inst) = self
-            .inner
-            .instance
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(Arc::clone))
-        {
-            let _ = self.set_prop_string(
-                &inst.lib,
-                inst.handle,
-                "osd-level",
-                if allow_osd { "1" } else { "0" },
-            );
+        } else {
+            self.inner.plugin_plan_dirty.store(true, Ordering::Release);
+            if let Some(inst) = self
+                .inner
+                .instance
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(Arc::clone))
+            {
+                let _ = self.set_prop_string(
+                    &inst.lib,
+                    inst.handle,
+                    "osd-level",
+                    if allow_osd { "1" } else { "0" },
+                );
+                if plan_enabled && inst.input_default_bindings_enabled {
+                    let new_scripts = inst
+                        .loaded_scripts
+                        .lock()
+                        .map(|loaded| diff_new_script_paths(&plan_scripts, &loaded))
+                        .unwrap_or_default();
+                    for sp_buf in new_scripts {
+                        match self.send_load_script(&inst.lib, inst.handle, &sp_buf) {
+                            Ok(()) => {
+                                if let Ok(mut loaded) = inst.loaded_scripts.lock() {
+                                    loaded.insert(sp_buf);
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[kyaru:mpv] dynamic load-script '{}' failed: {err}",
+                                    sp_buf.to_string_lossy()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -472,6 +604,11 @@ impl NativeVideoController {
             .lock()
             .ok()
             .and_then(|g| g.clone());
+        self.inner.plugin_plan_dirty.store(false, Ordering::Release);
+
+        let mut loaded_scripts_set: HashSet<PathBuf> = HashSet::new();
+        let mut fallback_load_scripts: Vec<PathBuf> = Vec::new();
+        let mut input_default_bindings_enabled = false;
 
         if let Some(ref p) = plan {
             if p.enabled {
@@ -481,8 +618,22 @@ impl NativeVideoController {
                     ("config-dir", cfg_dir.as_str()),
                     ("load-scripts", "no"),
                 ] {
-                    if let (Ok(kc), Ok(vc)) = (CString::new(k), CString::new(v)) {
-                        let _ = unsafe { (lib.set_option_string)(handle, kc.as_ptr(), vc.as_ptr()) };
+                    match (CString::new(k), CString::new(v)) {
+                        (Ok(kc), Ok(vc)) => {
+                            let rc =
+                                unsafe { (lib.set_option_string)(handle, kc.as_ptr(), vc.as_ptr()) };
+                            if rc < 0 {
+                                eprintln!(
+                                    "[kyaru:mpv] mpv_set_option_string('{k}={v}') failed ({rc}): {}",
+                                    lib.err_to_string(rc)
+                                );
+                            }
+                        }
+                        _ => {
+                            eprintln!(
+                                "[kyaru:mpv] skipping option '{k}' due to interior NUL byte"
+                            );
+                        }
                     }
                 }
                 // libmpv defaults `input-default-bindings=no`, which silently disables
@@ -497,20 +648,51 @@ impl NativeVideoController {
                         c"no".as_ptr(),
                     )
                 };
-                if builtin_rc >= 0 {
-                    let _ = unsafe {
+                if builtin_rc < 0 {
+                    eprintln!(
+                        "[kyaru:mpv] mpv_set_option_string('input-builtin-bindings=no') failed ({builtin_rc}): {}",
+                        lib.err_to_string(builtin_rc)
+                    );
+                } else {
+                    let default_rc = unsafe {
                         (lib.set_option_string)(
                             handle,
                             c"input-default-bindings".as_ptr(),
                             c"yes".as_ptr(),
                         )
                     };
-                }
-                for script_path in &p.script_paths {
-                    let sp = script_path.to_string_lossy();
-                    if let (Ok(kc), Ok(vc)) = (CString::new("scripts-append"), CString::new(sp.as_ref())) {
-                        let _ = unsafe { (lib.set_option_string)(handle, kc.as_ptr(), vc.as_ptr()) };
+                    if default_rc < 0 {
+                        eprintln!(
+                            "[kyaru:mpv] mpv_set_option_string('input-default-bindings=yes') failed ({default_rc}): {}",
+                            lib.err_to_string(default_rc)
+                        );
+                    } else {
+                        input_default_bindings_enabled = true;
                     }
+                }
+                if !p.script_paths.is_empty() {
+                    with_scripts_option_node(&p.script_paths, |root_node, accepted_paths| {
+                        if accepted_paths.is_empty() {
+                            return;
+                        }
+                        let scripts_rc = unsafe {
+                            (lib.set_option)(
+                                handle,
+                                c"scripts".as_ptr(),
+                                MPV_FORMAT_NODE,
+                                (root_node as *mut mpv_node) as *mut c_void,
+                            )
+                        };
+                        if scripts_rc < 0 {
+                            eprintln!(
+                                "[kyaru:mpv] mpv_set_option('scripts', MPV_FORMAT_NODE) failed ({scripts_rc}): {}; falling back to post-init load-script",
+                                lib.err_to_string(scripts_rc)
+                            );
+                            fallback_load_scripts.extend_from_slice(accepted_paths);
+                        } else {
+                            loaded_scripts_set.extend(accepted_paths.iter().cloned());
+                        }
+                    });
                 }
             }
         }
@@ -553,6 +735,20 @@ impl NativeVideoController {
                 "mpv_initialize failed: {}",
                 lib.err_to_string(init_rc)
             )));
+        }
+
+        for script_path in &fallback_load_scripts {
+            match self.send_load_script(&lib, handle, script_path) {
+                Ok(()) => {
+                    loaded_scripts_set.insert(script_path.clone());
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[kyaru:mpv] fallback load-script '{}' failed: {err}",
+                        script_path.to_string_lossy()
+                    );
+                }
+            }
         }
 
         let stream_registry =
@@ -711,6 +907,8 @@ impl NativeVideoController {
             stream_registry,
             stop_flag,
             event_thread: Mutex::new(Some(event_thread)),
+            loaded_scripts: Mutex::new(loaded_scripts_set),
+            input_default_bindings_enabled,
         });
         *guard = Some(Arc::clone(&inst));
         Ok(inst)
@@ -953,9 +1151,15 @@ impl NativeVideoController {
     /// 1. Advance mount generation so stale async loads are discarded.
     /// 2. Stop playback and cancel all active `kyaru-torrent://` streams.
     /// 3. Unregister render callback & destroy `mpv_render_context` on GL thread.
-    /// 4. Reset visible state (keeps the mpv handle reusable until app shutdown).
+    /// 4. If `plugin_plan_dirty` was set while mounted, tear down `MpvInstance` so the
+    ///    next video session boots cleanly with the updated plugin plan.
+    /// 5. Reset visible state.
     pub fn unmount(&self, window: &WebviewWindow) -> Result<(), DbError> {
         self.inner.mount_generation.fetch_add(1, Ordering::AcqRel);
+        let dirty = self
+            .inner
+            .plugin_plan_dirty
+            .swap(false, Ordering::AcqRel);
         let inst = self
             .inner
             .instance
@@ -969,11 +1173,22 @@ impl NativeVideoController {
             let _ = self.send_command(&inst.lib, inst.handle, &["stop"]);
         }
         let _ = self.inner.surface.unmount(window);
+        self.finish_unmount_after_surface(dirty);
+        Ok(())
+    }
+
+    fn finish_unmount_after_surface(&self, tear_down_dirty_instance: bool) {
+        if tear_down_dirty_instance {
+            let taken = self.inner.instance.lock().ok().and_then(|mut g| g.take());
+            if let Some(inst) = taken {
+                inst.stop_event_thread();
+                drop(inst);
+            }
+        }
         if let Ok(mut st) = self.inner.state.lock() {
             *st = NativeVideoState::default();
         }
         self.emit_state();
-        Ok(())
     }
 
     /// Full process shutdown teardown:
@@ -981,6 +1196,7 @@ impl NativeVideoController {
     /// cancel streams -> wake/join observer -> terminate_destroy on last Arc drop.
     pub fn shutdown(&self, window: Option<&WebviewWindow>) {
         self.inner.mount_generation.fetch_add(1, Ordering::AcqRel);
+        self.inner.plugin_plan_dirty.store(false, Ordering::Release);
         if let Some(w) = window {
             let _ = self.inner.surface.unmount(w);
         }
@@ -989,6 +1205,32 @@ impl NativeVideoController {
             inst.stop_event_thread();
             drop(inst);
         }
+    }
+
+    fn send_load_script(
+        &self,
+        lib: &LibMpv,
+        handle: *mut mpv_handle,
+        script_path: &Path,
+    ) -> Result<(), DbError> {
+        if let Some(utf8) = script_path.to_str() {
+            return self.send_command(lib, handle, &["load-script", utf8]);
+        }
+        let cs = script_path_to_cstring(script_path)
+            .ok_or_else(|| DbError::Validation("Invalid mpv script path".into()))?;
+        let mut ptrs: [*const c_char; 3] = [
+            c"load-script".as_ptr(),
+            cs.as_ptr(),
+            std::ptr::null(),
+        ];
+        let rc = unsafe { (lib.command)(handle, ptrs.as_mut_ptr()) };
+        if rc < 0 {
+            return Err(DbError::Validation(format!(
+                "mpv command failed: {}",
+                lib.err_to_string(rc)
+            )));
+        }
+        Ok(())
     }
 
     fn send_command(
@@ -1779,5 +2021,367 @@ mod tests {
         val.as_object_mut().unwrap().remove("forcedScriptKeys");
         let parsed: NativeVideoState = serde_json::from_value(val).unwrap();
         assert!(parsed.forced_script_keys.is_empty());
+    }
+
+    #[test]
+    fn builds_scripts_option_node_array_with_valid_null_terminated_cstrings() {
+        let paths = vec![
+            PathBuf::from("/tmp/kyaru/mpv/scripts/videoclip"),
+            PathBuf::from("/tmp/kyaru/mpv/scripts/sponsorblock.lua"),
+            PathBuf::from("/tmp/kyaru/mpv/scripts/カスタム clip.js"),
+        ];
+
+        with_scripts_option_node(&paths, |root_node, accepted| {
+            assert_eq!(accepted, paths.as_slice());
+            assert_eq!(root_node.format, MPV_FORMAT_NODE_ARRAY);
+            let list_ptr = unsafe { root_node.u.list };
+            assert!(!list_ptr.is_null());
+            let list = unsafe { &*list_ptr };
+            assert_eq!(list.num, 3);
+            assert!(list.keys.is_null());
+            assert!(!list.values.is_null());
+
+            let mut decoded = Vec::new();
+            for i in 0..list.num as usize {
+                let item = unsafe { &*list.values.add(i) };
+                assert_eq!(item.format, MPV_FORMAT_STRING);
+                let s_ptr = unsafe { item.u.string };
+                assert!(!s_ptr.is_null());
+                let cstr = unsafe { CStr::from_ptr(s_ptr) };
+                decoded.push(PathBuf::from(cstr.to_str().unwrap()));
+            }
+            assert_eq!(decoded, paths);
+
+            // If libmpv is installed on the host, also verify `mpv_set_option("scripts", MPV_FORMAT_NODE, ...)`
+            // succeeds (`MPV_ERROR_SUCCESS == 0`) on a real pre-init `mpv_handle`.
+            if let Ok(lib) = LibMpv::load_with_dirs(&[]) {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+                }
+                let handle = unsafe { (lib.create)() };
+                if !handle.is_null() {
+                    let rc = unsafe {
+                        (lib.set_option)(
+                            handle,
+                            c"scripts".as_ptr(),
+                            MPV_FORMAT_NODE,
+                            (root_node as *mut mpv_node) as *mut c_void,
+                        )
+                    };
+                    unsafe { (lib.terminate_destroy)(handle) };
+                    assert_eq!(rc, ffi::MPV_ERROR_SUCCESS);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn scripts_option_node_handles_empty_nul_and_non_utf8_paths_safely() {
+        with_scripts_option_node(&[], |root_node, accepted| {
+            assert!(accepted.is_empty());
+            assert_eq!(root_node.format, MPV_FORMAT_NODE_ARRAY);
+            let list = unsafe { &*root_node.u.list };
+            assert_eq!(list.num, 0);
+            assert!(list.values.is_null());
+            assert!(list.keys.is_null());
+        });
+
+        with_scripts_option_node(&[PathBuf::new()], |root_node, accepted| {
+            assert!(accepted.is_empty());
+            let list = unsafe { &*root_node.u.list };
+            assert_eq!(list.num, 0);
+            assert!(list.values.is_null());
+        });
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+
+            let non_utf8_bytes = b"/tmp/kyaru/scripts/non_utf8_\xfe\xff.lua";
+            let non_utf8_path = PathBuf::from(OsStr::from_bytes(non_utf8_bytes));
+            let nul_path = PathBuf::from(OsStr::from_bytes(b"/tmp/kyaru/scripts/bad\0name.lua"));
+            let valid_utf8_path = PathBuf::from("/tmp/kyaru/scripts/videoclip");
+
+            let mixed = vec![
+                PathBuf::new(),
+                nul_path,
+                non_utf8_path.clone(),
+                valid_utf8_path.clone(),
+            ];
+
+            with_scripts_option_node(&mixed, |root_node, accepted| {
+                assert_eq!(accepted, &[non_utf8_path, valid_utf8_path]);
+                let list = unsafe { &*root_node.u.list };
+                assert_eq!(list.num, 2);
+                assert!(!list.values.is_null());
+
+                let first = unsafe { &*list.values.add(0) };
+                assert_eq!(first.format, MPV_FORMAT_STRING);
+                let first_bytes = unsafe { CStr::from_ptr(first.u.string) }.to_bytes();
+                assert_eq!(first_bytes, non_utf8_bytes);
+
+                let second = unsafe { &*list.values.add(1) };
+                assert_eq!(second.format, MPV_FORMAT_STRING);
+                let second_bytes = unsafe { CStr::from_ptr(second.u.string) }.to_bytes();
+                assert_eq!(second_bytes, b"/tmp/kyaru/scripts/videoclip");
+            });
+        }
+    }
+
+    #[test]
+    fn diff_new_script_paths_filters_loaded_invalid_and_duplicate_entries() {
+        let videoclip = PathBuf::from("/tmp/mpv/scripts/videoclip");
+        let sponsorblock = PathBuf::from("/tmp/mpv/scripts/sponsorblock.lua");
+        let custom = PathBuf::from("/tmp/mpv/scripts/custom.lua");
+
+        let mut loaded = HashSet::new();
+        loaded.insert(videoclip.clone());
+
+        let mut plan_scripts = vec![
+            PathBuf::new(),
+            videoclip,
+            sponsorblock.clone(),
+            sponsorblock.clone(),
+            custom.clone(),
+        ];
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            plan_scripts.push(PathBuf::from(OsStr::from_bytes(b"/tmp/mpv/bad\0.lua")));
+        }
+
+        let diff = diff_new_script_paths(&plan_scripts, &loaded);
+        assert_eq!(diff, vec![sponsorblock, custom]);
+    }
+
+    struct FakeMountSurface {
+        mounted: Arc<AtomicBool>,
+    }
+
+    impl NativeVideoSurface for FakeMountSurface {
+        fn mount(
+            &self,
+            _window: &WebviewWindow,
+            _lib: Arc<LibMpv>,
+            _mpv: *mut mpv_handle,
+            _rect: SurfaceRect,
+        ) -> Result<(), DbError> {
+            self.mounted.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn set_rect(&self, _window: &WebviewWindow, _rect: SurfaceRect) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        fn unmount(&self, _window: &WebviewWindow) -> Result<(), DbError> {
+            self.mounted.store(false, Ordering::Release);
+            Ok(())
+        }
+
+        fn is_mounted(&self) -> bool {
+            self.mounted.load(Ordering::Acquire)
+        }
+
+        fn is_supported(&self) -> bool {
+            true
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "fake-test-surface"
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_plan_dirty_tracks_mounted_updates_and_resets_on_unmount() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::priority_writer::DbHandle::open(tmp.path().join("kyaru.db")).unwrap();
+        let media = crate::media_assets::MediaAssetStore::new(tmp.path().join("media")).unwrap();
+        let torrents = TorrentController::new(tmp.path().join("torrents"), db, media);
+        let mounted = Arc::new(AtomicBool::new(false));
+        let surface = Box::new(FakeMountSurface {
+            mounted: Arc::clone(&mounted),
+        });
+        let controller = NativeVideoController::new_with_surface(
+            Vec::new(),
+            torrents,
+            TokioHandle::current(),
+            surface,
+        );
+
+        assert!(!controller.has_plugin_plan());
+        assert!(!controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+
+        let base_plan = plugins::MpvRuntimePluginPlan {
+            config_dir: tmp.path().join("mpv"),
+            enabled: true,
+            allow_mpv_osd: true,
+            script_paths: vec![tmp.path().join("mpv/scripts/videoclip")],
+        };
+
+        // Updating plan while unmounted stores the plan without setting `plugin_plan_dirty`.
+        controller.set_plugin_plan(base_plan.clone());
+        assert!(controller.has_plugin_plan());
+        assert!(!controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+
+        // Updating plan while mounted sets `plugin_plan_dirty = true` so unmount tears down the instance.
+        mounted.store(true, Ordering::Release);
+        if let Ok(mut st) = controller.inner.state.lock() {
+            st.mounted = true;
+            st.loaded = true;
+        }
+        let mut updated_plan = base_plan.clone();
+        updated_plan
+            .script_paths
+            .push(tmp.path().join("mpv/scripts/sponsorblock.lua"));
+        controller.set_plugin_plan(updated_plan);
+        assert!(controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+
+        // Unmount atomically swaps `plugin_plan_dirty` back to false and resets state.
+        mounted.store(false, Ordering::Release);
+        let dirty = controller
+            .inner
+            .plugin_plan_dirty
+            .swap(false, Ordering::AcqRel);
+        assert!(dirty);
+        controller.finish_unmount_after_surface(dirty);
+        assert!(!controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+        assert!(!controller.snapshot().mounted);
+        assert!(!controller.snapshot().loaded);
+
+        // If `plugin_plan_dirty` was set while mounted, a subsequent unmounted `set_plugin_plan` also clears it.
+        mounted.store(true, Ordering::Release);
+        controller.set_plugin_plan(base_plan.clone());
+        assert!(controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+        mounted.store(false, Ordering::Release);
+        controller.set_plugin_plan(base_plan);
+        assert!(!controller.inner.plugin_plan_dirty.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn live_libmpv_loads_lua_script_via_scripts_node_and_fires_hotkey_c() {
+        let Ok(lib) = LibMpv::load_with_dirs(&[]) else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script_path = tmp.path().join("videoclip_probe.lua");
+        std::fs::write(
+            &script_path,
+            r#"local mp = require("mp")
+mp.set_property("title", "kyaru-script-loaded")
+mp.add_key_binding("c", "videoclip_menu_probe", function()
+    mp.set_property("title", "kyaru-hotkey-c-fired")
+end)
+"#,
+        )
+        .unwrap();
+
+        let handle = unsafe { (lib.create)() };
+        assert!(!handle.is_null());
+
+        for (k, v) in [
+            ("load-scripts", "no"),
+            ("vo", "null"),
+            ("ao", "null"),
+            ("idle", "yes"),
+        ] {
+            let kc = CString::new(k).unwrap();
+            let vc = CString::new(v).unwrap();
+            let rc = unsafe { (lib.set_option_string)(handle, kc.as_ptr(), vc.as_ptr()) };
+            assert!(rc >= 0, "set_option_string({k}={v}) failed: {rc}");
+        }
+
+        let builtin_rc = unsafe {
+            (lib.set_option_string)(
+                handle,
+                c"input-builtin-bindings".as_ptr(),
+                c"no".as_ptr(),
+            )
+        };
+        if builtin_rc >= 0 {
+            let def_rc = unsafe {
+                (lib.set_option_string)(
+                    handle,
+                    c"input-default-bindings".as_ptr(),
+                    c"yes".as_ptr(),
+                )
+            };
+            assert_eq!(def_rc, ffi::MPV_ERROR_SUCCESS);
+        }
+
+        let scripts = vec![script_path];
+        let scripts_rc = with_scripts_option_node(&scripts, |root_node, _| unsafe {
+            (lib.set_option)(
+                handle,
+                c"scripts".as_ptr(),
+                MPV_FORMAT_NODE,
+                (root_node as *mut mpv_node) as *mut c_void,
+            )
+        });
+        assert_eq!(scripts_rc, ffi::MPV_ERROR_SUCCESS);
+
+        let init_rc = unsafe { (lib.initialize)(handle) };
+        if init_rc < 0 {
+            unsafe { (lib.terminate_destroy)(handle) };
+            panic!("mpv_initialize failed: {}", lib.err_to_string(init_rc));
+        }
+
+        let read_title = || -> Option<String> {
+            let mut ptr: *mut c_char = std::ptr::null_mut();
+            let rc = unsafe {
+                (lib.get_property)(
+                    handle,
+                    c"title".as_ptr(),
+                    MPV_FORMAT_STRING,
+                    (&mut ptr as *mut *mut c_char) as *mut c_void,
+                )
+            };
+            if rc < 0 || ptr.is_null() {
+                return None;
+            }
+            let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+            unsafe { (lib.free)(ptr as *mut c_void) };
+            Some(s)
+        };
+
+        let wait_for_title = |expected: &str| -> bool {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let _ = unsafe { (lib.wait_event)(handle, 0.02) };
+                if read_title().as_deref() == Some(expected) {
+                    return true;
+                }
+            }
+            false
+        };
+
+        let loaded_ok = wait_for_title("kyaru-script-loaded");
+        if loaded_ok && builtin_rc >= 0 {
+            let mut args: [*const c_char; 3] = [
+                c"keypress".as_ptr(),
+                c"c".as_ptr(),
+                std::ptr::null(),
+            ];
+            let cmd_rc = unsafe { (lib.command)(handle, args.as_mut_ptr()) };
+            assert_eq!(cmd_rc, ffi::MPV_ERROR_SUCCESS);
+            let hotkey_ok = wait_for_title("kyaru-hotkey-c-fired");
+            unsafe { (lib.terminate_destroy)(handle) };
+            assert!(hotkey_ok, "expected Lua 'c' keybinding to execute inside libmpv");
+        } else {
+            let actual = read_title();
+            unsafe { (lib.terminate_destroy)(handle) };
+            assert!(
+                loaded_ok,
+                "expected Lua script passed via MPV_FORMAT_NODE 'scripts' to execute on init; title={actual:?}"
+            );
+        }
     }
 }

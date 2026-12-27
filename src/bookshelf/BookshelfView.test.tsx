@@ -175,6 +175,11 @@ describe("BookshelfView", () => {
       expect(screen.getByText("本好きの下剋上")).toBeTruthy();
     });
 
+    // Multi-volume series cards show "Read Series" CTA
+    const bookwormCard = screen.getByText("本好きの下剋上").closest(".group") as HTMLElement;
+    expect(within(bookwormCard).getByText("Read Series")).toBeTruthy();
+    expect(screen.queryByText("Open Bookshelf")).toBeNull();
+
     // Open multi-volume series view
     fireEvent.click(screen.getByText("本好きの下剋上"));
     await waitFor(() => {
@@ -1375,5 +1380,195 @@ describe("BookshelfView series linking", () => {
     expect(
       detail.units.find((u) => u.uid === extraUnit.uid)?.mediaAssetUri,
     ).toBeTruthy();
+  });
+
+  it("renames a series inline from the card menu with Enter/Escape while preserving all work metadata and tags", async () => {
+    const services = createMockServices();
+    const onShelfMutated = vi.fn();
+    const beforeDetail = await services.getWorkDetail("work-bookworm");
+    const updateWorkSpy = vi.spyOn(services, "updateWork");
+
+    render(
+      <BookshelfView
+        services={services}
+        onTitleChange={vi.fn()}
+        onOpenReader={vi.fn()}
+        onShelfMutated={onShelfMutated}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("本好きの下剋上")).toBeTruthy();
+    });
+
+    // Open card menu -> Rename Series, then press Escape to cancel
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for 本好きの下剋上" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Rename Series" }),
+    );
+
+    const cancelInput = screen.getByLabelText("Series title") as HTMLInputElement;
+    expect(cancelInput.value).toBe("本好きの下剋上");
+    fireEvent.change(cancelInput, { target: { value: "仮タイトル" } });
+    fireEvent.keyDown(cancelInput, { key: "Escape" });
+
+    expect(screen.queryByLabelText("Series title")).toBeNull();
+    expect(screen.getByText("本好きの下剋上")).toBeTruthy();
+    expect(updateWorkSpy).not.toHaveBeenCalled();
+
+    // Re-open Rename Series -> save trimmed title via Enter
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for 本好きの下剋上" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Rename Series" }),
+    );
+
+    const renameInput = screen.getByLabelText("Series title") as HTMLInputElement;
+    fireEvent.change(renameInput, {
+      target: { value: "  本好きの下剋上 第一部  " },
+    });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByText("本好きの下剋上 第一部")).toBeTruthy();
+    });
+    expect(screen.queryByText("本好きの下剋上")).toBeNull();
+    expect(onShelfMutated).toHaveBeenCalledTimes(1);
+
+    expect(updateWorkSpy).toHaveBeenCalledTimes(1);
+    expect(updateWorkSpy).toHaveBeenCalledWith({
+      uid: beforeDetail.work.uid,
+      title: "本好きの下剋上 第一部",
+      variant: beforeDetail.work.variant,
+      category: beforeDetail.work.category,
+      subcategory: beforeDetail.work.subcategory,
+      status: beforeDetail.work.status,
+      trackingStatus: beforeDetail.work.trackingStatus,
+      language: beforeDetail.work.language,
+      description: beforeDetail.work.description,
+      coverBlobSha256: beforeDetail.work.coverBlobSha256,
+      characterCountTarget: beforeDetail.work.characterCountTarget,
+      unitCountTarget: beforeDetail.work.unitCountTarget,
+      extraData: beforeDetail.work.extraData,
+      tagUids: beforeDetail.tags.map((t) => t.uid),
+    });
+
+    const afterDetail = await services.getWorkDetail("work-bookworm");
+    expect(afterDetail.work.title).toBe("本好きの下剋上 第一部");
+    expect(afterDetail.work.description).toBe(beforeDetail.work.description);
+    expect(afterDetail.work.coverBlobSha256).toBe(
+      beforeDetail.work.coverBlobSha256,
+    );
+    expect(afterDetail.tags.map((t) => t.uid)).toEqual(
+      beforeDetail.tags.map((t) => t.uid),
+    );
+  });
+
+  it("renames a series from inside the opened series header without exiting the series view and surfaces empty or duplicate title errors", async () => {
+    const services = createMockServices();
+    const onTitleChange = vi.fn();
+    const onShelfMutated = vi.fn();
+
+    // Seed another shelf series sharing work-bookworm's variant ("第一部")
+    const sameVariantSeries = await services.createWork({
+      title: "転生したらスライムだった件",
+      variant: "第一部",
+      category: "Reading",
+      subcategory: "Light Novel",
+      status: "Active",
+      trackingStatus: "Ongoing",
+      language: "Japanese",
+      description: "",
+      characterCountTarget: 90_000,
+      unitCountTarget: 1,
+      extraData: {},
+      tagUids: [],
+    });
+    const sameVariantUnit = await services.upsertUnit({
+      workUid: sameVariantSeries.work.uid,
+      unitKind: "volume",
+      sortIndex: 1,
+      numberLabel: "1",
+      title: "転生したらスライムだった件 1",
+      characterCount: 90_000,
+      pageCount: 0,
+      durationSeconds: 0,
+      trackingStatus: "Ongoing",
+    });
+    await services.uploadUnitMediaFile(
+      sameVariantUnit.uid,
+      "tensura_1.epub",
+      new TextEncoder().encode("epub-bytes-tensura-1"),
+    );
+
+    const updateWorkSpy = vi.spyOn(services, "updateWork");
+
+    render(
+      <BookshelfView
+        services={services}
+        onTitleChange={onTitleChange}
+        onOpenReader={vi.fn()}
+        onShelfMutated={onShelfMutated}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("本好きの下剋上"));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Volumes" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Rename series" }));
+    const input = screen.getByLabelText("Series title") as HTMLInputElement;
+    expect(input.value).toBe("本好きの下剋上");
+
+    // Empty / whitespace-only validation
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("alert").textContent).toMatch(/cannot be empty/i);
+    expect(updateWorkSpy).not.toHaveBeenCalled();
+
+    // Duplicate (title, variant) conflict against another series with the same variant
+    fireEvent.change(input, { target: { value: "転生したらスライムだった件" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/already exists/i);
+    });
+    expect(updateWorkSpy).not.toHaveBeenCalled();
+
+    // Backend duplicate (title, variant) rejection surfaces cleanly without leaving the series
+    updateWorkSpy.mockRejectedValueOnce(
+      new Error("Work with title 'STEINS;GATE' and variant '第一部' already exists"),
+    );
+    fireEvent.change(input, { target: { value: "STEINS;GATE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Work with title 'STEINS;GATE' and variant '第一部' already exists",
+      );
+    });
+    expect(screen.getByRole("heading", { name: "Volumes" })).toBeTruthy();
+
+    // Valid rename updates header & window title in place while staying inside the open series view
+    fireEvent.change(input, {
+      target: { value: "本好きの下剋上 司書になるためには" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          name: "本好きの下剋上 司書になるためには",
+        }),
+      ).toBeTruthy();
+    });
+    expect(screen.getByRole("heading", { name: "Volumes" })).toBeTruthy();
+    expect(onTitleChange).toHaveBeenCalledWith(
+      "本好きの下剋上 司書になるためには",
+    );
+    expect(onShelfMutated).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toMatch(/\b(chars|cph|pph|lookup)\b/i);
   });
 });

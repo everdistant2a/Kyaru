@@ -178,6 +178,8 @@ struct RawCatalogSeriesDto {
     #[serde(default)]
     anilist: Option<RawAnilistMetaDto>,
     #[serde(default)]
+    community: Option<RawCommunityMetaDto>,
+    #[serde(default)]
     updated_at: Option<String>,
 }
 
@@ -185,6 +187,19 @@ struct RawCatalogSeriesDto {
 struct RawAnilistMetaDto {
     #[serde(default)]
     genres: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCommunityMetaDto {
+    #[serde(default)]
+    genres: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    score: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,6 +237,8 @@ struct RawLibrarySeriesDto {
     tags: Vec<String>,
     #[serde(default)]
     anilist: Option<RawAnilistMetaDto>,
+    #[serde(default)]
+    community: Option<RawCommunityMetaDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -265,6 +282,8 @@ pub struct MokuroCatalogSeries {
     pub synonyms: Vec<String>,
     pub tag: Option<String>,
     pub genres: Vec<String>,
+    #[serde(default)]
+    pub community_tags: Vec<String>,
     pub anilist_id: Option<i64>,
     pub mal_id: Option<i64>,
     pub updated_at: Option<String>,
@@ -361,37 +380,46 @@ pub struct ImportMokuroCatalogVolumeInput {
 // Core Functions
 // =========================================================================
 
-pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalogIndex, DbError> {
-    let base = normalize_catalog_base_url(base_url)?;
-    let catalog_url = build_catalog_url(&base, &["mokuro-reader", "catalog.json"])?;
-    let catalog_text = fetch_public_text(&catalog_url, FetchMethod::Get, None, None)
-        .await
-        .map_err(map_fetch_error)?;
-    let raw_catalog: RawCatalogDto = serde_json::from_str(&catalog_text)
+fn parse_and_merge_mokuro_catalog(
+    base: &str,
+    catalog_text: &str,
+    library_text: Option<&str>,
+) -> Result<MokuroCatalogIndex, DbError> {
+    let raw_catalog: RawCatalogDto = serde_json::from_str(catalog_text)
         .map_err(|e| DbError::Validation(format!("Invalid catalog.json payload: {e}")))?;
 
-    // Best-effort cover & genre index fetch from /catalog/api/library (may not exist on self-hosted WebDAV mirrors).
     let mut cover_map: HashMap<String, String> = HashMap::new();
     let mut lib_genres_map: HashMap<String, Vec<String>> = HashMap::new();
-    if let Ok(lib_url) = build_catalog_url(&base, &["catalog", "api", "library"]) {
-        if let Ok(lib_text) = fetch_public_text(&lib_url, FetchMethod::Get, None, None).await {
-            if let Ok(lib) = serde_json::from_str::<RawLibraryDto>(&lib_text) {
-                for item in lib.series {
-                    let key = item.name.to_lowercase();
-                    if let Some(cover_path) = item.cover.filter(|c| !c.trim().is_empty()) {
-                        if let Ok(full_cover) = build_cover_api_url(&base, &cover_path) {
-                            cover_map.entry(key.clone()).or_insert(full_cover);
-                        }
+    let mut lib_tags_map: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(lib_raw) = library_text {
+        if let Ok(lib) = serde_json::from_str::<RawLibraryDto>(lib_raw) {
+            for item in lib.series {
+                let key = item.name.to_lowercase();
+                if let Some(cover_path) = item.cover.filter(|c| !c.trim().is_empty()) {
+                    if let Ok(full_cover) = build_cover_api_url(base, &cover_path) {
+                        cover_map.entry(key.clone()).or_insert(full_cover);
                     }
-                    let mut collected = Vec::new();
-                    collected.extend(item.genres);
-                    collected.extend(item.tags);
-                    if let Some(al) = item.anilist {
-                        collected.extend(al.genres);
-                    }
-                    if !collected.is_empty() {
-                        lib_genres_map.entry(key).or_default().extend(collected);
-                    }
+                }
+                let mut collected_genres = Vec::new();
+                let mut collected_tags = Vec::new();
+                if let Some(comm) = item.community {
+                    collected_genres.extend(comm.genres);
+                    collected_tags.extend(comm.tags);
+                }
+                collected_genres.extend(item.genres);
+                collected_tags.extend(item.tags);
+                if let Some(al) = item.anilist {
+                    collected_genres.extend(al.genres);
+                    collected_tags.extend(al.tags);
+                }
+                if !collected_genres.is_empty() {
+                    lib_genres_map
+                        .entry(key.clone())
+                        .or_default()
+                        .extend(collected_genres);
+                }
+                if !collected_tags.is_empty() {
+                    lib_tags_map.entry(key).or_default().extend(collected_tags);
                 }
             }
         }
@@ -413,10 +441,32 @@ pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalo
         let cover_url = cover_map.get(&key).cloned();
 
         let mut merged_genres: BTreeSet<String> = BTreeSet::new();
-        for g in entry.genres.into_iter().chain(entry.tags) {
+        let mut merged_community_tags: BTreeSet<String> = BTreeSet::new();
+
+        if let Some(comm) = entry.community {
+            for g in comm.genres {
+                let trimmed = g.trim();
+                if !trimmed.is_empty() {
+                    merged_genres.insert(trimmed.to_string());
+                }
+            }
+            for t in comm.tags {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    merged_community_tags.insert(trimmed.to_string());
+                }
+            }
+        }
+        for g in entry.genres {
             let trimmed = g.trim();
             if !trimmed.is_empty() {
                 merged_genres.insert(trimmed.to_string());
+            }
+        }
+        for t in entry.tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                merged_community_tags.insert(trimmed.to_string());
             }
         }
         if let Some(al) = entry.anilist {
@@ -424,6 +474,12 @@ pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalo
                 let trimmed = g.trim();
                 if !trimmed.is_empty() {
                     merged_genres.insert(trimmed.to_string());
+                }
+            }
+            for t in al.tags {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    merged_community_tags.insert(trimmed.to_string());
                 }
             }
         }
@@ -435,7 +491,17 @@ pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalo
                 }
             }
         }
+        if let Some(lib_ts) = lib_tags_map.get(&key) {
+            for t in lib_ts {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    merged_community_tags.insert(trimmed.to_string());
+                }
+            }
+        }
+
         let genres: Vec<String> = merged_genres.into_iter().collect();
+        let community_tags: Vec<String> = merged_community_tags.into_iter().collect();
         for g in &genres {
             *genre_tally.entry(g.clone()).or_insert(0) += 1;
         }
@@ -460,6 +526,7 @@ pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalo
             synonyms: entry.synonyms,
             tag: clean_tag,
             genres,
+            community_tags,
             anilist_id: entry.external_ids.as_ref().and_then(|e| e.anilist),
             mal_id: entry.external_ids.as_ref().and_then(|e| e.mal),
             updated_at: entry.updated_at,
@@ -474,13 +541,33 @@ pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalo
     genre_counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
 
     Ok(MokuroCatalogIndex {
-        base_url: base,
+        base_url: base.to_string(),
         fetched_at_ms: chrono::Utc::now().timestamp_millis(),
         total_series: series.len(),
         tags: distinct_tags.into_iter().collect(),
         genre_counts,
         series,
     })
+}
+
+pub async fn fetch_mokuro_catalog(base_url: Option<&str>) -> Result<MokuroCatalogIndex, DbError> {
+    let base = normalize_catalog_base_url(base_url)?;
+    let catalog_url = build_catalog_url(&base, &["mokuro-reader", "catalog.json"])?;
+    let catalog_text = fetch_public_text(&catalog_url, FetchMethod::Get, None, None)
+        .await
+        .map_err(map_fetch_error)?;
+
+    // Best-effort cover & genre/tag index fetch from /catalog/api/library (may not exist on self-hosted WebDAV mirrors).
+    let library_text = if let Ok(lib_url) = build_catalog_url(&base, &["catalog", "api", "library"])
+    {
+        fetch_public_text(&lib_url, FetchMethod::Get, None, None)
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    parse_and_merge_mokuro_catalog(&base, &catalog_text, library_text.as_deref())
 }
 
 pub async fn fetch_mokuro_series_detail(
@@ -1003,5 +1090,145 @@ mod tests {
         assert!(imported.manifest.has_mokuro);
         assert_eq!(imported.manifest.total_chars, 5); // "おはよう！" (Hoshi non-whitespace count)
         server.abort();
+    }
+
+    #[test]
+    fn merges_library_community_genres_and_tags_without_polluting_genre_counts() {
+        let catalog_json = serde_json::json!({
+            "series": [
+                {
+                    "series_title": "14 Sai no Koi",
+                    "external_ids": { "anilist": 51195, "mal": 31185 },
+                    "titles": {
+                        "native": "14歳の恋",
+                        "romaji": "14-sai no Koi",
+                        "english": "Love at Fourteen"
+                    },
+                    "synonyms": [],
+                    "tag": "[Upscaled]",
+                    "updated_at": "2026-12-20T00:00:00Z"
+                },
+                {
+                    "series_title": "Bocchi the Rock!",
+                    "external_ids": { "anilist": 109003, "mal": 118568 },
+                    "titles": {
+                        "native": "ぼっち・ざ・ろっく!",
+                        "romaji": "Bocchi the Rock!",
+                        "english": "Bocchi the Rock!"
+                    }
+                },
+                {
+                    "series_title": "Custom Mirror Series",
+                    "genres": ["Fantasy", " Adventure "],
+                    "tags": ["Magic", "  Magic ", ""],
+                    "anilist": {
+                        "genres": ["Drama"],
+                        "tags": ["Elf"]
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let library_json = serde_json::json!({
+            "series": [
+                {
+                    "name": "14 Sai no Koi",
+                    "cover": "14 Sai no Koi/[水谷フーカ] 14歳の恋 第01巻.webp",
+                    "volume_count": 12,
+                    "community": {
+                        "score": 72.0,
+                        "tags": ["School", "Coming of Age", "School", "  "],
+                        "genres": ["Comedy", "Drama", "Romance", "Slice of Life"],
+                        "source": "anilist"
+                    }
+                },
+                {
+                    "name": "bocchi the rock!",
+                    "cover": "Bocchi/01.webp",
+                    "community": {
+                        "score": 87.0,
+                        "tags": ["Seinen", "School", "Band"],
+                        "genres": ["Comedy", "Music", "Slice of Life"],
+                        "source": "anilist"
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let idx = parse_and_merge_mokuro_catalog(
+            "https://mokuro.moe",
+            &catalog_json,
+            Some(&library_json),
+        )
+        .unwrap();
+
+        assert_eq!(idx.total_series, 3);
+        assert_eq!(idx.tags, vec!["Upscaled".to_string()]);
+
+        let s0 = &idx.series[0];
+        assert_eq!(s0.series_title, "14 Sai no Koi");
+        assert_eq!(
+            s0.genres,
+            vec!["Comedy", "Drama", "Romance", "Slice of Life"]
+        );
+        assert_eq!(s0.community_tags, vec!["Coming of Age", "School"]);
+        assert!(s0
+            .cover_url
+            .as_deref()
+            .unwrap()
+            .starts_with("https://mokuro.moe/catalog/api/cover?path="));
+
+        let s1 = &idx.series[1];
+        assert_eq!(s1.series_title, "Bocchi the Rock!");
+        assert_eq!(s1.genres, vec!["Comedy", "Music", "Slice of Life"]);
+        assert_eq!(s1.community_tags, vec!["Band", "School", "Seinen"]);
+
+        let s2 = &idx.series[2];
+        assert_eq!(s2.series_title, "Custom Mirror Series");
+        assert_eq!(s2.genres, vec!["Adventure", "Drama", "Fantasy"]);
+        assert_eq!(s2.community_tags, vec!["Elf", "Magic"]);
+
+        // genre_counts must reflect strictly AniList/WebDAV genres, never sub-tags like "School" or "Seinen".
+        assert_eq!(
+            idx.genre_counts,
+            vec![
+                MokuroCatalogGenreCount {
+                    name: "Comedy".to_string(),
+                    count: 2
+                },
+                MokuroCatalogGenreCount {
+                    name: "Drama".to_string(),
+                    count: 2
+                },
+                MokuroCatalogGenreCount {
+                    name: "Slice of Life".to_string(),
+                    count: 2
+                },
+                MokuroCatalogGenreCount {
+                    name: "Adventure".to_string(),
+                    count: 1
+                },
+                MokuroCatalogGenreCount {
+                    name: "Fantasy".to_string(),
+                    count: 1
+                },
+                MokuroCatalogGenreCount {
+                    name: "Music".to_string(),
+                    count: 1
+                },
+                MokuroCatalogGenreCount {
+                    name: "Romance".to_string(),
+                    count: 1
+                },
+            ]
+        );
+
+        let serialized = serde_json::to_value(&idx).unwrap();
+        assert_eq!(
+            serialized["series"][1]["communityTags"],
+            serde_json::json!(["Band", "School", "Seinen"])
+        );
     }
 }

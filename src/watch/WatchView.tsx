@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  CheckSquare,
   Download,
   Film,
   FolderSync,
@@ -11,6 +12,7 @@ import {
   Search,
   Server,
   Subtitles,
+  Trash2,
   Tv,
   Youtube,
 } from "lucide-react";
@@ -56,6 +58,15 @@ function formatConnectDownloadProgress(progress: SyncTransferProgress): string {
   return "Downloading…";
 }
 
+function formatEpisodeCheckboxLabel(unit: WatchShelfUnit): string {
+  const num = unit.numberLabel.trim();
+  const title = unit.title.trim();
+  if (num && title && title !== num) {
+    return `Select episode ${num} — ${title}`;
+  }
+  return `Select episode ${num || title || "Episode"}`;
+}
+
 export interface WatchViewProps {
   services: AppServices;
   refreshNonce?: number;
@@ -80,6 +91,12 @@ export function WatchView({
   const [search, setSearch] = useState("");
   const [storageFilter, setStorageFilter] = useState<WatchStorageFilter>("all");
   const [selectedWorkUid, setSelectedWorkUid] = useState<string | null>(null);
+  const [episodeSelectionMode, setEpisodeSelectionMode] = useState(false);
+  const [selectedEpisodeUids, setSelectedEpisodeUids] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [removingEpisodes, setRemovingEpisodes] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [relinking, setRelinking] = useState(false);
   const [refreshingServer, setRefreshingServer] = useState(false);
@@ -200,6 +217,26 @@ export function WatchView({
     [shows, selectedWorkUid],
   );
 
+  const resetEpisodeSelection = useCallback(() => {
+    setEpisodeSelectionMode(false);
+    setSelectedEpisodeUids(new Set());
+    setConfirmingRemove(false);
+  }, []);
+
+  useEffect(() => {
+    resetEpisodeSelection();
+  }, [selectedWorkUid, resetEpisodeSelection]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      selectedWorkUid !== null &&
+      !shows.some((s) => s.uid === selectedWorkUid)
+    ) {
+      setSelectedWorkUid(null);
+    }
+  }, [loading, shows, selectedWorkUid]);
+
   useEffect(() => {
     if (selectedShow) {
       onTitleChange?.(selectedShow.title);
@@ -207,6 +244,107 @@ export function WatchView({
       onTitleChange?.("Watch");
     }
   }, [selectedShow, onTitleChange]);
+
+  const visibleEpisodes = useMemo(() => {
+    if (!selectedShow) return [];
+    return selectedShow.units.filter(
+      (unit) => storageFilter === "all" || !unit.isConnectHostStream,
+    );
+  }, [selectedShow, storageFilter]);
+
+  const selectedInShowUnits = useMemo(() => {
+    if (!selectedShow || selectedEpisodeUids.size === 0) return [];
+    return selectedShow.units.filter((u) => selectedEpisodeUids.has(u.uid));
+  }, [selectedShow, selectedEpisodeUids]);
+
+  const selectedInShowCount = selectedInShowUnits.length;
+
+  const toggleEpisodeSelectionMode = useCallback(() => {
+    setEpisodeSelectionMode((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSelectedEpisodeUids(new Set());
+      }
+      setConfirmingRemove(false);
+      return next;
+    });
+  }, []);
+
+  const exitEpisodeSelectionMode = useCallback(() => {
+    resetEpisodeSelection();
+  }, [resetEpisodeSelection]);
+
+  const toggleEpisodeSelected = useCallback((unitUid: string) => {
+    setSelectedEpisodeUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(unitUid)) {
+        next.delete(unitUid);
+      } else {
+        next.add(unitUid);
+      }
+      return next;
+    });
+    setConfirmingRemove(false);
+  }, []);
+
+  const selectAllVisibleEpisodes = useCallback(() => {
+    setSelectedEpisodeUids(new Set(visibleEpisodes.map((u) => u.uid)));
+    setConfirmingRemove(false);
+  }, [visibleEpisodes]);
+
+  const clearSelectedEpisodes = useCallback(() => {
+    setSelectedEpisodeUids(new Set());
+    setConfirmingRemove(false);
+  }, []);
+
+  const handleConfirmRemoveEpisodes = useCallback(async () => {
+    if (!selectedShow || selectedInShowUnits.length === 0 || removingEpisodes) {
+      return;
+    }
+    const workUid = selectedShow.uid;
+    const showTitle = selectedShow.title;
+    const uidsToDelete = selectedInShowUnits.map((u) => u.uid);
+    setRemovingEpisodes(true);
+    setError(null);
+    let deletedCount = 0;
+    try {
+      for (const uid of uidsToDelete) {
+        await services.deleteUnit(uid);
+        deletedCount += 1;
+      }
+      const items = await services.listWatchShelf();
+      if (!mountedRef.current) return;
+      setShows(items);
+      const remainingShow = items.find((s) => s.uid === workUid) ?? null;
+      resetEpisodeSelection();
+      if (!remainingShow || remainingShow.units.length === 0) {
+        setSelectedWorkUid(null);
+      }
+      setToast(
+        `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${showTitle}".`,
+      );
+      onShelfMutated?.();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      if (deletedCount > 0) {
+        onShelfMutated?.();
+        await loadShelf();
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRemovingEpisodes(false);
+      }
+    }
+  }, [
+    selectedShow,
+    selectedInShowUnits,
+    removingEpisodes,
+    services,
+    resetEpisodeSelection,
+    onShelfMutated,
+    loadShelf,
+  ]);
 
   const hasConnectHostEpisodes = useMemo(
     () => shows.some((s) => s.units.some((u) => Boolean(u.isConnectHostStream))),
@@ -485,7 +623,7 @@ export function WatchView({
               {selectedShow ? selectedShow.title : "Watch"}
             </h1>
             {selectedShow && (
-              <p className="text-xs text-[var(--m3-on-surface-variant)]">
+              <p className="text-xs tabular-nums text-[var(--m3-on-surface-variant)]">
                 {selectedShow.subcategory || "Anime"}
                 {selectedShow.mediaServerKind
                   ? ` · ${selectedShow.mediaServerKind === "jellyfin" ? "Jellyfin" : "Plex"}`
@@ -508,7 +646,7 @@ export function WatchView({
               <Download className="h-3.5 w-3.5" />
               <span>Downloads</span>
               {activeDownloadCount > 0 && (
-                <span className="rounded-full bg-[var(--m3-primary)] px-1.5 text-[10px] font-bold text-[var(--m3-on-primary)]">
+                <span className="rounded-full bg-[var(--m3-primary)] px-1.5 text-[10px] font-bold tabular-nums text-[var(--m3-on-primary)]">
                   {activeDownloadCount}
                 </span>
               )}
@@ -544,6 +682,23 @@ export function WatchView({
                 <FolderSync className="h-3.5 w-3.5" />
               )}
               <span>Relink Folder</span>
+            </button>
+          )}
+
+          {selectedShow && selectedShow.units.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={episodeSelectionMode}
+              disabled={removingEpisodes}
+              onClick={toggleEpisodeSelectionMode}
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition disabled:opacity-50 cursor-pointer ${
+                episodeSelectionMode
+                  ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
+                  : "border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+              }`}
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>Select Episodes</span>
             </button>
           )}
 
@@ -633,6 +788,91 @@ export function WatchView({
       ) : selectedShow ? (
         /* Series -> Episodes Drilldown */
         <section className="space-y-2.5">
+          {episodeSelectionMode && (
+            <div
+              role="region"
+              aria-label="Episode selection actions"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-4 py-2.5 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-semibold tabular-nums text-[var(--m3-on-surface)]">
+                  {selectedInShowCount} selected
+                </span>
+                <button
+                  type="button"
+                  onClick={selectAllVisibleEpisodes}
+                  disabled={visibleEpisodes.length === 0 || removingEpisodes}
+                  className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
+                >
+                  Select All
+                </button>
+                {selectedInShowCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearSelectedEpisodes}
+                    disabled={removingEpisodes}
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1 font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] disabled:opacity-40 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {confirmingRemove && selectedInShowCount > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium tabular-nums text-[var(--m3-on-surface)]">
+                    Remove {selectedInShowCount} episode
+                    {selectedInShowCount === 1 ? "" : "s"} from &ldquo;
+                    {selectedShow.title}&rdquo;?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={removingEpisodes}
+                    onClick={() => setConfirmingRemove(false)}
+                    className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={removingEpisodes}
+                    onClick={() => void handleConfirmRemoveEpisodes()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full bg-rose-500/85 px-3.5 font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    {removingEpisodes ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {removingEpisodes ? "Removing…" : "Confirm Remove"}
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedInShowCount === 0 || removingEpisodes}
+                    onClick={() => setConfirmingRemove(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 font-semibold tabular-nums text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Remove Selected ({selectedInShowCount})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={removingEpisodes}
+                    onClick={exitEpisodeSelectionMode}
+                    className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {selectedShow.units.some((u) => Boolean(u.isConnectHostStream)) && (
             <div className="flex items-center justify-end">
               <div
@@ -664,12 +904,7 @@ export function WatchView({
             </div>
           )}
 
-          {selectedShow.units
-            .filter(
-              (unit) =>
-                storageFilter === "all" || !unit.isConnectHostStream,
-            )
-            .map((unit) => {
+          {visibleEpisodes.map((unit) => {
             const pct =
               unit.durationSeconds > 0
                 ? Math.min(
@@ -681,134 +916,166 @@ export function WatchView({
             const hostSizeLabel = formatFileSize(unit.remoteFileSizeBytes);
             const hostName =
               unit.connectHostName || selectedShow.connectHostName || "Host";
+            const isSelected =
+              episodeSelectionMode && selectedEpisodeUids.has(unit.uid);
             return (
               <div
                 key={unit.uid}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4 transition hover:bg-[var(--m3-surface-high)]/60"
+                onClick={
+                  episodeSelectionMode
+                    ? () => {
+                        if (!removingEpisodes) {
+                          toggleEpisodeSelected(unit.uid);
+                        }
+                      }
+                    : undefined
+                }
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 transition ${
+                  episodeSelectionMode ? "cursor-pointer " : ""
+                }${
+                  isSelected
+                    ? "border-[var(--m3-primary)] bg-[var(--m3-surface-high)]/40"
+                    : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] hover:bg-[var(--m3-surface-high)]/60"
+                }`}
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-surface)]">
-                      {unit.numberLabel || "Ep."}
-                    </span>
-                    <span className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
-                      {unit.title}
-                    </span>
-                    {unit.isYoutubeStream && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
-                        <Youtube className="h-3 w-3" />
-                        YouTube Stream
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  {episodeSelectionMode && (
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      disabled={removingEpisodes}
+                      aria-label={formatEpisodeCheckboxLabel(unit)}
+                      onChange={() => toggleEpisodeSelected(unit.uid)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="h-4 w-4 shrink-0 accent-[var(--m3-primary)] cursor-pointer"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-surface)]">
+                        {unit.numberLabel || "Ep."}
                       </span>
-                    )}
-                    {unit.isMediaServerStream && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--m3-primary)]">
-                        <Server className="h-3 w-3" />
-                        {selectedShow.mediaServerKind === "plex"
-                          ? "Plex"
-                          : "Jellyfin"}
+                      <span className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                        {unit.title}
                       </span>
-                    )}
-                    {unit.isConnectHostStream && (
-                      <span className="text-[11px] font-medium tabular-nums text-[var(--m3-primary)]">
-                        Host · {hostName}
-                        {hostSizeLabel ? ` · ${hostSizeLabel}` : ""}
+                      {unit.isYoutubeStream && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                          <Youtube className="h-3 w-3" />
+                          YouTube Stream
+                        </span>
+                      )}
+                      {unit.isMediaServerStream && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--m3-primary)]">
+                          <Server className="h-3 w-3" />
+                          {selectedShow.mediaServerKind === "plex"
+                            ? "Plex"
+                            : "Jellyfin"}
+                        </span>
+                      )}
+                      {unit.isConnectHostStream && (
+                        <span className="text-[11px] font-medium tabular-nums text-[var(--m3-primary)]">
+                          Host · {hostName}
+                          {hostSizeLabel ? ` · ${hostSizeLabel}` : ""}
+                        </span>
+                      )}
+                      {unitDownloadProgress.has(unit.uid) && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--m3-on-primary-container)]">
+                          <Download className="h-3 w-3" />
+                          {Math.floor((unitDownloadProgress.get(unit.uid) ?? 0) * 100)}%
+                        </span>
+                      )}
+                      {unit.hasSubtitles ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <Subtitles className="h-3 w-3" />
+                          {unit.subtitleFileName || "Subtitles paired"}
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] text-[var(--m3-on-surface-variant)]">
+                          {unit.isMediaServerStream
+                            ? "Auto-fetches JA subs on open"
+                            : unit.isConnectHostStream
+                              ? "Host subtitles streamed on open"
+                              : "No subtitles paired"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[var(--m3-on-surface-variant)]">
+                      <span>
+                        {unit.positionSeconds > 0
+                          ? `Resume at ${formatTimestampSeconds(unit.positionSeconds)} (${pct}%)`
+                          : "Not started"}
                       </span>
-                    )}
-                    {unitDownloadProgress.has(unit.uid) && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--m3-on-primary-container)]">
-                        <Download className="h-3 w-3" />
-                        {Math.floor((unitDownloadProgress.get(unit.uid) ?? 0) * 100)}%
-                      </span>
-                    )}
-                    {unit.hasSubtitles ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        <Subtitles className="h-3 w-3" />
-                        {unit.subtitleFileName || "Subtitles paired"}
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] text-[var(--m3-on-surface-variant)]">
-                        {unit.isMediaServerStream
-                          ? "Auto-fetches JA subs on open"
-                          : unit.isConnectHostStream
-                            ? "Host subtitles streamed on open"
-                            : "No subtitles paired"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[var(--m3-on-surface-variant)]">
-                    <span>
-                      {unit.positionSeconds > 0
-                        ? `Resume at ${formatTimestampSeconds(unit.positionSeconds)} (${pct}%)`
-                        : "Not started"}
-                    </span>
-                    {unit.durationSeconds > 0 && (
-                      <span>· {formatTimestampSeconds(unit.durationSeconds)}</span>
-                    )}
+                      {unit.durationSeconds > 0 && (
+                        <span>· {formatTimestampSeconds(unit.durationSeconds)}</span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {unit.isConnectHostStream && (
+                {!episodeSelectionMode && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {unit.isConnectHostStream && (
+                      <button
+                        type="button"
+                        disabled={Boolean(connectDl)}
+                        onClick={() => void handleDownloadConnectVideo(unit)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium tabular-nums text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-60 cursor-pointer"
+                      >
+                        {connectDl ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {connectDl
+                            ? formatConnectDownloadProgress(connectDl)
+                            : "Download to Device"}
+                        </span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      disabled={Boolean(connectDl)}
-                      onClick={() => void handleDownloadConnectVideo(unit)}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium tabular-nums text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-60 cursor-pointer"
+                      onClick={() =>
+                        setJimakuTarget({
+                          workTitle: selectedShow.title,
+                          unitUid: unit.uid,
+                          unitLabel: unit.numberLabel || unit.title,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
                     >
-                      {connectDl ? (
+                      <Search className="h-3.5 w-3.5" />
+                      Jimaku
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={attachingUnitUid === unit.uid}
+                      onClick={() => {
+                        pendingSubUnitRef.current = unit.uid;
+                        subInputRef.current?.click();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+                    >
+                      {attachingUnitUid === unit.uid ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Download className="h-3.5 w-3.5" />
+                        <Subtitles className="h-3.5 w-3.5" />
                       )}
-                      <span>
-                        {connectDl
-                          ? formatConnectDownloadProgress(connectDl)
-                          : "Download to Device"}
-                      </span>
+                      {unit.hasSubtitles ? "Replace Subtitles" : "Attach Subtitles"}
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setJimakuTarget({
-                        workTitle: selectedShow.title,
-                        unitUid: unit.uid,
-                        unitLabel: unit.numberLabel || unit.title,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                    Jimaku
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={attachingUnitUid === unit.uid}
-                    onClick={() => {
-                      pendingSubUnitRef.current = unit.uid;
-                      subInputRef.current?.click();
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-                  >
-                    {attachingUnitUid === unit.uid ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Subtitles className="h-3.5 w-3.5" />
-                    )}
-                    {unit.hasSubtitles ? "Replace Subtitles" : "Attach Subtitles"}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenPlayer(selectedShow.uid, unit.uid)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--m3-on-primary)] cursor-pointer"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {unit.positionSeconds > 0 ? "Resume" : "Watch"}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlayer(selectedShow.uid, unit.uid)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--m3-on-primary)] cursor-pointer"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {unit.positionSeconds > 0 ? "Resume" : "Watch"}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}
