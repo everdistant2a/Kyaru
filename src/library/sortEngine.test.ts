@@ -201,11 +201,13 @@ describe("applyLibrarySort Schwartzian multi-stage sorting", () => {
     expect(getVisibleWorkOrder(gridRows).map((w) => w.uid)).toEqual(["r1", "r2", "w1", "p1"]);
   });
 
-  it("builds Group: Series virtual rows with a Series Header Banner above separate volume cards ordered by seriesOrder", () => {
+  it("builds Group: Series virtual rows with media-style Series cards alongside Individual Works", () => {
     const works = [
       makeWork({
         uid: "v2",
         title: "本好きの下剋上 2",
+        category: "Reading",
+        subcategory: "Light Novel",
         seriesUid: "s-bookworm",
         seriesTitle: "本好きの下剋上",
         seriesOrder: 2,
@@ -221,6 +223,8 @@ describe("applyLibrarySort Schwartzian multi-stage sorting", () => {
       makeWork({
         uid: "v1",
         title: "本好きの下剋上 1",
+        category: "Reading",
+        subcategory: "Light Novel",
         seriesUid: "s-bookworm",
         seriesTitle: "本好きの下剋上",
         seriesOrder: 1,
@@ -233,41 +237,39 @@ describe("applyLibrarySort Schwartzian multi-stage sorting", () => {
 
     const rows = buildVirtualLibraryRows(works, "grid", 3, "series");
     expect(rows.map((r) => r.kind)).toEqual([
-      "seriesHeader",
+      "seriesSectionHeader",
       "gridRow",
       "standaloneHeader",
       "gridRow",
     ]);
 
-    const hdr = rows[0];
-    expect(hdr.kind).toBe("seriesHeader");
-    if (hdr.kind === "seriesHeader") {
-      expect(hdr.seriesTitle).toBe("本好きの下剋上");
-      expect(hdr.memberCount).toBe(2);
-      expect(hdr.completedCount).toBe(1);
-      expect(hdr.totalLoggedSeconds).toBe(10800);
-      expect(hdr.totalLoggedChars).toBe(48000);
-      expect(hdr.avgCph).toBe(16000);
+    const seriesRow = rows[1];
+    expect(seriesRow.kind).toBe("gridRow");
+    if (seriesRow.kind === "gridRow") {
+      expect(seriesRow.entries).toHaveLength(1);
+      const entry = seriesRow.entries[0];
+      expect(entry.kind).toBe("series");
+      if (entry.kind === "series") {
+        expect(entry.series.seriesTitle).toBe("本好きの下剋上");
+        expect(entry.series.category).toBe("Reading");
+        expect(entry.series.subcategory).toBe("Light Novel");
+        expect(entry.series.memberCount).toBe(2);
+        expect(entry.series.completedCount).toBe(1);
+        expect(entry.series.totalLoggedSeconds).toBe(10800);
+        expect(entry.series.totalLoggedChars).toBe(48000);
+        expect(entry.series.avgCph).toBe(16000);
+      }
     }
 
-    // Separate volume cards ordered Vol. 1 -> Vol. 2 directly below Series Header Banner
-    expect(getVisibleWorkOrder(rows).map((w) => w.uid)).toEqual([
-      "v1",
-      "v2",
-      "standalone-1",
-    ]);
+    expect(getVisibleWorkOrder(rows).map((w) => w.uid)).toEqual(["standalone-1"]);
 
-    // Collapsing the series hides its member rows while keeping standalone works visible
-    const collapsedRows = buildVirtualLibraryRows(works, "grid", 3, "series", {
-      collapsedSeriesUids: new Set(["s-bookworm"]),
-    });
-    expect(collapsedRows.map((r) => r.kind)).toEqual([
-      "seriesHeader",
+    // List view emits a seriesListItem followed by standalone listItem
+    const listRows = buildVirtualLibraryRows(works, "list", 1, "series");
+    expect(listRows.map((r) => r.kind)).toEqual([
+      "seriesSectionHeader",
+      "seriesListItem",
       "standaloneHeader",
-      "gridRow",
-    ]);
-    expect(getVisibleWorkOrder(collapsedRows).map((w) => w.uid)).toEqual([
-      "standalone-1",
+      "listItem",
     ]);
   });
 

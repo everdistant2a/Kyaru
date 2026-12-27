@@ -6,7 +6,16 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Plus, RotateCcw, Tag as TagIcon, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  RotateCcw,
+  Search,
+  Tag as TagIcon,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
   MediaCategory,
   Tag,
@@ -142,9 +151,34 @@ export function FilterBuilder({
     width: number;
     maxHeight: number;
   } | null>(null);
-  const [showTagCreator, setShowTagCreator] = useState(false);
+const [showTagCreator, setShowTagCreator] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagNamespace, setNewTagNamespace] = useState<TagNamespace>("tag");
+  const [tagSearch, setTagSearch] = useState("");
+  const [collapsedTagNamespaces, setCollapsedTagNamespaces] = useState<
+    Set<TagNamespace>
+  >(() => new Set());
+  const [expandedTagNamespaces, setExpandedTagNamespaces] = useState<
+    Set<TagNamespace>
+  >(() => new Set());
+
+  const toggleTagNamespaceCollapsed = (ns: TagNamespace) => {
+    setCollapsedTagNamespaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(ns)) next.delete(ns);
+      else next.add(ns);
+      return next;
+    });
+  };
+
+  const toggleTagNamespaceExpanded = (ns: TagNamespace) => {
+    setExpandedTagNamespaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(ns)) next.delete(ns);
+      else next.add(ns);
+      return next;
+    });
+  };
 
   useLayoutEffect(() => {
     const updatePosition = () => {
@@ -379,56 +413,210 @@ export function FilterBuilder({
           </div>
         )}
 
-        {groupByTagNamespace(tags, (t) => t.namespace).map((group) => {
-          const hasSelectedInGroup = group.items.some((t) =>
-            selectedTagUids.includes(t.uid),
-          );
+        {tags.length > 0 && (() => {
+          const DEFAULT_VISIBLE_TAGS = 12;
+          const normalizedTagQuery = tagSearch.trim().toLowerCase();
+          const showSearch = tags.length > DEFAULT_VISIBLE_TAGS;
+          const groups = groupByTagNamespace(tags, (t) => t.namespace);
+
           return (
-            <div
-              key={group.namespace}
-              className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[76px_minmax(0,1fr)] sm:items-center"
-            >
-              <div className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                <TagIcon className="h-3 w-3 shrink-0" />
-                <span>{group.label}</span>
-              </div>
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                role="group"
-                aria-label={`${group.label} filters`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onClearNamespaceTags(group.namespace)}
-                  className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
-                    !hasSelectedInGroup
-                      ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-                  }`}
-                >
-                  All
-                </button>
-                {group.items.map((tag) => {
-                  const active = selectedTagUids.includes(tag.uid);
-                  return (
+            <div className="space-y-2.5">
+              {showSearch && (
+                <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[92px_minmax(0,1fr)]">
+                  <div className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <TagIcon className="h-3 w-3 shrink-0" />
+                    <span>Tags</span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={tagSearch}
+                      onChange={(e) => setTagSearch(e.target.value)}
+                      placeholder={`Search ${tags.length} tags...`}
+                      aria-label="Search tags"
+                      className="h-7 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--m3-primary)] focus:outline-none"
+                    />
+                    {tagSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setTagSearch("")}
+                        aria-label="Clear tag search"
+                        className="absolute right-2 rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {groups.map((group) => {
+                const selectedInGroup = group.items.filter((t) =>
+                  selectedTagUids.includes(t.uid),
+                );
+                const hasSelectedInGroup = selectedInGroup.length > 0;
+                const filteredItems = normalizedTagQuery
+                  ? group.items.filter((t) =>
+                      t.name.toLowerCase().includes(normalizedTagQuery),
+                    )
+                  : group.items;
+
+                if (normalizedTagQuery && filteredItems.length === 0) {
+                  return null;
+                }
+
+                const isCollapsed =
+                  !normalizedTagQuery && collapsedTagNamespaces.has(group.namespace);
+                const isExpanded =
+                  Boolean(normalizedTagQuery) ||
+                  expandedTagNamespaces.has(group.namespace);
+
+                // Always keep selected tags visible at the front when compressed.
+                const orderedItems = isExpanded
+                  ? filteredItems
+                  : [
+                      ...filteredItems.filter((t) => selectedTagUids.includes(t.uid)),
+                      ...filteredItems.filter((t) => !selectedTagUids.includes(t.uid)),
+                    ];
+                const visibleLimit = Math.max(
+                  DEFAULT_VISIBLE_TAGS,
+                  selectedInGroup.length,
+                );
+                const visibleItems = isExpanded
+                  ? orderedItems
+                  : orderedItems.slice(0, visibleLimit);
+                const hiddenCount = Math.max(
+                  0,
+                  orderedItems.length - visibleItems.length,
+                );
+
+                return (
+                  <div
+                    key={group.namespace}
+                    className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[92px_minmax(0,1fr)] sm:items-start"
+                  >
                     <button
-                      key={tag.uid}
                       type="button"
-                      onClick={() => onToggleTag(tag.uid)}
-                      className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
-                        active
-                          ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-                      }`}
+                      onClick={() => toggleTagNamespaceCollapsed(group.namespace)}
+                      aria-expanded={!isCollapsed}
+                      className="inline-flex items-center gap-1 pt-1 text-left text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      {tag.name}
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      )}
+                      <span className="truncate">{group.label}</span>
+                      <span className="m3-display-num text-[10px] font-medium opacity-75">
+                        {group.items.length}
+                      </span>
+                      {hasSelectedInGroup && (
+                        <span className="m3-display-num rounded-full bg-[var(--m3-primary)] px-1.5 text-[10px] font-bold text-[var(--m3-on-primary)]">
+                          {selectedInGroup.length}
+                        </span>
+                      )}
                     </button>
-                  );
-                })}
-              </div>
+
+                    {isCollapsed ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs text-[var(--text-muted)]">
+                        {hasSelectedInGroup ? (
+                          selectedInGroup.map((tag) => (
+                            <button
+                              key={tag.uid}
+                              type="button"
+                              onClick={() => onToggleTag(tag.uid)}
+                              className="rounded-full border border-[var(--m3-primary)] bg-[var(--m3-primary)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary)] cursor-pointer"
+                            >
+                              {tag.name}
+                            </button>
+                          ))
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => toggleTagNamespaceCollapsed(group.namespace)}
+                            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            Show {group.items.length} {group.label.toLowerCase()}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        role="group"
+                        aria-label={`${group.label} filters`}
+                      >
+                        {!normalizedTagQuery && (
+                          <button
+                            type="button"
+                            onClick={() => onClearNamespaceTags(group.namespace)}
+                            className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                              !hasSelectedInGroup
+                                ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                            }`}
+                          >
+                            All
+                          </button>
+                        )}
+                        {visibleItems.map((tag) => {
+                          const active = selectedTagUids.includes(tag.uid);
+                          return (
+                            <button
+                              key={tag.uid}
+                              type="button"
+                              onClick={() => onToggleTag(tag.uid)}
+                              className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                                active
+                                  ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
+                                  : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                              }`}
+                            >
+                              {tag.name}
+                            </button>
+                          );
+                        })}
+                        {!normalizedTagQuery && hiddenCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => toggleTagNamespaceExpanded(group.namespace)}
+                            className="rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--surface-1)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            +{hiddenCount} more
+                          </button>
+                        )}
+                        {!normalizedTagQuery &&
+                          isExpanded &&
+                          group.items.length > DEFAULT_VISIBLE_TAGS && (
+                            <button
+                              type="button"
+                              onClick={() => toggleTagNamespaceExpanded(group.namespace)}
+                              className="rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              Show less
+                            </button>
+                          )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {normalizedTagQuery &&
+                groups.every(
+                  (g) =>
+                    !g.items.some((t) =>
+                      t.name.toLowerCase().includes(normalizedTagQuery),
+                    ),
+                ) && (
+                  <p className="text-xs text-[var(--text-muted)] sm:pl-[100px]">
+                    No tags match &ldquo;{tagSearch.trim()}&rdquo;.
+                  </p>
+                )}
             </div>
           );
-        })}
+        })()}
 
         <div className="flex flex-wrap items-center gap-1.5 sm:pl-[84px]">
           {!showTagCreator ? (

@@ -528,7 +528,7 @@ describe("LibraryView upgrades", () => {
     });
   });
 
-  it("defaults to Group: Series rendering separate volume cards under a Series Header Banner and opens SeriesDetailView analytics", async () => {
+  it("defaults to Group: Series rendering media-style Series cards with Series and media type pills and opens SeriesDetailView analytics", async () => {
     const services = createMockServices();
     const onOpenSeriesInVocab = vi.fn();
 
@@ -580,16 +580,19 @@ describe("LibraryView upgrades", () => {
       </ThemeProvider>,
     );
 
-    // Defaults to Group: Series with Series Header Banner above separate volume cards
+    // Defaults to Group: Series with a media-style Series card showing Series + Light Novel pills
     await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "無職転生" })).toBeTruthy();
-      expect(screen.getByText("1 / 2 Complete")).toBeTruthy();
-      expect(screen.getByText("無職転生 1")).toBeTruthy();
-      expect(screen.getByText("無職転生 2")).toBeTruthy();
+      const card = document.querySelector(`[data-series-card="${createdSeries.uid}"]`);
+      expect(card).toBeTruthy();
+      expect(within(card as HTMLElement).getByText("無職転生")).toBeTruthy();
+      expect(within(card as HTMLElement).getByText("Series")).toBeTruthy();
+      expect(within(card as HTMLElement).getByText("Light Novel")).toBeTruthy();
     });
 
-    // Clicking Series Analytics opens SeriesDetailView with volume-by-volume comparison
-    fireEvent.click(screen.getByRole("button", { name: /Series Analytics/i }));
+    // Clicking the Series card opens SeriesDetailView with volume-by-volume comparison
+    fireEvent.click(
+      document.querySelector(`[data-series-card="${createdSeries.uid}"]`) as HTMLElement,
+    );
     await waitFor(() => {
       expect(
         screen.getByRole("heading", { level: 1, name: "無職転生" }),

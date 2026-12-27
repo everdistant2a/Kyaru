@@ -341,28 +341,57 @@ export function applyLibrarySort(
   return decorated.map((d) => d.work);
 }
 
+export interface SeriesCardSummary {
+  seriesUid: string;
+  seriesTitle: string;
+  seriesVariant: string;
+  coverBlobSha256: string | null;
+  memberCovers: string[];
+  category: MediaCategory;
+  subcategory: string;
+  memberCount: number;
+  completedCount: number;
+  unitCountTarget: number;
+  totalLoggedSeconds: number;
+  totalLoggedChars: number;
+  totalTargetChars: number;
+  avgCph: number;
+  firstActivityDate: string | null;
+  lastActivityDate: string | null;
+}
+
+export type LibraryCardEntry =
+  | { kind: "work"; work: WorkSummary }
+  | { kind: "series"; series: SeriesCardSummary };
+
 export type LibraryVirtualRow =
   | { kind: "header"; category: MediaCategory; count: number; key: string }
-  | {
-      kind: "seriesHeader";
-      seriesUid: string;
-      seriesTitle: string;
-      seriesVariant: string;
-      coverBlobSha256: string | null;
-      memberCovers: string[];
-      memberCount: number;
-      completedCount: number;
-      unitCountTarget: number;
-      totalLoggedSeconds: number;
-      totalLoggedChars: number;
-      totalTargetChars: number;
-      avgCph: number;
-      collapsed: boolean;
-      key: string;
-    }
+  | { kind: "seriesSectionHeader"; count: number; key: string }
   | { kind: "standaloneHeader"; count: number; key: string }
   | { kind: "listItem"; work: WorkSummary; key: string }
-  | { kind: "gridRow"; works: WorkSummary[]; key: string };
+  | { kind: "seriesListItem"; series: SeriesCardSummary; key: string }
+  | {
+      kind: "gridRow";
+      works: WorkSummary[];
+      entries: LibraryCardEntry[];
+      key: string;
+    };
+
+function pickMostCommon<T extends string>(values: T[], fallback: T): T {
+  const counts = new Map<T, number>();
+  let best = fallback;
+  let bestCount = 0;
+  for (const v of values) {
+    if (!v) continue;
+    const next = (counts.get(v) ?? 0) + 1;
+    counts.set(v, next);
+    if (next > bestCount) {
+      best = v;
+      bestCount = next;
+    }
+  }
+  return best;
+}
 
 export function buildVirtualLibraryRows(
   works: WorkSummary[],
@@ -382,21 +411,52 @@ export function buildVirtualLibraryRows(
         : "none"
       : groupMode;
 
-  const pushWorks = (out: LibraryVirtualRow[], list: WorkSummary[], keyPrefix: string) => {
+  const pushEntries = (
+    out: LibraryVirtualRow[],
+    list: LibraryCardEntry[],
+    keyPrefix: string,
+  ) => {
     if (viewMode === "list") {
-      for (const work of list) {
-        out.push({ kind: "listItem", work, key: `${keyPrefix}:item:${work.uid}` });
+      for (const entry of list) {
+        if (entry.kind === "series") {
+          out.push({
+            kind: "seriesListItem",
+            series: entry.series,
+            key: `${keyPrefix}:series:${entry.series.seriesUid}`,
+          });
+        } else {
+          out.push({
+            kind: "listItem",
+            work: entry.work,
+            key: `${keyPrefix}:item:${entry.work.uid}`,
+          });
+        }
       }
       return;
     }
     for (let i = 0; i < list.length; i += safeCols) {
       const slice = list.slice(i, i + safeCols);
+      const firstKey =
+        slice[0].kind === "series"
+          ? `s-${slice[0].series.seriesUid}`
+          : slice[0].work.uid;
       out.push({
         kind: "gridRow",
-        works: slice,
-        key: `${keyPrefix}:row:${i}:${slice[0].uid}`,
+        works: slice
+          .filter((e): e is Extract<LibraryCardEntry, { kind: "work" }> => e.kind === "work")
+          .map((e) => e.work),
+        entries: slice,
+        key: `${keyPrefix}:row:${i}:${firstKey}`,
       });
     }
+  };
+
+  const pushWorks = (out: LibraryVirtualRow[], list: WorkSummary[], keyPrefix: string) => {
+    pushEntries(
+      out,
+      list.map((work) => ({ kind: "work", work })),
+      keyPrefix,
+    );
   };
 
   if (resolvedMode === "none") {
@@ -420,17 +480,18 @@ export function buildVirtualLibraryRows(
       }
     }
 
-    const out: LibraryVirtualRow[] = [];
+    const seriesEntries: LibraryCardEntry[] = [];
     for (const [seriesUid, rawMembers] of seriesBuckets.entries()) {
       const members = [...rawMembers].sort(compareSeriesMembers);
       const seriesMeta = options?.seriesByUid?.get(seriesUid);
-      const collapsed = Boolean(options?.collapsedSeriesUids?.has(seriesUid));
 
       let completedCount = 0;
       let totalLoggedSeconds = 0;
       let totalLoggedChars = 0;
       let totalTargetChars = 0;
       const memberCovers: string[] = [];
+      let firstActivityDate: string | null = null;
+      let lastActivityDate: string | null = null;
 
       for (const m of members) {
         if (m.trackingStatus === "Complete") completedCount += 1;
@@ -440,45 +501,78 @@ export function buildVirtualLibraryRows(
         if (m.coverBlobSha256 && memberCovers.length < 3) {
           memberCovers.push(m.coverBlobSha256);
         }
+        if (
+          m.firstActivityDate &&
+          (!firstActivityDate || m.firstActivityDate < firstActivityDate)
+        ) {
+          firstActivityDate = m.firstActivityDate;
+        }
+        if (
+          m.lastActivityDate &&
+          (!lastActivityDate || m.lastActivityDate > lastActivityDate)
+        ) {
+          lastActivityDate = m.lastActivityDate;
+        }
       }
+
+      const category = pickMostCommon(
+        members.map((m) => m.category),
+        members[0].category,
+      );
+      const subcategory = pickMostCommon(
+        members.map((m) => m.subcategory.trim()).filter(Boolean),
+        category,
+      );
 
       const avgCph =
         totalLoggedSeconds > 0 && totalLoggedChars > 0
           ? Math.round((totalLoggedChars / totalLoggedSeconds) * 3600)
           : 0;
 
-      out.push({
-        kind: "seriesHeader",
-        seriesUid,
-        seriesTitle: seriesMeta?.title || members[0].seriesTitle || "Untitled Series",
-        seriesVariant: seriesMeta?.variant ?? "",
-        coverBlobSha256: seriesMeta?.coverBlobSha256 ?? null,
-        memberCovers,
-        memberCount: members.length,
-        completedCount,
-        unitCountTarget: seriesMeta?.unitCountTarget ?? 0,
-        totalLoggedSeconds,
-        totalLoggedChars,
-        totalTargetChars,
-        avgCph,
-        collapsed,
-        key: `series-hdr:${seriesUid}`,
+      seriesEntries.push({
+        kind: "series",
+        series: {
+          seriesUid,
+          seriesTitle: seriesMeta?.title || members[0].seriesTitle || "Untitled Series",
+          seriesVariant: seriesMeta?.variant ?? "",
+          coverBlobSha256: seriesMeta?.coverBlobSha256 ?? memberCovers[0] ?? null,
+          memberCovers,
+          category,
+          subcategory,
+          memberCount: members.length,
+          completedCount,
+          unitCountTarget: seriesMeta?.unitCountTarget ?? 0,
+          totalLoggedSeconds,
+          totalLoggedChars,
+          totalTargetChars,
+          avgCph,
+          firstActivityDate,
+          lastActivityDate,
+        },
       });
+    }
 
-      if (!collapsed) {
-        pushWorks(out, members, `series:${seriesUid}`);
+    const out: LibraryVirtualRow[] = [];
+    if (seriesEntries.length > 0) {
+      if (standalone.length > 0) {
+        out.push({
+          kind: "seriesSectionHeader",
+          count: seriesEntries.length,
+          key: "hdr:series",
+        });
       }
+      pushEntries(out, seriesEntries, "series-cards");
     }
 
     if (standalone.length > 0) {
-      if (seriesBuckets.size > 0) {
+      if (seriesEntries.length > 0) {
         out.push({
           kind: "standaloneHeader",
           count: standalone.length,
           key: "hdr:standalone",
         });
       }
-      pushWorks(out, standalone, seriesBuckets.size > 0 ? "standalone" : "all");
+      pushWorks(out, standalone, seriesEntries.length > 0 ? "standalone" : "all");
     }
 
     return out;

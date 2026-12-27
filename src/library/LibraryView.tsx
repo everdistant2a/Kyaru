@@ -10,12 +10,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
   ArchiveRestore,
-  ArrowRight,
   ArrowUpDown,
   CheckCircle2,
   CheckSquare,
-  ChevronDown,
-  ChevronRight,
   Clock,
   Download,
   Filter,
@@ -75,6 +72,7 @@ import {
   normalizeLibrarySortConfig,
   type LibraryGroupMode,
   type LibrarySortConfig,
+  type SeriesCardSummary,
 } from "./sortEngine";
 import { SortPopover } from "./SortPopover";
 import { groupByTagNamespace } from "./tagGroups";
@@ -154,6 +152,28 @@ function renderStatusAndMediaBadges(work: WorkSummary) {
   );
 }
 
+function renderSeriesCardBadges(series: SeriesCardSummary) {
+  const mediaType = series.subcategory.trim() || series.category;
+  const dotColor = CATEGORY_THEME_COLORS[series.category] ?? "var(--m3-primary)";
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+      <span className="rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 font-semibold leading-tight text-[var(--m3-on-primary-container)]">
+        Series
+      </span>
+      <span
+        title={`${series.category} · ${mediaType}`}
+        className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 font-medium leading-tight text-[var(--m3-on-surface-variant)]"
+      >
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full"
+          style={{ backgroundColor: dotColor }}
+        />
+        <span>{mediaType}</span>
+      </span>
+    </div>
+  );
+}
+
 const GROUP_MODE_STORAGE_KEY = "kyaru.library.groupMode";
 
 function loadStoredGroupMode(): LibraryGroupMode | null {
@@ -205,9 +225,6 @@ export function LibraryView({
   const [gridZoom, setGridZoom] = useState<number>(100);
   const [groupMode, setGroupMode] = useState<LibraryGroupMode>(
     () => loadStoredGroupMode() ?? "series",
-  );
-  const [collapsedSeriesUids, setCollapsedSeriesUids] = useState<Set<string>>(
-    () => new Set(),
   );
   const [filterState, setFilterState] =
     useState<LibraryFilterState>(DEFAULT_FILTER_STATE);
@@ -427,9 +444,8 @@ export function LibraryView({
     () =>
       buildVirtualLibraryRows(displayedWorks, viewMode, gridColumns, groupMode, {
         seriesByUid,
-        collapsedSeriesUids,
       }),
-    [displayedWorks, viewMode, gridColumns, groupMode, seriesByUid, collapsedSeriesUids],
+    [displayedWorks, viewMode, gridColumns, groupMode, seriesByUid],
   );
 
   const visibleWorkOrder = useMemo(
@@ -486,9 +502,14 @@ export function LibraryView({
     estimateSize: (index) => {
       const row = virtualRows[index];
       if (!row) return 100;
-      if (row.kind === "header" || row.kind === "standaloneHeader") return 44;
-      if (row.kind === "seriesHeader") return 88;
-      if (row.kind === "listItem") return 108;
+      if (
+        row.kind === "header" ||
+        row.kind === "seriesSectionHeader" ||
+        row.kind === "standaloneHeader"
+      ) {
+        return 44;
+      }
+      if (row.kind === "listItem" || row.kind === "seriesListItem") return 108;
       if (viewMode === "poster") return posterRowHeight;
       return Math.round(248 * (gridZoom / 100));
     },
@@ -506,7 +527,6 @@ export function LibraryView({
     gridColumns,
     posterRowHeight,
     groupMode,
-    collapsedSeriesUids,
     virtualRows.length,
     selectedWorkUid,
     selectedSeriesUid,
@@ -603,15 +623,6 @@ export function LibraryView({
       includeArchived: filterState.includeArchived,
       groupByCategory: groupMode === "category",
       sortConfig: toPersistedSortConfig(next),
-    });
-  };
-
-  const toggleSeriesCollapsed = (seriesUid: string) => {
-    setCollapsedSeriesUids((prev) => {
-      const next = new Set(prev);
-      if (next.has(seriesUid)) next.delete(seriesUid);
-      else next.add(seriesUid);
-      return next;
     });
   };
 
@@ -1623,15 +1634,10 @@ export function LibraryView({
                   );
                 }
 
-                if (row.kind === "seriesHeader") {
-                  const totalTarget = Math.max(row.memberCount, row.unitCountTarget);
-                  const fanShas = row.coverBlobSha256
-                    ? [row.coverBlobSha256]
-                    : row.memberCovers;
+                if (row.kind === "seriesSectionHeader") {
                   return (
                     <div
                       key={row.key}
-                      data-series-header={row.seriesUid}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -1640,107 +1646,103 @@ export function LibraryView({
                         height: `${virtualRow.size}px`,
                         transform: `translateY(${virtualRow.start}px)`,
                       }}
-                      className="flex items-center pb-2.5 pt-1"
+                      className="flex items-end pb-2"
                     >
-                      <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[var(--m3-outline-variant)]/40 bg-[var(--m3-surface-low)] px-4 py-2.5 shadow-xs">
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => toggleSeriesCollapsed(row.seriesUid)}
-                            aria-label={
-                              row.collapsed
-                                ? `Expand ${row.seriesTitle}`
-                                : `Collapse ${row.seriesTitle}`
-                            }
-                            className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                          >
-                            {row.collapsed ? (
-                              <ChevronRight className="h-4 w-4" />
-                            ) : (
-                              <ChevronDown className="h-4 w-4" />
+                      <div className="flex w-full items-center gap-2 border-b border-[var(--m3-outline-variant)]/35 pb-1.5">
+                        <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--m3-on-surface)]">
+                          Series
+                        </h3>
+                        <span className="m3-display-num rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                          {row.count}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (row.kind === "seriesListItem") {
+                  const s = row.series;
+                  const totalVols = Math.max(s.memberCount, s.unitCountTarget);
+                  const totalChars = s.totalLoggedChars || s.totalTargetChars;
+                  return (
+                    <div
+                      key={row.key}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        height: `${virtualRow.size}px`,
+                        transform: `translateY(${virtualRow.start}px)`,
+                      }}
+                      className="pb-2"
+                    >
+                      <button
+                        type="button"
+                        data-series-card={s.seriesUid}
+                        onClick={() => {
+                          setSelectedWorkUid(null);
+                          setSelectedSeriesUid(s.seriesUid);
+                        }}
+                        className="m3-card-20 m3-interactive-card flex h-full w-full items-center justify-between gap-4 px-4 text-left cursor-pointer"
+                      >
+                        <CoverImage
+                          services={services}
+                          sha256={s.coverBlobSha256}
+                          title={s.seriesTitle}
+                          className="h-14 w-10"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate font-semibold text-[var(--text-primary)]">
+                              {s.seriesTitle}
+                            </span>
+                            {s.seriesVariant && (
+                              <span className="rounded-full bg-[var(--m3-surface-highest)] px-2 py-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
+                                {s.seriesVariant}
+                              </span>
                             )}
-                          </button>
-
-                          {fanShas.length > 0 ? (
-                            <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
-                              {fanShas.slice(0, 3).map((sha, idx) => (
-                                <div
-                                  key={`${sha}-${idx}`}
-                                  style={{
-                                    transform:
-                                      fanShas.length > 1
-                                        ? `translateX(${(idx - 1) * 5}px) rotate(${(idx - 1) * 5}deg)`
-                                        : undefined,
-                                    zIndex: idx + 1,
-                                  }}
-                                  className="absolute shadow-xs"
-                                >
-                                  <CoverImage
-                                    services={services}
-                                    sha256={sha}
-                                    title={row.seriesTitle}
-                                    className="h-11 w-8 rounded-md"
-                                  />
-                                </div>
-                              ))}
+                          </div>
+                          {renderSeriesCardBadges(s)}
+                        </div>
+                        <div className="hidden shrink-0 items-center gap-5 text-right text-xs md:flex">
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              First Logged
                             </div>
-                          ) : (
-                            <div className="flex h-11 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]">
-                              <Layers className="h-4 w-4" />
+                            <div className="tabular-nums text-[var(--text-secondary)]">
+                              {s.firstActivityDate ?? "—"}
                             </div>
-                          )}
-
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="truncate text-sm font-bold text-[var(--m3-on-surface)]">
-                                {row.seriesTitle}
-                              </h3>
-                              {row.seriesVariant && (
-                                <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
-                                  {row.seriesVariant}
-                                </span>
-                              )}
-                              <span className="m3-display-num rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary-container)]">
-                                {row.completedCount} / {totalTarget} Complete
-                              </span>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              Last Logged
                             </div>
-                            <div className="m3-display-num mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--m3-on-surface-variant)]">
-                              <span>
-                                Total:{" "}
-                                {row.totalLoggedSeconds > 0
-                                  ? formatDuration(row.totalLoggedSeconds)
-                                  : "0m"}
-                              </span>
-                              {(row.totalLoggedChars > 0 || row.totalTargetChars > 0) && (
-                                <span>
-                                  ·{" "}
-                                  {(
-                                    row.totalLoggedChars || row.totalTargetChars
-                                  ).toLocaleString()}{" "}
-                                  chars
-                                </span>
-                              )}
-                              {row.avgCph > 0 && (
-                                <span className="text-[var(--m3-primary)]">
-                                  · Avg {row.avgCph.toLocaleString()} CPH
-                                </span>
-                              )}
+                            <div className="tabular-nums text-[var(--text-secondary)]">
+                              {s.lastActivityDate ?? "—"}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              Time Logged
+                            </div>
+                            <div className="font-medium tabular-nums text-[var(--text-primary)]">
+                              {s.totalLoggedSeconds > 0
+                                ? formatDuration(s.totalLoggedSeconds)
+                                : "—"}
                             </div>
                           </div>
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedWorkUid(null);
-                            setSelectedSeriesUid(row.seriesUid);
-                          }}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1.5 text-xs font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
-                        >
-                          <span>Series Analytics</span>
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                        <div className="shrink-0 text-right text-xs text-[var(--text-secondary)]">
+                          <div>
+                            {s.completedCount}/{totalVols} vols
+                          </div>
+                          <div className="tabular-nums text-[var(--text-muted)]">
+                            {totalChars.toLocaleString()} chars
+                          </div>
+                        </div>
+                      </button>
                     </div>
                   );
                 }
@@ -1924,7 +1926,78 @@ export function LibraryView({
                       }}
                       className="grid items-start gap-4 overflow-hidden pb-4"
                     >
-                      {row.works.map((work) => {
+                      {row.entries.map((entry) => {
+                        if (entry.kind === "series") {
+                          const s = entry.series;
+                          const totalVols = Math.max(s.memberCount, s.unitCountTarget);
+                          const totalChars = s.totalLoggedChars || s.totalTargetChars;
+                          const progressPct =
+                            s.totalTargetChars > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round((s.totalLoggedChars / s.totalTargetChars) * 100),
+                                )
+                              : totalVols > 0
+                                ? Math.min(100, Math.round((s.completedCount / totalVols) * 100))
+                                : 0;
+                          const dotColor =
+                            CATEGORY_THEME_COLORS[s.category] ?? "var(--m3-primary)";
+                          return (
+                            <button
+                              key={`series:${s.seriesUid}`}
+                              type="button"
+                              data-series-card={s.seriesUid}
+                              onClick={() => {
+                                setSelectedWorkUid(null);
+                                setSelectedSeriesUid(s.seriesUid);
+                              }}
+                              className="group flex min-w-0 flex-col text-left cursor-pointer"
+                            >
+                              <div className="relative aspect-[2/3] w-full shrink-0 overflow-hidden rounded-[22px] bg-[var(--m3-surface-high)] shadow-md">
+                                <CoverImage
+                                  services={services}
+                                  sha256={s.coverBlobSha256}
+                                  title={s.seriesTitle}
+                                  roundedClassName="rounded-none"
+                                  className="absolute inset-0 h-full w-full text-2xl transition-transform duration-300 group-hover:scale-[1.03]"
+                                />
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
+                                <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/25">
+                                  <div
+                                    className="h-full"
+                                    style={{
+                                      width: `${progressPct}%`,
+                                      backgroundColor: dotColor,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                              <div className="min-w-0 shrink-0 space-y-1 px-0.5 pt-2">
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <h3 className="line-clamp-2 text-xs font-semibold text-[var(--m3-on-surface)] sm:text-sm">
+                                    {s.seriesTitle}
+                                  </h3>
+                                  {s.seriesVariant && (
+                                    <span className="shrink-0 rounded-full bg-[var(--m3-surface-high)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
+                                      {s.seriesVariant}
+                                    </span>
+                                  )}
+                                </div>
+                                {renderSeriesCardBadges(s)}
+                                <div className="m3-display-num truncate text-[11px] text-[var(--m3-on-surface-variant)]">
+                                  {s.completedCount}/{totalVols} vols
+                                  {s.totalLoggedSeconds > 0
+                                    ? ` · ${formatDuration(s.totalLoggedSeconds)}`
+                                    : ""}
+                                  {totalChars > 0
+                                    ? ` · ${totalChars.toLocaleString()} ch`
+                                    : ""}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        }
+                        const work = entry.work;
                         const mediaType = getWorkMediaType(work);
                         const distinctVariant = getDistinctVariantLabel(work, mediaType);
                         const totalUnits = work.unitCount || work.unitCountTarget;
@@ -2032,7 +2105,85 @@ export function LibraryView({
                     }}
                     className="grid gap-3.5 pb-3.5"
                   >
-                    {row.works.map((work) => {
+                    {row.entries.map((entry) => {
+                      if (entry.kind === "series") {
+                        const s = entry.series;
+                        const totalVols = Math.max(s.memberCount, s.unitCountTarget);
+                        const totalChars = s.totalLoggedChars || s.totalTargetChars;
+                        const progressPct =
+                          s.totalTargetChars > 0
+                            ? Math.min(
+                                100,
+                                Math.round((s.totalLoggedChars / s.totalTargetChars) * 100),
+                              )
+                            : totalVols > 0
+                              ? Math.min(100, Math.round((s.completedCount / totalVols) * 100))
+                              : 0;
+                        const dotColor =
+                          CATEGORY_THEME_COLORS[s.category] ?? "var(--m3-primary)";
+                        return (
+                          <button
+                            key={`series:${s.seriesUid}`}
+                            type="button"
+                            data-series-card={s.seriesUid}
+                            onClick={() => {
+                              setSelectedWorkUid(null);
+                              setSelectedSeriesUid(s.seriesUid);
+                            }}
+                            className="m3-card-28 m3-interactive-card relative flex h-full flex-col justify-between gap-3 overflow-hidden p-4 text-left cursor-pointer"
+                          >
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <div className="relative shrink-0">
+                                <CoverImage
+                                  services={services}
+                                  sha256={s.coverBlobSha256}
+                                  title={s.seriesTitle}
+                                  className="h-24 w-16 shrink-0 rounded-2xl shadow-sm"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <h3 className="line-clamp-2 text-sm font-semibold text-[var(--m3-on-surface)]">
+                                    {s.seriesTitle}
+                                  </h3>
+                                  {s.seriesVariant && (
+                                    <span className="shrink-0 rounded-full bg-[var(--m3-surface-highest)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
+                                      {s.seriesVariant}
+                                    </span>
+                                  )}
+                                </div>
+                                {renderSeriesCardBadges(s)}
+                              </div>
+                            </div>
+
+                            <div className="space-y-2">
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--m3-surface-highest)]">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${progressPct}%`,
+                                    backgroundColor: dotColor,
+                                  }}
+                                />
+                              </div>
+                              <div className="m3-display-num flex items-center justify-between gap-2 text-xs text-[var(--m3-on-surface-variant)]">
+                                <span className="truncate">
+                                  {s.completedCount}/{totalVols} vols
+                                  {s.totalLoggedSeconds > 0 && (
+                                    <span className="ml-1.5 text-[var(--m3-primary)]">
+                                      · {formatDuration(s.totalLoggedSeconds)}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="shrink-0 font-medium text-[var(--m3-on-surface)]">
+                                  {totalChars.toLocaleString()} chars
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      }
+                      const work = entry.work;
                       const mediaType = getWorkMediaType(work);
                       const distinctVariant = getDistinctVariantLabel(work, mediaType);
                       const resolvedTags = work.tagUids
