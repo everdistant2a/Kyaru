@@ -552,6 +552,9 @@ pub(crate) fn apply_gsm_import_lines_conn(
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             works_created += 1;

@@ -1415,7 +1415,7 @@ export interface EpubMediaSheetProps {
   assetInfo?: MediaAssetInfo | null;
   sortedUnits?: Unit[];
   sasayaki?: HoshiSasayakiProgress | null;
-  onSelectUnit?: (unitUid: string) => void;
+  onSelectUnit?: (unitUid: string, workUid?: string) => void;
   onOpenBindModal?: () => void;
   onClose: () => void;
 }
@@ -1457,7 +1457,7 @@ export function EpubMediaSheet({
               disabled={!prevUnit}
               onClick={() => {
                 if (prevUnit) {
-                  onSelectUnit(prevUnit.uid);
+                  onSelectUnit(prevUnit.uid, prevUnit.workUid);
                   onClose();
                 }
               }}
@@ -1469,7 +1469,8 @@ export function EpubMediaSheet({
             <select
               value={unit.uid}
               onChange={(e) => {
-                onSelectUnit(e.target.value);
+                const picked = sortedUnits.find((u) => u.uid === e.target.value);
+                onSelectUnit(e.target.value, picked?.workUid);
                 onClose();
               }}
               aria-label="Select unit"
@@ -1487,7 +1488,7 @@ export function EpubMediaSheet({
               disabled={!nextUnit}
               onClick={() => {
                 if (nextUnit) {
-                  onSelectUnit(nextUnit.uid);
+                  onSelectUnit(nextUnit.uid, nextUnit.workUid);
                   onClose();
                 }
               }}

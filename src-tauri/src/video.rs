@@ -1360,6 +1360,9 @@ pub async fn import_local_video(
                         unit_count_target: 0,
                         extra_data: std::collections::BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 created.work.uid
@@ -2655,6 +2658,9 @@ pub async fn import_scanned_video_shows(
                             unit_count_target: 0,
                             extra_data: BTreeMap::new(),
                             tag_uids: Vec::new(),
+                            series_uid: None,
+                            series_order: None,
+                            series_label: String::new(),
                         },
                     )?;
                     (created.work.uid, created.work.title)
@@ -3194,6 +3200,9 @@ pub async fn import_youtube_video(
                             unit_count_target: 0,
                             extra_data: std::collections::BTreeMap::new(),
                             tag_uids: Vec::new(),
+                            series_uid: None,
+                            series_order: None,
+                            series_label: String::new(),
                         },
                     )?
                     .work
@@ -3339,6 +3348,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: std::collections::BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
 
@@ -3561,6 +3573,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 Ok(created.work.uid)
@@ -3700,6 +3715,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 Ok(created.work.uid)
@@ -4023,6 +4041,9 @@ mod tests {
                         unit_count_target: 12,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let unit = upsert_unit(

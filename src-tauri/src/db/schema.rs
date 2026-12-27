@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 pub const SCHEMA_V1_SQL: &str = r#"
 -- ============================================================================
@@ -593,6 +593,110 @@ END;
 INSERT INTO reading_events_fts(reading_events_fts) VALUES('rebuild');
 "#;
 
+pub const SCHEMA_V3_MIGRATION_SQL: &str = r#"
+-- ============================================================================
+-- SCHEMA v3: FIRST-CLASS SERIES LAYER (Series -> Works -> Units)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS series (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    variant TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    cover_blob_sha256 TEXT,
+    unit_count_target INTEGER NOT NULL DEFAULT 0 CHECK (unit_count_target >= 0),
+    extra_data TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by_device_id TEXT NOT NULL,
+    UNIQUE(title, variant)
+);
+
+ALTER TABLE works ADD COLUMN series_uid TEXT REFERENCES series(uid) ON DELETE SET NULL;
+ALTER TABLE works ADD COLUMN series_order REAL;
+ALTER TABLE works ADD COLUMN series_label TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_works_series ON works(series_uid, series_order, id);
+
+CREATE TABLE sync_tombstones_v3 (
+    entity_kind TEXT NOT NULL CHECK (entity_kind IN ('work', 'unit', 'tag', 'milestone', 'session', 'reading_event', 'lookup_event', 'mining_event', 'goal', 'series')),
+    entity_uid TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    deleted_by_device_id TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_uid)
+);
+
+INSERT INTO sync_tombstones_v3 (entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+SELECT entity_kind, entity_uid, deleted_at, deleted_by_device_id
+FROM sync_tombstones;
+
+DROP TRIGGER IF EXISTS trg_tombstone_works;
+DROP TRIGGER IF EXISTS trg_tombstone_units;
+DROP TRIGGER IF EXISTS trg_tombstone_tags;
+DROP TRIGGER IF EXISTS trg_tombstone_milestones;
+DROP TRIGGER IF EXISTS trg_tombstone_sessions;
+DROP TRIGGER IF EXISTS trg_tombstone_reading_events;
+DROP TRIGGER IF EXISTS trg_tombstone_lookup_events;
+DROP TRIGGER IF EXISTS trg_tombstone_mining_events;
+DROP TRIGGER IF EXISTS trg_tombstone_goals;
+DROP TRIGGER IF EXISTS trg_tombstone_series;
+
+DROP TABLE sync_tombstones;
+ALTER TABLE sync_tombstones_v3 RENAME TO sync_tombstones;
+
+CREATE TRIGGER trg_tombstone_works AFTER DELETE ON works
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('work', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_units AFTER DELETE ON units
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('unit', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_tags AFTER DELETE ON tags
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('tag', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_milestones AFTER DELETE ON milestones
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('milestone', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_sessions AFTER DELETE ON sessions
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('session', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_reading_events AFTER DELETE ON reading_events
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('reading_event', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_lookup_events AFTER DELETE ON lookup_events
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('lookup_event', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_mining_events AFTER DELETE ON mining_events
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('mining_event', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_goals AFTER DELETE ON goals
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('goal', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+CREATE TRIGGER trg_tombstone_series AFTER DELETE ON series
+WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones' AND value = '1') BEGIN
+    INSERT OR REPLACE INTO sync_tombstones(entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+    VALUES ('series', OLD.uid, CAST(unixepoch('subsec') * 1000 AS INTEGER), COALESCE((SELECT value FROM settings WHERE key = 'device_id'), 'local'));
+END;
+"#;
+
 pub fn inspect_user_version_readonly(path: &Path) -> Result<Option<u32>, DbError> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(None);
@@ -648,11 +752,18 @@ pub fn initialize_or_migrate(conn: &mut Connection) -> Result<(), DbError> {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V1_SQL)?;
         tx.execute_batch(SCHEMA_V2_MIGRATION_SQL)?;
+        tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
     } else if version == 1 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V2_MIGRATION_SQL)?;
+        tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
+    } else if version == 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -860,11 +971,10 @@ mod tests {
             let tx = existing.transaction().unwrap();
             tx.execute_batch(SCHEMA_V1_SQL).unwrap();
             tx.execute_batch(SCHEMA_V2_MIGRATION_SQL).unwrap();
-            tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)
-                .unwrap();
+            tx.pragma_update(None, "user_version", 2u32).unwrap();
             tx.commit().unwrap();
         }
-        initialize_or_migrate(&mut existing).expect("ensure indexes on existing v2 db");
+        initialize_or_migrate(&mut existing).expect("migrate existing v2 db to v3 and ensure indexes");
         let ver: u32 = existing
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
@@ -879,5 +989,125 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 1, "expected existing v2 DB to have index {name}");
         }
+    }
+
+    #[test]
+    fn schema_v1_to_v2_to_v3_migration_preserves_data_tombstones_and_fk_integrity() {
+        let mut conn = Connection::open_in_memory().expect("open memory db");
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+
+        // Start at v1 with populated work, unit, session, reading_event, and tombstone.
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(SCHEMA_V1_SQL).unwrap();
+            tx.pragma_update(None, "user_version", 1u32).unwrap();
+            tx.commit().unwrap();
+        }
+
+        conn.execute(
+            "INSERT INTO works (uid, title, variant, category, subcategory, status, tracking_status, language, description, created_at, updated_at, updated_by_device_id)
+             VALUES ('w1', 'Bookworm Vol 1', '', 'Reading', 'Light Novel', 'Active', 'Ongoing', 'Japanese', '', 10, 10, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO units (uid, work_id, work_uid, unit_kind, sort_index, number_label, title, created_at, updated_at, updated_by_device_id)
+             VALUES ('u1', 1, 'w1', 'volume', 0, '1', 'Vol 1', 10, 10, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (uid, work_id, work_uid, unit_id, unit_uid, category, anchor_date, date_precision, is_event_backed, updated_at, updated_by_device_id)
+             VALUES ('s1', 1, 'w1', 1, 'u1', 'Reading', '2026-12-12', 'day', 1, 10, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO reading_events (uid, session_uid, work_id, unit_id, timestamp_ms, logical_date, raw_text, cleaned_char_count, tokenized)
+             VALUES ('ev1', 's1', 1, 1, 1000, '2026-12-12', '本好きの下剋上を読んだ。', 12, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_tombstones (entity_kind, entity_uid, deleted_at, deleted_by_device_id)
+             VALUES ('work', 'deleted-w0', 5, 'dev1')",
+            [],
+        )
+        .unwrap();
+
+        // Step 1: Migrate v1 -> v2 manually to simulate a real v2 DB before v3.
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(SCHEMA_V2_MIGRATION_SQL).unwrap();
+            tx.pragma_update(None, "user_version", 2u32).unwrap();
+            tx.commit().unwrap();
+        }
+
+        // Step 2: Migrate v2 -> v3 via initialize_or_migrate.
+        initialize_or_migrate(&mut conn).expect("migrate v2 -> v3");
+        let ver: u32 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 3);
+
+        // Pre-existing tombstone survives rebuild of sync_tombstones.
+        let preserved: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE entity_kind = 'work' AND entity_uid = 'deleted-w0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preserved, 1);
+
+        // Create a series, link w1, then delete series -> trg_tombstone_series fires and w1.series_uid becomes NULL.
+        conn.execute(
+            "INSERT INTO series (uid, title, variant, description, created_at, updated_at, updated_by_device_id)
+             VALUES ('ser-1', 'Ascendance of a Bookworm', '', 'Synopsis', 20, 20, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE works SET series_uid = 'ser-1', series_order = 1.0, series_label = 'Vol. 1' WHERE uid = 'w1'",
+            [],
+        )
+        .unwrap();
+
+        // PRAGMA foreign_key_check must be empty.
+        let fk_violations: i64 = {
+            let mut stmt = conn.prepare("PRAGMA foreign_key_check;").unwrap();
+            stmt.query_map([], |_| Ok(1i64)).unwrap().count() as i64
+        };
+        assert_eq!(fk_violations, 0);
+
+        conn.execute("DELETE FROM series WHERE uid = 'ser-1'", [])
+            .unwrap();
+        let series_tombstone: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE entity_kind = 'series' AND entity_uid = 'ser-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(series_tombstone, 1);
+
+        let unlinked_series_uid: Option<String> = conn
+            .query_row("SELECT series_uid FROM works WHERE uid = 'w1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(unlinked_series_uid, None);
+
+        // Future schema version (> CURRENT_SCHEMA_VERSION) must abort without modifying DB.
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .unwrap();
+        let err = initialize_or_migrate(&mut conn).unwrap_err();
+        assert!(matches!(
+            err,
+            DbError::SchemaVersionTooNew {
+                found: 4,
+                supported: 3
+            }
+        ));
     }
 }

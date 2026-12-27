@@ -187,7 +187,8 @@ describe("applyLibrarySort Schwartzian multi-stage sorting", () => {
       gridRows.map((r) => {
         if (r.kind === "header") return `H:${r.category}:${r.count}`;
         if (r.kind === "gridRow") return `gridRow:${r.works.length}`;
-        return `listItem:${r.work.uid}`;
+        if (r.kind === "listItem") return `listItem:${r.work.uid}`;
+        return r.kind;
       }),
     ).toEqual([
       "H:Reading:2",
@@ -198,5 +199,131 @@ describe("applyLibrarySort Schwartzian multi-stage sorting", () => {
       "gridRow:1",
     ]);
     expect(getVisibleWorkOrder(gridRows).map((w) => w.uid)).toEqual(["r1", "r2", "w1", "p1"]);
+  });
+
+  it("builds Group: Series virtual rows with a Series Header Banner above separate volume cards ordered by seriesOrder", () => {
+    const works = [
+      makeWork({
+        uid: "v2",
+        title: "本好きの下剋上 2",
+        seriesUid: "s-bookworm",
+        seriesTitle: "本好きの下剋上",
+        seriesOrder: 2,
+        seriesLabel: "Vol. 2",
+        trackingStatus: "Ongoing",
+        loggedSeconds: 3600,
+        loggedCharacters: 18000,
+      }),
+      makeWork({
+        uid: "standalone-1",
+        title: "Solo Book",
+      }),
+      makeWork({
+        uid: "v1",
+        title: "本好きの下剋上 1",
+        seriesUid: "s-bookworm",
+        seriesTitle: "本好きの下剋上",
+        seriesOrder: 1,
+        seriesLabel: "Vol. 1",
+        trackingStatus: "Complete",
+        loggedSeconds: 7200,
+        loggedCharacters: 30000,
+      }),
+    ];
+
+    const rows = buildVirtualLibraryRows(works, "grid", 3, "series");
+    expect(rows.map((r) => r.kind)).toEqual([
+      "seriesHeader",
+      "gridRow",
+      "standaloneHeader",
+      "gridRow",
+    ]);
+
+    const hdr = rows[0];
+    expect(hdr.kind).toBe("seriesHeader");
+    if (hdr.kind === "seriesHeader") {
+      expect(hdr.seriesTitle).toBe("本好きの下剋上");
+      expect(hdr.memberCount).toBe(2);
+      expect(hdr.completedCount).toBe(1);
+      expect(hdr.totalLoggedSeconds).toBe(10800);
+      expect(hdr.totalLoggedChars).toBe(48000);
+      expect(hdr.avgCph).toBe(16000);
+    }
+
+    // Separate volume cards ordered Vol. 1 -> Vol. 2 directly below Series Header Banner
+    expect(getVisibleWorkOrder(rows).map((w) => w.uid)).toEqual([
+      "v1",
+      "v2",
+      "standalone-1",
+    ]);
+
+    // Collapsing the series hides its member rows while keeping standalone works visible
+    const collapsedRows = buildVirtualLibraryRows(works, "grid", 3, "series", {
+      collapsedSeriesUids: new Set(["s-bookworm"]),
+    });
+    expect(collapsedRows.map((r) => r.kind)).toEqual([
+      "seriesHeader",
+      "standaloneHeader",
+      "gridRow",
+    ]);
+    expect(getVisibleWorkOrder(collapsedRows).map((w) => w.uid)).toEqual([
+      "standalone-1",
+    ]);
+  });
+
+  it("keeps series members ordered by seriesOrder under Title and Series & Volume Order sorts", () => {
+    const works = [
+      makeWork({
+        uid: "v10",
+        title: "Ascendance 10",
+        seriesUid: "s1",
+        seriesTitle: "Ascendance",
+        seriesOrder: 10,
+        trackingStatus: "Complete",
+      }),
+      makeWork({
+        uid: "v2",
+        title: "Ascendance 2",
+        seriesUid: "s1",
+        seriesTitle: "Ascendance",
+        seriesOrder: 2,
+        trackingStatus: "Complete",
+      }),
+      makeWork({
+        uid: "v1-5",
+        title: "Ascendance Side Story",
+        seriesUid: "s1",
+        seriesTitle: "Ascendance",
+        seriesOrder: 1.5,
+        trackingStatus: "Complete",
+      }),
+      makeWork({
+        uid: "solo",
+        title: "Zebra Standalone",
+        trackingStatus: "Complete",
+      }),
+    ];
+
+    const byTitle = applyLibrarySort(
+      works,
+      {
+        keepArchivedLast: false,
+        keepOngoingFirst: false,
+        stages: [{ id: "t", field: { kind: "builtin", field: "title" }, direction: "asc" }],
+      },
+      [],
+    );
+    expect(byTitle.map((w) => w.uid)).toEqual(["v1-5", "v2", "v10", "solo"]);
+
+    const bySeriesOrder = applyLibrarySort(
+      works,
+      {
+        keepArchivedLast: false,
+        keepOngoingFirst: false,
+        stages: [{ id: "s", field: { kind: "builtin", field: "seriesOrder" }, direction: "asc" }],
+      },
+      [],
+    );
+    expect(bySeriesOrder.map((w) => w.uid)).toEqual(["v1-5", "v2", "v10", "solo"]);
   });
 });

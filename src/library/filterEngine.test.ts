@@ -216,4 +216,107 @@ describe("filterWorks true DNF and facet filtering", () => {
     );
     expect(byEndsWith.map((w) => w.title)).toEqual(["Bookworm"]);
   });
+
+  it("matches seriesTitle and seriesLabel in search and evaluates builtin Series DNF rules", () => {
+    const linkedCorpus: WorkSummary[] = [
+      makeWork({
+        uid: "w-s1",
+        title: "Bookworm Vol 1",
+        seriesUid: "ser-1",
+        seriesTitle: "Ascendance of a Bookworm",
+        seriesOrder: 1,
+        seriesLabel: "第一部 1",
+      }),
+      makeWork({
+        uid: "w-solo",
+        title: "Standalone Essay",
+      }),
+    ];
+    const schemas = inferFacetSchemas(linkedCorpus);
+
+    // Search by seriesTitle and seriesLabel
+    expect(
+      filterWorks(
+        linkedCorpus,
+        { ...DEFAULT_FILTER_STATE, searchQuery: "ascendance" },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["w-s1"]);
+
+    expect(
+      filterWorks(
+        linkedCorpus,
+        { ...DEFAULT_FILTER_STATE, searchQuery: "第一部" },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["w-s1"]);
+
+    // Series `has` = in any series
+    expect(
+      filterWorks(
+        linkedCorpus,
+        {
+          ...DEFAULT_FILTER_STATE,
+          rules: [
+            {
+              id: "ser-has",
+              combinator: "AND",
+              negated: false,
+              field: { kind: "builtin", field: "series" },
+              operator: "has",
+              value: "",
+            },
+          ],
+        },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["w-s1"]);
+
+    // Series `NOT has` = standalone works only
+    expect(
+      filterWorks(
+        linkedCorpus,
+        {
+          ...DEFAULT_FILTER_STATE,
+          rules: [
+            {
+              id: "ser-not-has",
+              combinator: "AND",
+              negated: true,
+              field: { kind: "builtin", field: "series" },
+              operator: "has",
+              value: "",
+            },
+          ],
+        },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["w-solo"]);
+
+    // Series `contains`
+    expect(
+      filterWorks(
+        linkedCorpus,
+        {
+          ...DEFAULT_FILTER_STATE,
+          rules: [
+            {
+              id: "ser-contains",
+              combinator: "AND",
+              negated: false,
+              field: { kind: "builtin", field: "series" },
+              operator: "contains",
+              value: "bookworm",
+            },
+          ],
+        },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["w-s1"]);
+  });
 });

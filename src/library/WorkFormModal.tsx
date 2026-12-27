@@ -1,9 +1,18 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { ImagePlus, Plus, Trash2, X } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+import { ImagePlus, Layers, Plus, Trash2, X } from "lucide-react";
+import { extractSeriesStem } from "../reader/epub/bookshelfGrouping";
 import type {
   AppServices,
   CreateWorkInput,
   MediaCategory,
+  SeriesSummary,
   Tag,
   TrackingStatus,
   UpdateWorkInput,
@@ -18,6 +27,7 @@ interface WorkFormModalProps {
   services: AppServices;
   existing?: { work: Work; tagUids: string[] } | null;
   tags: Tag[];
+  seriesList?: SeriesSummary[];
   onSubmit: (payload: {
     create?: CreateWorkInput;
     update?: UpdateWorkInput;
@@ -49,11 +59,27 @@ export function WorkFormModal({
   services,
   existing,
   tags,
+  seriesList: initialSeriesList,
   onSubmit,
   onClose,
 }: WorkFormModalProps) {
   const [title, setTitle] = useState(existing?.work.title ?? "");
   const [variant, setVariant] = useState(existing?.work.variant ?? "");
+  const [availableSeries, setAvailableSeries] = useState<SeriesSummary[]>(
+    initialSeriesList ?? [],
+  );
+  const [seriesChoice, setSeriesChoice] = useState<string>(
+    existing?.work.seriesUid ?? "",
+  );
+  const [newSeriesTitle, setNewSeriesTitle] = useState("");
+  const [seriesOrderInput, setSeriesOrderInput] = useState(
+    existing?.work.seriesOrder !== null && existing?.work.seriesOrder !== undefined
+      ? String(existing.work.seriesOrder)
+      : "",
+  );
+  const [seriesLabelInput, setSeriesLabelInput] = useState(
+    existing?.work.seriesLabel ?? "",
+  );
   const [coverBlobSha256, setCoverBlobSha256] = useState<string | null>(
     existing?.work.coverBlobSha256 ?? null,
   );
@@ -108,6 +134,42 @@ export function WorkFormModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSeriesList && initialSeriesList.length > 0) {
+      setAvailableSeries(initialSeriesList);
+      return;
+    }
+    let active = true;
+    void services
+      .listSeries()
+      .then((list) => {
+        if (active) setAvailableSeries(list);
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [services, initialSeriesList]);
+
+  const titleStemSuggestion = useMemo(() => {
+    if (seriesChoice) return null;
+    const trimmed = title.trim();
+    if (!trimmed) return null;
+    const parsed = extractSeriesStem(trimmed);
+    const stemNorm = parsed.stem.trim().toLowerCase();
+    if (!stemNorm) return null;
+    const matched = availableSeries.find(
+      (s) => s.title.trim().toLowerCase() === stemNorm,
+    );
+    if (!matched) return null;
+    return {
+      series: matched,
+      volumeLabel: parsed.volumeLabel,
+    };
+  }, [title, seriesChoice, availableSeries]);
 
   const defaultCategory = inferDefaultCategoryFromSubcategory(subcategory);
 
@@ -188,8 +250,35 @@ export function WorkFormModal({
     const charTarget = Math.max(0, Number.parseInt(characterCountTarget, 10) || 0);
     const unitTarget = Math.max(0, Number.parseInt(unitCountTarget, 10) || 0);
 
+    if (seriesChoice === "__new__" && !newSeriesTitle.trim()) {
+      setError("New series title is required.");
+      return;
+    }
+
     setSubmitting(true);
     try {
+      let resolvedSeriesUid: string | null = null;
+      if (seriesChoice === "__new__") {
+        const createdSeries = await services.createSeries({
+          title: newSeriesTitle.trim(),
+          coverBlobSha256,
+        });
+        resolvedSeriesUid = createdSeries.uid;
+      } else if (seriesChoice) {
+        resolvedSeriesUid = seriesChoice;
+      }
+
+      const parsedOrder = seriesOrderInput.trim()
+        ? Number(seriesOrderInput.trim())
+        : null;
+      const resolvedSeriesOrder =
+        resolvedSeriesUid && parsedOrder !== null && Number.isFinite(parsedOrder)
+          ? parsedOrder
+          : null;
+      const resolvedSeriesLabel = resolvedSeriesUid
+        ? seriesLabelInput.trim()
+        : "";
+
       if (existing) {
         await onSubmit({
           update: {
@@ -207,6 +296,9 @@ export function WorkFormModal({
             unitCountTarget: unitTarget,
             extraData,
             tagUids: selectedTagUids,
+            seriesUid: resolvedSeriesUid,
+            seriesOrder: resolvedSeriesOrder,
+            seriesLabel: resolvedSeriesLabel,
             expectedUpdatedAt: existing.work.updatedAt,
           },
         });
@@ -226,6 +318,9 @@ export function WorkFormModal({
             unitCountTarget: unitTarget,
             extraData,
             tagUids: selectedTagUids,
+            seriesUid: resolvedSeriesUid,
+            seriesOrder: resolvedSeriesOrder,
+            seriesLabel: resolvedSeriesLabel,
           },
         });
       }
@@ -329,6 +424,116 @@ export function WorkFormModal({
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </label>
+          </div>
+
+          {/* Inline Series Picker */}
+          <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                Series Link (optional)
+              </span>
+              {titleStemSuggestion && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSeriesChoice(titleStemSuggestion.series.uid);
+                    if (titleStemSuggestion.volumeLabel) {
+                      const num = Number(titleStemSuggestion.volumeLabel);
+                      if (Number.isFinite(num) && !seriesOrderInput) {
+                        setSeriesOrderInput(String(num));
+                      }
+                      if (!seriesLabelInput) {
+                        setSeriesLabelInput(
+                          /^\d+(\.\d+)?$/.test(titleStemSuggestion.volumeLabel)
+                            ? `Vol. ${titleStemSuggestion.volumeLabel}`
+                            : titleStemSuggestion.volumeLabel,
+                        );
+                      }
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
+                >
+                  Link to &ldquo;{titleStemSuggestion.series.title}&rdquo;
+                  {titleStemSuggestion.volumeLabel
+                    ? ` (#${titleStemSuggestion.volumeLabel})`
+                    : ""}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+              <label className="block sm:col-span-2">
+                <span className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  Series
+                </span>
+                <select
+                  aria-label="Series"
+                  value={seriesChoice}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSeriesChoice(next);
+                    if (next === "__new__" && !newSeriesTitle.trim() && title.trim()) {
+                      setNewSeriesTitle(extractSeriesStem(title).stem || title.trim());
+                    }
+                  }}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="">None (Standalone)</option>
+                  {availableSeries.map((s) => (
+                    <option key={s.uid} value={s.uid}>
+                      {s.variant ? `${s.title} (${s.variant})` : s.title}
+                    </option>
+                  ))}
+                  <option value="__new__">+ Create new series...</option>
+                </select>
+              </label>
+
+              {seriesChoice && (
+                <>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      Order
+                    </span>
+                    <input
+                      type="number"
+                      step="any"
+                      value={seriesOrderInput}
+                      onChange={(e) => setSeriesOrderInput(e.target.value)}
+                      placeholder="1, 1.5, 2"
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                      Label
+                    </span>
+                    <input
+                      type="text"
+                      value={seriesLabelInput}
+                      onChange={(e) => setSeriesLabelInput(e.target.value)}
+                      placeholder="Vol. 1, 外伝"
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+
+            {seriesChoice === "__new__" && (
+              <label className="block">
+                <span className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  New Series Title *
+                </span>
+                <input
+                  type="text"
+                  value={newSeriesTitle}
+                  onChange={(e) => setNewSeriesTitle(e.target.value)}
+                  placeholder="e.g. 本好きの下剋上"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                />
+              </label>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

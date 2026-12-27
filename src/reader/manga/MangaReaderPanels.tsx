@@ -863,7 +863,7 @@ export interface MangaMediaSheetProps {
   manifest: MangaVolumeManifest;
   assetInfo?: MediaAssetInfo | null;
   sortedUnits?: Unit[];
-  onSelectUnit?: (unitUid: string) => void;
+  onSelectUnit?: (unitUid: string, workUid?: string) => void;
   onOpenBindModal?: () => void;
   onAttachUploadedMokuro: (file: File) => Promise<void>;
   onDetachMokuro: () => Promise<void>;
@@ -925,7 +925,7 @@ export function MangaMediaSheet({
               disabled={!prevUnit}
               onClick={() => {
                 if (prevUnit) {
-                  onSelectUnit(prevUnit.uid);
+                  onSelectUnit(prevUnit.uid, prevUnit.workUid);
                   onClose();
                 }
               }}
@@ -937,7 +937,8 @@ export function MangaMediaSheet({
             <select
               value={unit.uid}
               onChange={(e) => {
-                onSelectUnit(e.target.value);
+                const picked = sortedUnits.find((u) => u.uid === e.target.value);
+                onSelectUnit(e.target.value, picked?.workUid);
                 onClose();
               }}
               aria-label="Select unit"
@@ -955,7 +956,7 @@ export function MangaMediaSheet({
               disabled={!nextUnit}
               onClick={() => {
                 if (nextUnit) {
-                  onSelectUnit(nextUnit.uid);
+                  onSelectUnit(nextUnit.uid, nextUnit.workUid);
                   onClose();
                 }
               }}

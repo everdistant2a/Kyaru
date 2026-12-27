@@ -47,7 +47,7 @@ export interface ReaderShellProps {
   workUid: string;
   unitUid: string;
   onClose: () => void;
-  onSelectUnit: (unitUid: string) => void;
+  onSelectUnit: (unitUid: string, nextWorkUid?: string) => void;
 }
 
 const HIGHLIGHT_COLORS: HoshiHighlightColor[] = [
@@ -119,18 +119,6 @@ export function ReaderShell({
     [detail, unitUid],
   );
 
-  const sortedUnits = useMemo(
-    () =>
-      detail ? [...detail.units].sort((a, b) => a.sortIndex - b.sortIndex) : [],
-    [detail],
-  );
-  const unitIdx = sortedUnits.findIndex((u) => u.uid === unitUid);
-  const prevUnit = unitIdx > 0 ? sortedUnits[unitIdx - 1] : null;
-  const nextUnit =
-    unitIdx >= 0 && unitIdx + 1 < sortedUnits.length
-      ? sortedUnits[unitIdx + 1]
-      : null;
-
   const surface: ReaderSurface = useMemo(() => {
     if (!detail) return "epub";
     const assetKind =
@@ -141,6 +129,51 @@ export function ReaderShell({
       assetKind,
     );
   }, [detail, assetInfo?.assetKind, unit?.mediaAssetUri]);
+
+  const sortedUnits = useMemo(() => {
+    if (!detail) return [];
+    const siblingEntries = detail.seriesUnits ?? [];
+    if (siblingEntries.length > 1) {
+      const distinctWorkUids = new Set(siblingEntries.map((s) => s.workUid));
+      if (distinctWorkUids.size > 1) {
+        const filtered = siblingEntries.filter((entry) => {
+          if (entry.unit.uid === unitUid) return true;
+          const uri = entry.unit.mediaAssetUri?.trim();
+          if (!uri) return false;
+          const entryKind = inferAssetKindFromName(uri);
+          const entrySurface = inferSurfaceForWorkAndAsset(
+            detail.work.category,
+            detail.work.subcategory,
+            entryKind,
+          );
+          if (surface === "manga") {
+            return (
+              entrySurface === "manga" || /\.(cbz|zip|mokuro)$/i.test(uri)
+            );
+          }
+          return entrySurface === surface;
+        });
+        if (filtered.length > 1) {
+          return filtered.map((entry): Unit => ({
+            ...entry.unit,
+            numberLabel:
+              entry.seriesLabel.trim() ||
+              entry.unit.numberLabel ||
+              (entry.seriesOrder !== null ? String(entry.seriesOrder) : ""),
+            title: entry.unit.title.trim() || entry.workTitle,
+          }));
+        }
+      }
+    }
+    return [...detail.units].sort((a, b) => a.sortIndex - b.sortIndex);
+  }, [detail, surface, unitUid]);
+
+  const unitIdx = sortedUnits.findIndex((u) => u.uid === unitUid);
+  const prevUnit = unitIdx > 0 ? sortedUnits[unitIdx - 1] : null;
+  const nextUnit =
+    unitIdx >= 0 && unitIdx + 1 < sortedUnits.length
+      ? sortedUnits[unitIdx + 1]
+      : null;
 
   const fallbackStreamUrl = useMemo(() => {
     if (!unit) return null;
@@ -472,12 +505,16 @@ export function ReaderShell({
   }, [flushProgress, unitUid]);
 
   const handleSwitchUnit = useCallback(
-    async (targetUnitUid: string) => {
+    async (targetUnitUid: string, targetWorkUid?: string) => {
       if (targetUnitUid === unitUid) return;
       await flushProgress(unitUid, { autoSetOngoing: true });
-      onSelectUnitRef.current(targetUnitUid);
+      const resolvedWorkUid =
+        targetWorkUid ??
+        sortedUnits.find((u) => u.uid === targetUnitUid)?.workUid ??
+        workUid;
+      onSelectUnitRef.current(targetUnitUid, resolvedWorkUid);
     },
-    [flushProgress, unitUid],
+    [flushProgress, sortedUnits, unitUid, workUid],
   );
 
   const handleFlushCurrentProgress = useCallback(
@@ -494,8 +531,8 @@ export function ReaderShell({
   }, [handleCloseShell]);
 
   const handleSelectUnitFromChild = useCallback(
-    (nextUid: string) => {
-      void handleSwitchUnit(nextUid);
+    (nextUid: string, nextWorkUid?: string) => {
+      void handleSwitchUnit(nextUid, nextWorkUid);
     },
     [handleSwitchUnit],
   );
@@ -568,11 +605,10 @@ export function ReaderShell({
   }, [flushProgress, unitUid]);
 
   const handleSelectVideoUnit = useCallback(
-    (nextUid: string) => {
-      void flushProgress(unitUid, { autoSetOngoing: true });
-      onSelectUnitRef.current(nextUid);
+    (nextUid: string, nextWorkUid?: string) => {
+      void handleSwitchUnit(nextUid, nextWorkUid);
     },
-    [flushProgress, unitUid],
+    [handleSwitchUnit],
   );
 
   const handleAddHighlight = (e: React.FormEvent) => {
@@ -862,7 +898,9 @@ export function ReaderShell({
               <button
                 type="button"
                 disabled={!prevUnit}
-                onClick={() => prevUnit && void handleSwitchUnit(prevUnit.uid)}
+                onClick={() =>
+                  prevUnit && void handleSwitchUnit(prevUnit.uid, prevUnit.workUid)
+                }
                 title="Previous unit"
                 className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-lowest)] disabled:opacity-35 cursor-pointer"
               >
@@ -870,7 +908,12 @@ export function ReaderShell({
               </button>
               <select
                 value={unitUid}
-                onChange={(e) => void handleSwitchUnit(e.target.value)}
+                onChange={(e) => {
+                  const picked = sortedUnits.find(
+                    (u) => u.uid === e.target.value,
+                  );
+                  void handleSwitchUnit(e.target.value, picked?.workUid);
+                }}
                 aria-label="Select unit"
                 className="max-w-[200px] bg-transparent text-xs font-medium text-[var(--m3-on-surface)] focus:outline-none"
               >
@@ -884,7 +927,9 @@ export function ReaderShell({
               <button
                 type="button"
                 disabled={!nextUnit}
-                onClick={() => nextUnit && void handleSwitchUnit(nextUnit.uid)}
+                onClick={() =>
+                  nextUnit && void handleSwitchUnit(nextUnit.uid, nextUnit.workUid)
+                }
                 title="Next unit"
                 className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-lowest)] disabled:opacity-35 cursor-pointer"
               >

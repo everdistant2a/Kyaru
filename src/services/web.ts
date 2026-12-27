@@ -1,9 +1,11 @@
 import type {
   AppServices,
   ApplyMetadataImportInput,
+  AssignWorksToSeriesInput,
   BookshelfWork,
   BreakEventInput,
   ContinueImmersionEntry,
+  CreateSeriesInput,
   CreateTagInput,
   CreateWorkInput,
   DashboardRangeRequest,
@@ -36,11 +38,17 @@ import type {
   RelinkWorkAssetsResult,
   SaveUnitReaderProgressInput,
   ScannedVideoFolderResult,
+  Series,
+  SeriesSummary,
   SessionSummary,
+  SplitWorkUnitsIntoSeriesInput,
+  SplitWorkUnitsIntoSeriesResult,
   Tag,
   TelemetryConfig,
   TelemetryConfigResponse,
   Unit,
+  UnlinkWorksFromSeriesInput,
+  UpdateSeriesInput,
   UpdateWorkInput,
   UpsertUnitInput,
   WebnovelProgressEvent,
@@ -145,6 +153,52 @@ export function createWebServices(baseUrl = ""): AppServices {
         method: "POST",
         body: JSON.stringify(input),
       });
+    },
+    listSeries(): Promise<SeriesSummary[]> {
+      return requestJson<SeriesSummary[]>(api("/series"));
+    },
+    getSeries(seriesUid: string): Promise<Series> {
+      return requestJson<Series>(api(`/series/${encodeURIComponent(seriesUid)}`));
+    },
+    createSeries(input: CreateSeriesInput): Promise<Series> {
+      return requestJson<Series>(api("/series"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    updateSeries(input: UpdateSeriesInput): Promise<Series> {
+      return requestJson<Series>(api(`/series/${encodeURIComponent(input.uid)}`), {
+        method: "PUT",
+        body: JSON.stringify(input),
+      });
+    },
+    deleteSeries(seriesUid: string): Promise<void> {
+      return requestJson<void>(api(`/series/${encodeURIComponent(seriesUid)}`), {
+        method: "DELETE",
+      });
+    },
+    assignWorksToSeries(input: AssignWorksToSeriesInput): Promise<Series> {
+      return requestJson<Series>(api("/series/assign"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    unlinkWorksFromSeries(input: UnlinkWorksFromSeriesInput): Promise<number> {
+      return requestJson<number>(api("/series/unlink"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    splitWorkUnitsIntoSeries(
+      input: SplitWorkUnitsIntoSeriesInput,
+    ): Promise<SplitWorkUnitsIntoSeriesResult> {
+      return requestJson<SplitWorkUnitsIntoSeriesResult>(
+        api(`/works/${encodeURIComponent(input.workUid)}/split-into-series`),
+        {
+          method: "POST",
+          body: JSON.stringify(input),
+        },
+      );
     },
     upsertUnit(input: UpsertUnitInput): Promise<Unit> {
       return requestJson<Unit>(api(`/works/${encodeURIComponent(input.workUid)}/units`), {

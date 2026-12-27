@@ -15,7 +15,9 @@ import {
   FolderSync,
   Images,
   Layers,
+  LayoutGrid,
   Link2,
+  List,
   Loader2,
   Minus,
   MoreHorizontal,
@@ -26,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { CoverImage } from "../library/CoverImage";
+import { SeriesLinkModal } from "../library/SeriesLinkModal";
 import { EpubImportModal } from "../reader/EpubImportModal";
 import { MediaAssetBindModal } from "../reader/MediaAssetBindModal";
 import { WebnovelUpdateControl } from "../reader/WebnovelUpdateControl";
@@ -33,13 +36,11 @@ import type {
   AppServices,
   BookshelfUnit,
   BookshelfWork,
+  Series,
   SyncTransferProgress,
   WorkSummary,
 } from "../services/types";
-import {
-  BookshelfSeriesModal,
-  type BookshelfSeriesLinkedResult,
-} from "./BookshelfSeriesModal";
+import { flattenBookshelfToSeriesCandidates } from "./BookshelfSeriesModal";
 
 const SHELF_PREFS_STORAGE_KEY = "kyaru:bookshelf:prefs:v1";
 const MIN_ZOOM = 75;
@@ -301,6 +302,9 @@ export function BookshelfView({
   const [storageFilter, setStorageFilter] = useState<"all" | "on_device">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSeriesUid, setSelectedSeriesUid] = useState<string | null>(null);
+  const [volumeViewModeOverride, setVolumeViewModeOverride] = useState<
+    "grid" | "list" | null
+  >(null);
 
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedWorkUids, setSelectedWorkUids] = useState<Set<string>>(
@@ -514,10 +518,35 @@ export function BookshelfView({
   const selectedSeries = useMemo(
     () =>
       selectedSeriesUid
-        ? books.find((b) => b.uid === selectedSeriesUid) ?? null
+        ? books.find(
+            (b) =>
+              b.uid === selectedSeriesUid ||
+              (b.seriesUid && b.seriesUid === selectedSeriesUid),
+          ) ?? null
         : null,
     [books, selectedSeriesUid],
   );
+
+  useEffect(() => {
+    setVolumeViewModeOverride(null);
+  }, [selectedSeriesUid]);
+
+  const defaultVolumeViewMode: "grid" | "list" = useMemo(() => {
+    if (!selectedSeries) return "grid";
+    if (selectedSeries.webnovelUrl) return "list";
+    if (
+      selectedSeries.units.length > 0 &&
+      selectedSeries.units.every(
+        (u) => u.unitKind === "chapter" && !u.coverBlobSha256,
+      )
+    ) {
+      return "list";
+    }
+    return "grid";
+  }, [selectedSeries]);
+
+  const effectiveVolumeViewMode: "grid" | "list" =
+    volumeViewModeOverride ?? defaultVolumeViewMode;
 
   useEffect(() => {
     if (selectedSeries) {
@@ -547,7 +576,7 @@ export function BookshelfView({
     setError(null);
     try {
       const res = await services.relinkWorkMediaFolder(
-        selectedSeries.uid,
+        selectedSeries.seriesUid ?? selectedSeries.uid,
         folderPath.trim(),
       );
       setRelinkNotice(
@@ -631,6 +660,10 @@ export function BookshelfView({
   ]);
 
   const posterMinWidth = Math.round(182 * (prefs.gridZoom / 100));
+  const volumeMinWidth = Math.max(
+    110,
+    Math.min(160, Math.round(124 * (prefs.gridZoom / 100))),
+  );
 
   const cancelRenameWork = useCallback(() => {
     setRenamingWorkUid(null);
@@ -787,6 +820,11 @@ export function BookshelfView({
     return books.filter((b) => uidSet.has(b.uid));
   }, [books, seriesModalWorkUids]);
 
+  const seriesLinkPayload = useMemo(
+    () => flattenBookshelfToSeriesCandidates(seriesModalBooks),
+    [seriesModalBooks],
+  );
+
   const selectedCount = useMemo(() => {
     let count = 0;
     for (const book of books) {
@@ -795,20 +833,21 @@ export function BookshelfView({
     return count;
   }, [books, selectedWorkUids]);
 
-  const handleSeriesLinked = useCallback(
-    (result: BookshelfSeriesLinkedResult) => {
+  const handleSeriesSaved = useCallback(
+    async (series: Series) => {
+      const linkedCount = seriesLinkPayload.candidates.length;
       setSeriesModalWorkUids(null);
       setSelectionMode(false);
       setSelectedWorkUids(new Set());
-      const unitWord = result.linkedCount === 1 ? "book" : "books";
+      const unitWord = linkedCount === 1 ? "book" : "books";
       setSeriesNotice({
-        text: `Linked ${result.linkedCount} ${unitWord} into "${result.seriesTitle}"`,
-        targetWorkUid: result.targetWorkUid,
+        text: `Linked ${linkedCount} ${unitWord} into "${series.title}"`,
+        targetWorkUid: series.uid,
       });
-      void loadBookshelf();
+      await loadBookshelf();
       onShelfMutated?.();
     },
-    [loadBookshelf, onShelfMutated],
+    [loadBookshelf, onShelfMutated, seriesLinkPayload.candidates.length],
   );
 
   if (selectedSeries) {
@@ -1013,6 +1052,9 @@ export function BookshelfView({
                   ) ??
                   selectedSeries.units[0] ??
                   null;
+                const heroWorkUid = heroUnit?.workUid ?? selectedSeries.uid;
+                const heroWorkTitle =
+                  heroUnit?.workTitle?.trim() || selectedSeries.title;
                 const heroBound = Boolean(heroUnit?.isBound);
                 const heroCloudAvailable = Boolean(
                   heroUnit && isUnitRemoteDownloadable(heroUnit),
@@ -1026,18 +1068,20 @@ export function BookshelfView({
                     disabled={Boolean(heroDownload)}
                     onClick={() => {
                       if (heroUnit && heroCloudAvailable) {
-                        void handleDownloadAndRead(selectedSeries.uid, heroUnit);
+                        void handleDownloadAndRead(heroWorkUid, heroUnit);
                       } else if (heroUnit && !heroBound) {
                         setBindTarget({
                           work: {
-                            uid: selectedSeries.uid,
-                            title: selectedSeries.title,
+                            uid: heroWorkUid,
+                            title: heroWorkTitle,
                           },
                           unit: heroUnit,
                         });
+                      } else if (heroUnit) {
+                        onOpenReader(heroWorkUid, heroUnit.uid);
                       } else {
                         onOpenReader(
-                          selectedSeries.uid,
+                          heroWorkUid,
                           selectedSeries.resumeUnitUid,
                         );
                       }
@@ -1076,7 +1120,7 @@ export function BookshelfView({
               <div className="border-t border-[var(--m3-outline-variant)]/40 pt-3">
                 <WebnovelUpdateControl
                   services={services}
-                  workUid={selectedSeries.uid}
+                  workUid={selectedSeries.units[0]?.workUid ?? selectedSeries.uid}
                   provider={selectedSeries.webnovelProvider}
                   url={selectedSeries.webnovelUrl}
                   chaptersCount={selectedSeries.webnovelChaptersCount}
@@ -1090,126 +1134,411 @@ export function BookshelfView({
           </div>
         </section>
 
-        <section className="m3-card-28 space-y-3 p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-[var(--m3-on-surface)]">
-              Volumes
-            </h2>
-            <span className="m3-display-num text-xs text-[var(--m3-on-surface-variant)]">
-              {selectedSeries.units.length} volumes
-            </span>
+        <section className="m3-card-28 space-y-4 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-base font-semibold text-[var(--m3-on-surface)]">
+                Volumes
+              </h2>
+              <span className="m3-display-num text-xs text-[var(--m3-on-surface-variant)]">
+                {selectedSeries.units.length} volumes
+              </span>
+            </div>
+
+            <div
+              className="inline-flex h-8 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-0.5 text-xs"
+              role="group"
+              aria-label="Volume display mode"
+            >
+              <button
+                type="button"
+                aria-pressed={effectiveVolumeViewMode === "grid"}
+                onClick={() => setVolumeViewModeOverride("grid")}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-full px-3 font-medium transition cursor-pointer ${
+                  effectiveVolumeViewMode === "grid"
+                    ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                    : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveVolumeViewMode === "list"}
+                onClick={() => setVolumeViewModeOverride("list")}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-full px-3 font-medium transition cursor-pointer ${
+                  effectiveVolumeViewMode === "list"
+                    ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                    : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>List</span>
+              </button>
+            </div>
           </div>
 
-          <div className="space-y-2.5">
-            {selectedSeries.units.map((unit) => {
-              const barPct = unit.isFinished
-                ? 100
-                : Math.max(0, Math.min(100, Math.round(effectiveUnitPercent(unit))));
-              const progressText = formatUnitProgressLabel(unit);
-              const unitCloudAvailable = isUnitRemoteDownloadable(unit);
-              const unitDownload = downloadsByUnit[unit.uid] ?? null;
-              return (
-                <div
-                  key={unit.uid}
-                  className="flex flex-col justify-between gap-3 rounded-2xl bg-[var(--m3-surface)] px-4 py-3.5 transition hover:bg-[var(--m3-surface-high)] sm:flex-row sm:items-center"
-                >
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="m3-display-num text-xs font-bold text-[var(--m3-primary)]">
-                        {formatUnitHeading(unit)}
-                      </span>
-                      <span className="truncate text-sm font-medium text-[var(--m3-on-surface)]">
-                        {unit.title || formatUnitHeading(unit)}
-                      </span>
-                      {unit.isBound ? (
-                        <span className="rounded-full bg-[var(--m3-primary-container)]/80 px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-primary-container)]">
-                          {unit.assetBadge ?? "Bound"}
+          {effectiveVolumeViewMode === "grid" ? (
+            <div
+              data-volume-view="grid"
+              className="grid gap-4"
+              style={{
+                gridTemplateColumns: `repeat(auto-fill, minmax(${volumeMinWidth}px, 1fr))`,
+              }}
+            >
+              {selectedSeries.units.map((unit) => {
+                const barPct = unit.isFinished
+                  ? 100
+                  : Math.max(
+                      0,
+                      Math.min(100, Math.round(effectiveUnitPercent(unit))),
+                    );
+                const progressText = formatUnitProgressLabel(unit);
+                const unitCloudAvailable = isUnitRemoteDownloadable(unit);
+                const unitDownload = downloadsByUnit[unit.uid] ?? null;
+                const isResumeUnit = unit.uid === selectedSeries.resumeUnitUid;
+                const volPill =
+                  unit.seriesLabel.trim() || formatUnitHeading(unit);
+                const volumeTitle =
+                  unit.title.trim() ||
+                  unit.workTitle.trim() ||
+                  formatUnitHeading(unit);
+                const unitWorkTitle =
+                  unit.workTitle.trim() || selectedSeries.title;
+                const hasDistinctCover = Boolean(unit.coverBlobSha256);
+                const statusSubtitle = unitDownload
+                  ? formatDownloadProgress(unitDownload)
+                  : unitCloudAvailable
+                    ? formatRemoteSourceLabel(unit)
+                    : progressText;
+
+                const handlePrimaryVolumeAction = () => {
+                  if (unitCloudAvailable) {
+                    void handleDownloadAndRead(unit.workUid, unit);
+                  } else if (unit.isBound) {
+                    onOpenReader(unit.workUid, unit.uid);
+                  } else {
+                    setBindTarget({
+                      work: { uid: unit.workUid, title: unitWorkTitle },
+                      unit,
+                    });
+                  }
+                };
+
+                return (
+                  <div
+                    key={unit.uid}
+                    data-volume-unit-uid={unit.uid}
+                    className="group flex min-w-0 flex-col"
+                  >
+                    <div className="relative aspect-[5/7] w-full">
+                      <button
+                        type="button"
+                        disabled={Boolean(unitDownload)}
+                        onClick={handlePrimaryVolumeAction}
+                        aria-label={`${
+                          unitCloudAvailable
+                            ? "Download & Read"
+                            : unit.isBound
+                              ? "Read"
+                              : "Bind File"
+                        } ${volumeTitle}`}
+                        className={`relative block h-full w-full overflow-hidden rounded-2xl bg-[var(--m3-surface-high)] text-left shadow-sm transition cursor-pointer disabled:cursor-wait ${
+                          isResumeUnit
+                            ? "ring-2 ring-[var(--m3-primary)] ring-offset-2 ring-offset-[var(--m3-surface-low)]"
+                            : ""
+                        }`}
+                      >
+                        {hasDistinctCover ? (
+                          <CoverImage
+                            services={services}
+                            sha256={unit.coverBlobSha256}
+                            title={volumeTitle}
+                            className="h-full w-full rounded-none object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        ) : (
+                          <div
+                            data-volume-spine-fallback="true"
+                            className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-[var(--m3-surface-high)] px-3 py-4 text-center"
+                          >
+                            {selectedSeries.coverBlobSha256 && (
+                              <div
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 opacity-20 blur-[2px]"
+                              >
+                                <CoverImage
+                                  services={services}
+                                  sha256={selectedSeries.coverBlobSha256}
+                                  title=""
+                                  className="h-full w-full rounded-none object-cover"
+                                />
+                              </div>
+                            )}
+                            <span className="relative z-10 rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--m3-on-primary-container)]">
+                              {volPill}
+                            </span>
+                            <span className="relative z-10 mt-2 line-clamp-2 text-xs font-semibold leading-snug text-[var(--m3-on-surface)]">
+                              {volumeTitle}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/25 to-transparent" />
+
+                        {/* Top-left Vol. N / seriesLabel pill */}
+                        <span className="absolute left-2 top-2 max-w-[70%] truncate rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                          {volPill}
                         </span>
-                      ) : unitCloudAvailable ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-[var(--m3-primary)]">
-                          {unitDownload ? (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+
+                        {/* Top-right state badge */}
+                        {unit.isFinished ? (
+                          <span
+                            title="Finished"
+                            className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/90 text-white shadow-sm"
+                          >
+                            <Check className="h-3 w-3" />
+                          </span>
+                        ) : unitDownload ? (
+                          <span
+                            title="Downloading"
+                            className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--m3-primary)] text-[var(--m3-on-primary)] shadow-sm"
+                          >
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          </span>
+                        ) : unitCloudAvailable ? (
+                          <span
+                            title={formatRemoteSourceLabel(unit)}
+                            className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur-sm"
+                          >
+                            <CloudDownload className="h-3 w-3" />
+                          </span>
+                        ) : !unit.isBound ? (
+                          <span
+                            title="Unbound file"
+                            className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/90 text-white shadow-sm"
+                          >
+                            <Link2 className="h-3 w-3" />
+                          </span>
+                        ) : null}
+
+                        {/* Hover CTA pill */}
+                        <div
+                          className={`pointer-events-none absolute inset-x-2 bottom-3.5 flex items-center justify-center transition-all duration-200 ${
+                            unitDownload
+                              ? "translate-y-0 opacity-100"
+                              : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100"
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--m3-on-primary)] shadow-md">
+                            {unitDownload ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : unitCloudAvailable ? (
+                              <CloudDownload className="h-3 w-3" />
+                            ) : unit.isBound ? (
+                              <Play className="h-3 w-3" />
+                            ) : (
+                              <Link2 className="h-3 w-3" />
+                            )}
+                            <span>
+                              {unitDownload
+                                ? "Downloading…"
+                                : unitCloudAvailable
+                                  ? "Download & Read"
+                                  : unit.isBound
+                                    ? "Read"
+                                    : "Bind File"}
+                            </span>
+                          </span>
+                        </div>
+
+                        {/* Bottom reading progress bar */}
+                        <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/25">
+                          <div
+                            className="h-full bg-[var(--m3-primary)] transition-all"
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      </button>
+                    </div>
+
+                    <div className="mt-2 flex items-start justify-between gap-1 px-0.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="line-clamp-2 text-xs font-semibold leading-snug text-[var(--m3-on-surface)]">
+                          {volumeTitle}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                          {statusSubtitle}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBindTarget({
+                            work: { uid: unit.workUid, title: unitWorkTitle },
+                            unit,
+                          })
+                        }
+                        title={`Bind file for ${volumeTitle}`}
+                        aria-label={`Bind File for ${volumeTitle}`}
+                        className="mt-0.5 shrink-0 rounded-full p-1 text-[var(--m3-on-surface-variant)] opacity-70 transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] hover:opacity-100 cursor-pointer"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div data-volume-view="list" className="space-y-2.5">
+              {selectedSeries.units.map((unit) => {
+                const barPct = unit.isFinished
+                  ? 100
+                  : Math.max(
+                      0,
+                      Math.min(100, Math.round(effectiveUnitPercent(unit))),
+                    );
+                const progressText = formatUnitProgressLabel(unit);
+                const unitCloudAvailable = isUnitRemoteDownloadable(unit);
+                const unitDownload = downloadsByUnit[unit.uid] ?? null;
+                const isResumeUnit = unit.uid === selectedSeries.resumeUnitUid;
+                const volPill =
+                  unit.seriesLabel.trim() || formatUnitHeading(unit);
+                const volumeTitle =
+                  unit.title.trim() ||
+                  unit.workTitle.trim() ||
+                  formatUnitHeading(unit);
+                const unitWorkTitle =
+                  unit.workTitle.trim() || selectedSeries.title;
+                const hasDistinctCover = Boolean(unit.coverBlobSha256);
+
+                return (
+                  <div
+                    key={unit.uid}
+                    data-volume-unit-uid={unit.uid}
+                    className={`flex flex-col justify-between gap-3 rounded-2xl bg-[var(--m3-surface)] px-4 py-3 transition hover:bg-[var(--m3-surface-high)] sm:flex-row sm:items-center ${
+                      isResumeUnit ? "ring-2 ring-[var(--m3-primary)]" : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                      {hasDistinctCover ? (
+                        <CoverImage
+                          services={services}
+                          sha256={unit.coverBlobSha256}
+                          title={volumeTitle}
+                          className="h-16 w-11 shrink-0 rounded-lg object-cover shadow-xs"
+                        />
+                      ) : (
+                        <div
+                          data-volume-spine-fallback="true"
+                          className="flex h-16 w-11 shrink-0 items-center justify-center rounded-lg bg-[var(--m3-surface-high)] px-1 text-center text-[10px] font-bold leading-tight text-[var(--m3-on-surface-variant)]"
+                        >
+                          <span className="line-clamp-2">{volPill}</span>
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="m3-display-num text-xs font-bold text-[var(--m3-primary)]">
+                            {volPill}
+                          </span>
+                          <span className="truncate text-sm font-medium text-[var(--m3-on-surface)]">
+                            {volumeTitle}
+                          </span>
+                          {unit.isBound ? (
+                            <span className="rounded-full bg-[var(--m3-primary-container)]/80 px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-primary-container)]">
+                              {unit.assetBadge ?? "Bound"}
+                            </span>
+                          ) : unitCloudAvailable ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-[var(--m3-primary)]">
+                              {unitDownload ? (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                              ) : (
+                                <CloudDownload className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {unitDownload
+                                  ? formatDownloadProgress(unitDownload)
+                                  : formatRemoteSourceLabel(unit)}
+                              </span>
+                            </span>
                           ) : (
-                            <CloudDownload className="h-3.5 w-3.5 shrink-0" />
+                            <span className="rounded-full bg-[var(--m3-surface-highest)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                              {unit.assetBadge ?? "Unbound"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2.5 text-xs text-[var(--m3-on-surface-variant)]">
+                          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--m3-surface-highest)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--m3-primary)] transition-all"
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+                          <span className="m3-display-num">{progressText}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBindTarget({
+                            work: {
+                              uid: unit.workUid,
+                              title: unitWorkTitle,
+                            },
+                            unit,
+                          })
+                        }
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        <span>Bind File</span>
+                      </button>
+                      {unitCloudAvailable ? (
+                        <button
+                          type="button"
+                          disabled={Boolean(unitDownload)}
+                          onClick={() =>
+                            void handleDownloadAndRead(unit.workUid, unit)
+                          }
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold tabular-nums text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                        >
+                          {unitDownload ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CloudDownload className="h-3.5 w-3.5" />
                           )}
                           <span>
                             {unitDownload
                               ? formatDownloadProgress(unitDownload)
-                              : formatRemoteSourceLabel(unit)}
+                              : "Download & Read"}
                           </span>
-                        </span>
+                        </button>
                       ) : (
-                        <span className="rounded-full bg-[var(--m3-surface-highest)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                          {unit.assetBadge ?? "Unbound"}
-                        </span>
+                        <button
+                          type="button"
+                          disabled={!unit.isBound}
+                          onClick={() => onOpenReader(unit.workUid, unit.uid)}
+                          className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
+                            unit.isBound
+                              ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
+                              : "bg-[var(--m3-surface-highest)] text-[var(--m3-on-surface-variant)] opacity-50 cursor-not-allowed"
+                          }`}
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Read</span>
+                        </button>
                       )}
                     </div>
-                    <div className="flex items-center gap-2.5 text-xs text-[var(--m3-on-surface-variant)]">
-                      <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--m3-surface-highest)]">
-                        <div
-                          className="h-full rounded-full bg-[var(--m3-primary)] transition-all"
-                          style={{ width: `${barPct}%` }}
-                        />
-                      </div>
-                      <span className="m3-display-num">{progressText}</span>
-                    </div>
                   </div>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBindTarget({
-                          work: {
-                            uid: selectedSeries.uid,
-                            title: selectedSeries.title,
-                          },
-                          unit,
-                        })
-                      }
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                      <span>Bind File</span>
-                    </button>
-                    {unitCloudAvailable ? (
-                      <button
-                        type="button"
-                        disabled={Boolean(unitDownload)}
-                        onClick={() => void handleDownloadAndRead(selectedSeries.uid, unit)}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold tabular-nums text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-60 cursor-pointer"
-                      >
-                        {unitDownload ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CloudDownload className="h-3.5 w-3.5" />
-                        )}
-                        <span>
-                          {unitDownload
-                            ? formatDownloadProgress(unitDownload)
-                            : "Download & Read"}
-                        </span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!unit.isBound}
-                        onClick={() => onOpenReader(selectedSeries.uid, unit.uid)}
-                        className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
-                          unit.isBound
-                            ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
-                            : "bg-[var(--m3-surface-highest)] text-[var(--m3-on-surface-variant)] opacity-50 cursor-not-allowed"
-                        }`}
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        <span>Read</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {importModalMode !== null && (
@@ -1691,13 +2020,16 @@ export function BookshelfView({
                 }
                 cancelRenameWork();
                 if (isSingle && singleUnit) {
+                  const targetWorkUid = singleUnit.workUid || book.uid;
+                  const targetWorkTitle =
+                    singleUnit.workTitle?.trim() || book.title;
                   if (singleUnit.isBound) {
-                    onOpenReader(book.uid, singleUnit.uid);
+                    onOpenReader(targetWorkUid, singleUnit.uid);
                   } else if (isUnitRemoteDownloadable(singleUnit)) {
-                    void handleDownloadAndRead(book.uid, singleUnit);
+                    void handleDownloadAndRead(targetWorkUid, singleUnit);
                   } else {
                     setBindTarget({
-                      work: { uid: book.uid, title: book.title },
+                      work: { uid: targetWorkUid, title: targetWorkTitle },
                       unit: singleUnit,
                     });
                   }
@@ -1870,7 +2202,12 @@ export function BookshelfView({
                                     e.stopPropagation();
                                     setOpenMenuWorkUid(null);
                                     setBindTarget({
-                                      work: { uid: book.uid, title: book.title },
+                                      work: {
+                                        uid: singleUnit.workUid || book.uid,
+                                        title:
+                                          singleUnit.workTitle?.trim() ||
+                                          book.title,
+                                      },
                                       unit: singleUnit,
                                     });
                                   }}
@@ -2003,13 +2340,14 @@ export function BookshelfView({
         )}
       </div>
 
-      {seriesModalBooks.length > 0 && (
-        <BookshelfSeriesModal
+      {seriesLinkPayload.candidates.length > 0 && (
+        <SeriesLinkModal
           services={services}
-          selectedBooks={seriesModalBooks}
-          allBooks={books}
-          onLinked={handleSeriesLinked}
+          open={seriesLinkPayload.candidates.length > 0}
+          candidates={seriesLinkPayload.candidates}
+          initialSeriesUid={seriesLinkPayload.initialSeriesUid}
           onClose={() => setSeriesModalWorkUids(null)}
+          onSaved={handleSeriesSaved}
         />
       )}
 

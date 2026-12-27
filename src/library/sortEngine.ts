@@ -1,9 +1,8 @@
 import type {
-  LibrarySortConfig,
+  LibrarySortBuiltinField,
   LibrarySortDirection,
-  LibrarySortField,
-  LibrarySortStage,
   MediaCategory,
+  SeriesSummary,
   TrackingStatus,
   WorkSummary,
 } from "../services/types";
@@ -13,10 +12,25 @@ import {
   type ExtraDataFacetSchema,
 } from "./extraData";
 
-export type { LibrarySortConfig };
 export type SortDirection = LibrarySortDirection;
-export type SortField = LibrarySortField;
-export type SortStage = LibrarySortStage;
+export type SortBuiltinField = LibrarySortBuiltinField | "seriesOrder";
+export type SortField =
+  | { kind: "builtin"; field: SortBuiltinField }
+  | { kind: "extraData"; key: string };
+
+export interface SortStage {
+  id: string;
+  field: SortField;
+  direction: SortDirection;
+}
+
+export interface LibrarySortConfig {
+  keepArchivedLast: boolean;
+  keepOngoingFirst: boolean;
+  stages: SortStage[];
+}
+
+export type LibraryGroupMode = "series" | "none" | "category";
 
 export const CATEGORY_GROUP_ORDER: MediaCategory[] = [
   "Reading",
@@ -41,8 +55,9 @@ const TRACKING_STATUS_RANK: Record<TrackingStatus, number> = {
   Untracked: 5,
 };
 
-const VALID_BUILTIN_FIELDS = new Set([
+const VALID_BUILTIN_FIELDS = new Set<string>([
   "title",
+  "seriesOrder",
   "updatedAt",
   "createdAt",
   "lastActivity",
@@ -93,7 +108,7 @@ export function normalizeLibrarySortConfig(raw: unknown): LibrarySortConfig {
     if (field.kind === "builtin" && VALID_BUILTIN_FIELDS.has(field.field)) {
       validStages.push({
         id: typeof s.id === "string" && s.id ? s.id : crypto.randomUUID(),
-        field,
+        field: { kind: "builtin", field: field.field as SortBuiltinField },
         direction: dir,
       });
     } else if (field.kind === "extraData" && typeof field.key === "string" && field.key.trim()) {
@@ -114,7 +129,8 @@ export function normalizeLibrarySortConfig(raw: unknown): LibrarySortConfig {
 type DecoratedKey =
   | { missing: true }
   | { missing: false; num: number }
-  | { missing: false; str: string };
+  | { missing: false; str: string }
+  | { missing: false; groupStr: string; orderNum: number; tieStr: string };
 
 function extractStageKey(
   work: WorkSummary,
@@ -124,7 +140,30 @@ function extractStageKey(
   if (stage.field.kind === "builtin") {
     switch (stage.field.field) {
       case "title":
-        return { missing: false, str: work.title };
+        if (work.seriesUid && work.seriesTitle?.trim()) {
+          return {
+            missing: false,
+            groupStr: work.seriesTitle.trim(),
+            orderNum: work.seriesOrder ?? Number.POSITIVE_INFINITY,
+            tieStr: work.title,
+          };
+        }
+        return {
+          missing: false,
+          groupStr: work.title,
+          orderNum: Number.POSITIVE_INFINITY,
+          tieStr: work.title,
+        };
+      case "seriesOrder":
+        if (!work.seriesUid) {
+          return { missing: true };
+        }
+        return {
+          missing: false,
+          groupStr: work.seriesTitle?.trim() || work.title,
+          orderNum: work.seriesOrder ?? Number.POSITIVE_INFINITY,
+          tieStr: work.title,
+        };
       case "updatedAt":
         return { missing: false, num: work.updatedAt };
       case "createdAt":
@@ -189,12 +228,54 @@ function compareDecoratedKeys(a: DecoratedKey, b: DecoratedKey, dir: SortDirecti
   if (b.missing) return -1;
 
   let cmp = 0;
-  if ("num" in a && "num" in b) {
+  if ("groupStr" in a && "groupStr" in b) {
+    cmp = a.groupStr.localeCompare(b.groupStr, undefined, {
+      sensitivity: "base",
+      numeric: true,
+    });
+    if (cmp === 0) {
+      const aInf = !Number.isFinite(a.orderNum);
+      const bInf = !Number.isFinite(b.orderNum);
+      if (aInf !== bInf) {
+        return aInf ? 1 : -1;
+      }
+      if (!aInf && !bInf && a.orderNum !== b.orderNum) {
+        cmp = a.orderNum - b.orderNum;
+      } else {
+        cmp = a.tieStr.localeCompare(b.tieStr, undefined, {
+          sensitivity: "base",
+          numeric: true,
+        });
+      }
+    }
+  } else if ("num" in a && "num" in b) {
     cmp = a.num - b.num;
   } else if ("str" in a && "str" in b) {
     cmp = a.str.localeCompare(b.str, undefined, { sensitivity: "base", numeric: true });
   }
   return dir === "asc" ? cmp : -cmp;
+}
+
+export function compareSeriesMembers(a: WorkSummary, b: WorkSummary): number {
+  const oa = a.seriesOrder;
+  const ob = b.seriesOrder;
+  const aHas = typeof oa === "number" && Number.isFinite(oa);
+  const bHas = typeof ob === "number" && Number.isFinite(ob);
+  if (aHas && bHas && oa !== ob) {
+    return oa - ob;
+  }
+  if (aHas !== bHas) {
+    return aHas ? -1 : 1;
+  }
+  const titleCmp = a.title.localeCompare(b.title, undefined, {
+    sensitivity: "base",
+    numeric: true,
+  });
+  if (titleCmp !== 0) return titleCmp;
+  return a.variant.localeCompare(b.variant, undefined, {
+    sensitivity: "base",
+    numeric: true,
+  });
 }
 
 export function applyLibrarySort(
@@ -236,6 +317,14 @@ export function applyLibrarySort(
       }
     }
 
+    if (
+      a.work.seriesUid &&
+      b.work.seriesUid &&
+      a.work.seriesUid === b.work.seriesUid
+    ) {
+      return compareSeriesMembers(a.work, b.work);
+    }
+
     const titleCmp = a.work.title.localeCompare(b.work.title, undefined, {
       sensitivity: "base",
       numeric: true,
@@ -254,6 +343,24 @@ export function applyLibrarySort(
 
 export type LibraryVirtualRow =
   | { kind: "header"; category: MediaCategory; count: number; key: string }
+  | {
+      kind: "seriesHeader";
+      seriesUid: string;
+      seriesTitle: string;
+      seriesVariant: string;
+      coverBlobSha256: string | null;
+      memberCovers: string[];
+      memberCount: number;
+      completedCount: number;
+      unitCountTarget: number;
+      totalLoggedSeconds: number;
+      totalLoggedChars: number;
+      totalTargetChars: number;
+      avgCph: number;
+      collapsed: boolean;
+      key: string;
+    }
+  | { kind: "standaloneHeader"; count: number; key: string }
   | { kind: "listItem"; work: WorkSummary; key: string }
   | { kind: "gridRow"; works: WorkSummary[]; key: string };
 
@@ -261,9 +368,19 @@ export function buildVirtualLibraryRows(
   works: WorkSummary[],
   viewMode: "poster" | "grid" | "list",
   gridColumns: number,
-  groupByCategory: boolean,
+  groupMode: LibraryGroupMode | boolean,
+  options?: {
+    seriesByUid?: Map<string, SeriesSummary>;
+    collapsedSeriesUids?: Set<string>;
+  },
 ): LibraryVirtualRow[] {
   const safeCols = Math.max(1, gridColumns);
+  const resolvedMode: LibraryGroupMode =
+    typeof groupMode === "boolean"
+      ? groupMode
+        ? "category"
+        : "none"
+      : groupMode;
 
   const pushWorks = (out: LibraryVirtualRow[], list: WorkSummary[], keyPrefix: string) => {
     if (viewMode === "list") {
@@ -282,9 +399,88 @@ export function buildVirtualLibraryRows(
     }
   };
 
-  if (!groupByCategory) {
+  if (resolvedMode === "none") {
     const out: LibraryVirtualRow[] = [];
     pushWorks(out, works, "all");
+    return out;
+  }
+
+  if (resolvedMode === "series") {
+    const seriesBuckets = new Map<string, WorkSummary[]>();
+    const standalone: WorkSummary[] = [];
+
+    for (const w of works) {
+      const sUid = w.seriesUid?.trim();
+      if (sUid) {
+        const list = seriesBuckets.get(sUid);
+        if (list) list.push(w);
+        else seriesBuckets.set(sUid, [w]);
+      } else {
+        standalone.push(w);
+      }
+    }
+
+    const out: LibraryVirtualRow[] = [];
+    for (const [seriesUid, rawMembers] of seriesBuckets.entries()) {
+      const members = [...rawMembers].sort(compareSeriesMembers);
+      const seriesMeta = options?.seriesByUid?.get(seriesUid);
+      const collapsed = Boolean(options?.collapsedSeriesUids?.has(seriesUid));
+
+      let completedCount = 0;
+      let totalLoggedSeconds = 0;
+      let totalLoggedChars = 0;
+      let totalTargetChars = 0;
+      const memberCovers: string[] = [];
+
+      for (const m of members) {
+        if (m.trackingStatus === "Complete") completedCount += 1;
+        totalLoggedSeconds += m.loggedSeconds;
+        totalLoggedChars += m.loggedCharacters;
+        totalTargetChars += m.totalUnitChars || m.characterCountTarget;
+        if (m.coverBlobSha256 && memberCovers.length < 3) {
+          memberCovers.push(m.coverBlobSha256);
+        }
+      }
+
+      const avgCph =
+        totalLoggedSeconds > 0 && totalLoggedChars > 0
+          ? Math.round((totalLoggedChars / totalLoggedSeconds) * 3600)
+          : 0;
+
+      out.push({
+        kind: "seriesHeader",
+        seriesUid,
+        seriesTitle: seriesMeta?.title || members[0].seriesTitle || "Untitled Series",
+        seriesVariant: seriesMeta?.variant ?? "",
+        coverBlobSha256: seriesMeta?.coverBlobSha256 ?? null,
+        memberCovers,
+        memberCount: members.length,
+        completedCount,
+        unitCountTarget: seriesMeta?.unitCountTarget ?? 0,
+        totalLoggedSeconds,
+        totalLoggedChars,
+        totalTargetChars,
+        avgCph,
+        collapsed,
+        key: `series-hdr:${seriesUid}`,
+      });
+
+      if (!collapsed) {
+        pushWorks(out, members, `series:${seriesUid}`);
+      }
+    }
+
+    if (standalone.length > 0) {
+      if (seriesBuckets.size > 0) {
+        out.push({
+          kind: "standaloneHeader",
+          count: standalone.length,
+          key: "hdr:standalone",
+        });
+      }
+      pushWorks(out, standalone, seriesBuckets.size > 0 ? "standalone" : "all");
+    }
+
     return out;
   }
 

@@ -527,4 +527,90 @@ describe("LibraryView upgrades", () => {
       expect(alignedDetail.work.description).toBe("Keep VN description");
     });
   });
+
+  it("defaults to Group: Series rendering separate volume cards under a Series Header Banner and opens SeriesDetailView analytics", async () => {
+    const services = createMockServices();
+    const onOpenSeriesInVocab = vi.fn();
+
+    const w1 = await services.createWork({
+      title: "無職転生 1",
+      variant: "LN",
+      category: "Reading",
+      subcategory: "Light Novel",
+      status: "Active",
+      trackingStatus: "Complete",
+      language: "Japanese",
+      description: "",
+      characterCountTarget: 120000,
+      unitCountTarget: 1,
+      extraData: { Rating: "9/10" },
+      tagUids: [],
+    });
+    const w2 = await services.createWork({
+      title: "無職転生 2",
+      variant: "LN",
+      category: "Reading",
+      subcategory: "Light Novel",
+      status: "Active",
+      trackingStatus: "Ongoing",
+      language: "Japanese",
+      description: "",
+      characterCountTarget: 130000,
+      unitCountTarget: 1,
+      extraData: { Rating: "10/10" },
+      tagUids: [],
+    });
+
+    const createdSeries = await services.assignWorksToSeries({
+      newSeriesTitle: "無職転生",
+      members: [
+        { workUid: w1.work.uid, seriesOrder: 1, seriesLabel: "Vol. 1" },
+        { workUid: w2.work.uid, seriesOrder: 2, seriesLabel: "Vol. 2" },
+      ],
+    });
+
+    render(
+      <ThemeProvider services={services}>
+        <LibraryView
+          services={services}
+          onTitleChange={vi.fn()}
+          onOpenSeriesInVocab={onOpenSeriesInVocab}
+          embeddedInStats
+        />
+      </ThemeProvider>,
+    );
+
+    // Defaults to Group: Series with Series Header Banner above separate volume cards
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "無職転生" })).toBeTruthy();
+      expect(screen.getByText("1 / 2 Complete")).toBeTruthy();
+      expect(screen.getByText("無職転生 1")).toBeTruthy();
+      expect(screen.getByText("無職転生 2")).toBeTruthy();
+    });
+
+    // Clicking Series Analytics opens SeriesDetailView with volume-by-volume comparison
+    fireEvent.click(screen.getByRole("button", { name: /Series Analytics/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "無職転生" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByText("Volume-by-Volume Experience Progression"),
+      ).toBeTruthy();
+    });
+
+    // Deep-link to Vocab & Novelty passes seriesUid
+    fireEvent.click(
+      screen.getByRole("button", { name: /Open Series in Vocab & Novelty/i }),
+    );
+    expect(onOpenSeriesInVocab).toHaveBeenCalledWith(createdSeries.uid);
+
+    // Returning to Media and switching to Ungrouped shows Series Badge on each volume card
+    fireEvent.click(screen.getByRole("button", { name: /Back to Media/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Ungrouped" }));
+    await waitFor(() => {
+      expect(screen.getByText("無職転生 · Vol. 1")).toBeTruthy();
+      expect(screen.getByText("無職転生 · Vol. 2")).toBeTruthy();
+    });
+  });
 });

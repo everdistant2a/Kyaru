@@ -374,6 +374,12 @@ pub struct ImportMokuroCatalogVolumeInput {
     pub anilist_id: Option<i64>,
     #[serde(default)]
     pub mal_id: Option<i64>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
 }
 
 // =========================================================================
@@ -892,6 +898,9 @@ pub async fn import_mokuro_catalog_volume(
         } else {
             Some(extra_data)
         },
+        series_uid: input.series_uid,
+        series_order: input.series_order,
+        series_label: input.series_label,
     };
 
     import_staged_managed_manga(

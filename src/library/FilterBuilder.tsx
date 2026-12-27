@@ -68,6 +68,7 @@ const BUILTIN_OPTIONS: Array<{
   { label: "Tracking Status", field: "trackingStatus" },
   { label: "Archive Status", field: "status" },
   { label: "Language", field: "language" },
+  { label: "Series", field: "series" },
   { label: "Target Characters", field: "characterCountTarget" },
   { label: "Target Units", field: "unitCountTarget" },
 ];

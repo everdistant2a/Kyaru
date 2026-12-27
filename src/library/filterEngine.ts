@@ -17,7 +17,8 @@ export type FilterField =
         | "status"
         | "language"
         | "characterCountTarget"
-        | "unitCountTarget";
+        | "unitCountTarget"
+        | "series";
     }
   | { kind: "tag" }
   | { kind: "extraData"; key: string };
@@ -74,7 +75,9 @@ function matchesSearch(
     work.variant.toLowerCase().includes(normalizedQuery) ||
     work.category.toLowerCase().includes(normalizedQuery) ||
     work.subcategory.toLowerCase().includes(normalizedQuery) ||
-    work.language.toLowerCase().includes(normalizedQuery)
+    work.language.toLowerCase().includes(normalizedQuery) ||
+    (work.seriesTitle ?? "").toLowerCase().includes(normalizedQuery) ||
+    (work.seriesLabel ?? "").toLowerCase().includes(normalizedQuery)
   ) {
     return true;
   }
@@ -192,6 +195,15 @@ function evaluateRule(
         break;
       case "unitCountTarget":
         matched = compareNumeric(work.unitCountTarget, rule.operator, rule.value);
+        break;
+      case "series":
+        if (rule.operator === "has") {
+          matched = Boolean(work.seriesUid);
+        } else {
+          matched = work.seriesUid
+            ? compareText(work.seriesTitle ?? "", rule.operator, rule.value)
+            : false;
+        }
         break;
     }
   } else {

@@ -664,6 +664,9 @@ impl MediaServerController {
                             extra_data: merged_extra,
                             tag_uids: None,
                             expected_updated_at: None,
+                            series_uid: None,
+                            series_order: None,
+                            series_label: None,
                         },
                     )?
                 } else {
@@ -707,6 +710,9 @@ impl MediaServerController {
                                 extra_data: merged_extra,
                                 tag_uids: None,
                                 expected_updated_at: None,
+                                series_uid: None,
+                                series_order: None,
+                                series_label: None,
                             },
                         )?
                     } else {
@@ -727,6 +733,9 @@ impl MediaServerController {
                                 unit_count_target: total_ep_count,
                                 extra_data: extra_patch,
                                 tag_uids: Vec::new(),
+                                series_uid: None,
+                                series_order: None,
+                                series_label: String::new(),
                             },
                         )?
                     }
@@ -1463,6 +1472,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data,
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
 

@@ -6,8 +6,10 @@ use tauri::State;
 use crate::covers::CoverStore;
 use crate::db::library;
 use crate::db::models::{
-    ApplyMetadataImportInput, CreateTagInput, CreateWorkInput, LibrarySnapshot,
-    LibrarySnapshotRequest, LibraryUiPreferences, MergeWorksInput, MergeWorksResult, Tag, Unit,
+    ApplyMetadataImportInput, AssignWorksToSeriesInput, CreateSeriesInput, CreateTagInput,
+    CreateWorkInput, LibrarySnapshot, LibrarySnapshotRequest, LibraryUiPreferences,
+    MergeWorksInput, MergeWorksResult, Series, SeriesSummary, SplitWorkUnitsIntoSeriesInput,
+    SplitWorkUnitsIntoSeriesResult, Tag, Unit, UnlinkWorksFromSeriesInput, UpdateSeriesInput,
     UpdateWorkInput, UpsertUnitInput, WorkDetail,
 };
 use crate::db::{DbError, DbHandle, DbPriority};
@@ -162,6 +164,77 @@ pub async fn delete_unit(
         Ok(())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn list_series(db: State<'_, DbHandle>) -> Result<Vec<SeriesSummary>, DbError> {
+    library::list_series(db.inner()).await
+}
+
+#[tauri::command]
+pub async fn get_series(
+    db: State<'_, DbHandle>,
+    series_uid: String,
+) -> Result<Series, DbError> {
+    library::get_series(db.inner(), series_uid).await
+}
+
+#[tauri::command]
+pub async fn create_series(
+    db: State<'_, DbHandle>,
+    input: CreateSeriesInput,
+) -> Result<Series, DbError> {
+    library::create_series(db.inner(), input).await
+}
+
+#[tauri::command]
+pub async fn update_series(
+    db: State<'_, DbHandle>,
+    input: UpdateSeriesInput,
+) -> Result<Series, DbError> {
+    library::update_series(db.inner(), input).await
+}
+
+#[tauri::command]
+pub async fn delete_series(
+    db: State<'_, DbHandle>,
+    series_uid: String,
+) -> Result<(), DbError> {
+    library::delete_series(db.inner(), series_uid).await
+}
+
+#[tauri::command]
+pub async fn assign_works_to_series(
+    db: State<'_, DbHandle>,
+    input: AssignWorksToSeriesInput,
+) -> Result<Series, DbError> {
+    library::assign_works_to_series(db.inner(), input).await
+}
+
+#[tauri::command]
+pub async fn unlink_works_from_series(
+    db: State<'_, DbHandle>,
+    input: UnlinkWorksFromSeriesInput,
+) -> Result<usize, DbError> {
+    library::unlink_works_from_series(db.inner(), input).await
+}
+
+#[tauri::command]
+pub async fn split_work_units_into_series(
+    db: State<'_, DbHandle>,
+    telemetry: State<'_, TelemetryRuntime>,
+    input: SplitWorkUnitsIntoSeriesInput,
+) -> Result<SplitWorkUnitsIntoSeriesResult, DbError> {
+    let source_work_uid = input.work_uid.clone();
+    let result = library::split_work_units_into_series(db.inner(), input).await?;
+    if result.source_work_deleted {
+        telemetry.notify_work_deleted(&source_work_uid);
+    }
+    let db_bg = db.inner().clone();
+    tokio::spawn(async move {
+        let _ = crate::telemetry::rollups::rebuild_stale_rollups(&db_bg).await;
+    });
+    Ok(result)
 }
 
 #[tauri::command]

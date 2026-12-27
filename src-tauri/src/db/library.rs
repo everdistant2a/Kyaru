@@ -9,11 +9,14 @@ use uuid::Uuid;
 
 use super::error::DbError;
 use super::models::{
-    ApplyMetadataImportInput, CreateTagInput, CreateWorkInput, LibrarySnapshot,
-    LibrarySnapshotRequest, LibraryUiPreferences, MediaCategory, MergeWorksInput, MergeWorksResult,
-    Tag, TagNamespace, TrackingStatus, Unit, UnitKind, UpdateWorkInput, UpsertUnitInput, Work,
-    WorkDetail, WorkStatus, WorkSummary,
+    ApplyMetadataImportInput, AssignWorksToSeriesInput, CreateSeriesInput, CreateTagInput,
+    CreateWorkInput, LibrarySnapshot, LibrarySnapshotRequest, LibraryUiPreferences, MediaCategory,
+    MergeWorksInput, MergeWorksResult, Series, SeriesSiblingUnit, SeriesSummary,
+    SplitWorkUnitsIntoSeriesInput, SplitWorkUnitsIntoSeriesResult, Tag, TagNamespace,
+    TrackingStatus, Unit, UnitKind, UnlinkWorksFromSeriesInput, UpdateSeriesInput, UpdateWorkInput,
+    UpsertUnitInput, Work, WorkDetail, WorkStatus, WorkSummary,
 };
+use super::{DbHandle, DbPriority};
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -305,6 +308,7 @@ fn parse_work_enums(row: &Row<'_>) -> rusqlite::Result<ParsedWorkFields> {
 
 fn work_from_row(row: &Row<'_>) -> rusqlite::Result<Work> {
     let parsed = parse_work_enums(row)?;
+    let series_title: Option<String> = row.get("series_title").ok().flatten();
 
     Ok(Work {
         id: row.get("id")?,
@@ -321,6 +325,30 @@ fn work_from_row(row: &Row<'_>) -> rusqlite::Result<Work> {
         character_count_target: row.get("character_count_target")?,
         unit_count_target: row.get("unit_count_target")?,
         extra_data: parsed.extra_data,
+        series_uid: row.get("series_uid")?,
+        series_title,
+        series_order: row.get("series_order")?,
+        series_label: row.get("series_label")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        updated_by_device_id: row.get("updated_by_device_id")?,
+    })
+}
+
+fn series_from_row(row: &Row<'_>) -> rusqlite::Result<Series> {
+    let extra_raw: String = row.get("extra_data")?;
+    let extra_data: BTreeMap<String, String> = serde_json::from_str(&extra_raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(Series {
+        id: row.get("id")?,
+        uid: row.get("uid")?,
+        title: row.get("title")?,
+        variant: row.get("variant")?,
+        description: row.get("description")?,
+        cover_blob_sha256: row.get("cover_blob_sha256")?,
+        unit_count_target: row.get("unit_count_target")?,
+        extra_data,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         updated_by_device_id: row.get("updated_by_device_id")?,
@@ -396,6 +424,7 @@ pub fn get_library_snapshot(
 ) -> Result<LibrarySnapshot, DbError> {
     let include_archived = req.include_archived.unwrap_or(true);
     let tags = list_tags(conn)?;
+    let series = list_series_conn(conn)?;
 
     let mut tag_map: HashMap<i64, Vec<String>> = HashMap::new();
     {
@@ -419,7 +448,8 @@ pub fn get_library_snapshot(
             w.id, w.uid, w.title, w.variant, w.category, w.subcategory,
             w.status, w.tracking_status, w.language,
             w.cover_blob_sha256, w.character_count_target, w.unit_count_target,
-            w.extra_data, w.created_at, w.updated_at, w.updated_by_device_id,
+            w.extra_data, w.series_uid, ser.title AS series_title, w.series_order, w.series_label,
+            w.created_at, w.updated_at, w.updated_by_device_id,
             COALESCE(u.unit_count, 0) AS unit_count,
             COALESCE(u.completed_unit_count, 0) AS completed_unit_count,
             COALESCE(u.total_unit_chars, 0) AS total_unit_chars,
@@ -429,6 +459,7 @@ pub fn get_library_snapshot(
             COALESCE(s.logged_characters, 0) AS logged_characters,
             COALESCE(s.session_count, 0) AS session_count
          FROM works w
+         LEFT JOIN series ser ON ser.uid = w.series_uid
          LEFT JOIN (
              SELECT work_id,
                     COUNT(*) AS unit_count,
@@ -469,6 +500,10 @@ pub fn get_library_snapshot(
                 character_count_target: row.get("character_count_target")?,
                 unit_count_target: row.get("unit_count_target")?,
                 extra_data: parsed.extra_data,
+                series_uid: row.get("series_uid")?,
+                series_title: row.get("series_title")?,
+                series_order: row.get("series_order")?,
+                series_label: row.get("series_label")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
                 updated_by_device_id: row.get("updated_by_device_id")?,
@@ -492,7 +527,11 @@ pub fn get_library_snapshot(
         works.push(summary);
     }
 
-    Ok(LibrarySnapshot { works, tags })
+    Ok(LibrarySnapshot {
+        works,
+        tags,
+        series,
+    })
 }
 
 const KEY_LIBRARY_UI_PREFS: &str = "library_ui_prefs";
@@ -574,7 +613,12 @@ pub fn save_portable_ui_prefs(
 }
 
 pub fn get_work_detail(conn: &Connection, work_uid: &str) -> Result<WorkDetail, DbError> {
-    let mut work_stmt = conn.prepare_cached("SELECT * FROM works WHERE uid = ?1")?;
+    let mut work_stmt = conn.prepare_cached(
+        "SELECT w.*, ser.title AS series_title
+         FROM works w
+         LEFT JOIN series ser ON ser.uid = w.series_uid
+         WHERE w.uid = ?1",
+    )?;
     let work = work_stmt
         .query_row(params![work_uid], work_from_row)
         .optional()?
@@ -598,7 +642,70 @@ pub fn get_work_detail(conn: &Connection, work_uid: &str) -> Result<WorkDetail, 
         .query_map(params![work.id], unit_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(WorkDetail { work, tags, units })
+    let series_units = if let Some(ref s_uid) = work.series_uid {
+        let mut sib_stmt = conn.prepare_cached(
+            "SELECT u.*,
+                    w.uid AS sib_work_uid,
+                    w.title AS sib_work_title,
+                    w.series_order AS sib_series_order,
+                    w.series_label AS sib_series_label,
+                    w.cover_blob_sha256 AS sib_work_cover_blob_sha256
+             FROM units u
+             INNER JOIN works w ON w.id = u.work_id
+             WHERE w.series_uid = ?1
+             ORDER BY w.series_order ASC NULLS LAST, w.id ASC, u.sort_index ASC, u.id ASC",
+        )?;
+        let rows = sib_stmt
+            .query_map(params![s_uid], |row| {
+                let unit = unit_from_row(row)?;
+                Ok(SeriesSiblingUnit {
+                    work_uid: row.get("sib_work_uid")?,
+                    work_title: row.get("sib_work_title")?,
+                    series_order: row.get("sib_series_order")?,
+                    series_label: row.get("sib_series_label")?,
+                    work_cover_blob_sha256: row.get("sib_work_cover_blob_sha256")?,
+                    unit,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    } else {
+        Vec::new()
+    };
+
+    Ok(WorkDetail {
+        work,
+        tags,
+        units,
+        series_units,
+    })
+}
+
+fn validate_series_uid_exists(conn: &Connection, series_uid: &str) -> Result<(), DbError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM series WHERE uid = ?1",
+            params![series_uid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(DbError::Validation(format!(
+            "Unknown series uid '{series_uid}'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_series_order(order: Option<f64>) -> Result<Option<f64>, DbError> {
+    if let Some(v) = order {
+        if !v.is_finite() {
+            return Err(DbError::Validation(
+                "series_order must be a finite number".to_string(),
+            ));
+        }
+    }
+    Ok(order)
 }
 
 pub fn create_work(
@@ -616,12 +723,31 @@ pub fn create_work(
             "Target counts cannot be negative".to_string(),
         ));
     }
+    let series_uid = input
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let series_order = if series_uid.is_some() {
+        validate_series_order(input.series_order)?
+    } else {
+        None
+    };
+    let series_label = if series_uid.is_some() {
+        input.series_label.trim().to_string()
+    } else {
+        String::new()
+    };
 
     let uid = Uuid::new_v4().to_string();
     let now = now_ms();
     let extra_json = normalize_and_serialize_extra_data(&input.extra_data)?;
 
     let tx = conn.transaction()?;
+    if let Some(ref s_uid) = series_uid {
+        validate_series_uid_exists(&tx, s_uid)?;
+    }
     let tag_ids = resolve_tag_ids(&tx, &input.tag_uids)?;
 
     tx.execute(
@@ -629,8 +755,9 @@ pub fn create_work(
             uid, title, variant, category, subcategory,
             status, tracking_status, language, description, cover_blob_sha256,
             character_count_target, unit_count_target, extra_data,
+            series_uid, series_order, series_label,
             created_at, updated_at, updated_by_device_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             uid,
             title,
@@ -645,6 +772,9 @@ pub fn create_work(
             input.character_count_target,
             input.unit_count_target,
             extra_json,
+            series_uid,
+            series_order,
+            series_label,
             now,
             now,
             device_id,
@@ -686,11 +816,17 @@ pub fn update_work(
     let extra_json = normalize_and_serialize_extra_data(&input.extra_data)?;
 
     let tx = conn.transaction()?;
-    let (work_id, current_updated_at): (i64, i64) = tx
+    let (work_id, current_updated_at, cur_series_uid, cur_series_order, cur_series_label): (
+        i64,
+        i64,
+        Option<String>,
+        Option<f64>,
+        String,
+    ) = tx
         .query_row(
-            "SELECT id, updated_at FROM works WHERE uid = ?1",
+            "SELECT id, updated_at, series_uid, series_order, series_label FROM works WHERE uid = ?1",
             params![input.uid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?
         .ok_or_else(|| DbError::NotFound(format!("Work {} not found", input.uid)))?;
@@ -703,6 +839,39 @@ pub fn update_work(
             )));
         }
     }
+
+    let next_series_uid = match input.series_uid {
+        None => cur_series_uid,
+        Some(None) => None,
+        Some(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    };
+    if let Some(ref s_uid) = next_series_uid {
+        validate_series_uid_exists(&tx, s_uid)?;
+    }
+
+    let next_series_order = if next_series_uid.is_none() {
+        None
+    } else {
+        match input.series_order {
+            None => cur_series_order,
+            Some(v) => validate_series_order(v)?,
+        }
+    };
+    let next_series_label = if next_series_uid.is_none() {
+        String::new()
+    } else {
+        match input.series_label {
+            None => cur_series_label,
+            Some(s) => s.trim().to_string(),
+        }
+    };
 
     let resolved_tags = match &input.tag_uids {
         Some(uids) => Some(resolve_tag_ids(&tx, uids)?),
@@ -723,8 +892,11 @@ pub fn update_work(
             character_count_target = ?11,
             unit_count_target = ?12,
             extra_data = ?13,
-            updated_at = ?14,
-            updated_by_device_id = ?15
+            series_uid = ?14,
+            series_order = ?15,
+            series_label = ?16,
+            updated_at = ?17,
+            updated_by_device_id = ?18
          WHERE id = ?1",
         params![
             work_id,
@@ -740,6 +912,9 @@ pub fn update_work(
             input.character_count_target,
             input.unit_count_target,
             extra_json,
+            next_series_uid,
+            next_series_order,
+            next_series_label,
             now,
             device_id,
         ],
@@ -1011,6 +1186,19 @@ pub fn merge_works(
     merge_gsm_sync_identities_into(&mut merged_extra, &target.extra_data, &source.extra_data);
     let extra_json = normalize_and_serialize_extra_data(&merged_extra)?;
     let next_created_at = target.created_at.min(source.created_at);
+    let (next_series_uid, next_series_order, next_series_label) = if target.series_uid.is_some() {
+        (
+            target.series_uid.clone(),
+            target.series_order,
+            target.series_label.clone(),
+        )
+    } else {
+        (
+            source.series_uid.clone(),
+            source.series_order,
+            source.series_label.clone(),
+        )
+    };
 
     tx.execute(
         "UPDATE works SET
@@ -1021,8 +1209,11 @@ pub fn merge_works(
             subcategory = ?6,
             extra_data = ?7,
             created_at = ?8,
-            updated_at = ?9,
-            updated_by_device_id = ?10
+            series_uid = ?9,
+            series_order = ?10,
+            series_label = ?11,
+            updated_at = ?12,
+            updated_by_device_id = ?13
          WHERE id = ?1",
         params![
             target.id,
@@ -1033,6 +1224,9 @@ pub fn merge_works(
             next_subcategory,
             extra_json,
             next_created_at,
+            next_series_uid,
+            next_series_order,
+            next_series_label,
             now,
             device_id,
         ],
@@ -1598,7 +1792,9 @@ pub fn referenced_cover_hashes(conn: &Connection) -> Result<HashSet<String>, DbE
     let mut stmt = conn.prepare(
         "SELECT cover_blob_sha256 FROM works WHERE cover_blob_sha256 IS NOT NULL AND trim(cover_blob_sha256) != ''
          UNION
-         SELECT cover_blob_sha256 FROM units WHERE cover_blob_sha256 IS NOT NULL AND trim(cover_blob_sha256) != ''",
+         SELECT cover_blob_sha256 FROM units WHERE cover_blob_sha256 IS NOT NULL AND trim(cover_blob_sha256) != ''
+         UNION
+         SELECT cover_blob_sha256 FROM series WHERE cover_blob_sha256 IS NOT NULL AND trim(cover_blob_sha256) != ''",
     )?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     let mut out = HashSet::new();
@@ -1606,6 +1802,874 @@ pub fn referenced_cover_hashes(conn: &Connection) -> Result<HashSet<String>, DbE
         out.insert(r?);
     }
     Ok(out)
+}
+
+pub fn list_series_conn(conn: &Connection) -> Result<Vec<SeriesSummary>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT
+            s.uid, s.title, s.variant, s.description, s.cover_blob_sha256,
+            s.unit_count_target, s.extra_data, s.created_at, s.updated_at,
+            COALESCE(w.work_count, 0) AS work_count,
+            COALESCE(w.completed_work_count, 0) AS completed_work_count
+         FROM series s
+         LEFT JOIN (
+             SELECT series_uid,
+                    COUNT(*) AS work_count,
+                    SUM(CASE WHEN tracking_status = 'Complete' THEN 1 ELSE 0 END) AS completed_work_count
+             FROM works
+             WHERE series_uid IS NOT NULL
+             GROUP BY series_uid
+         ) w ON w.series_uid = s.uid
+         ORDER BY s.title COLLATE NOCASE ASC, s.variant COLLATE NOCASE ASC, s.id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let extra_raw: String = row.get("extra_data")?;
+        let extra_data: BTreeMap<String, String> =
+            serde_json::from_str(&extra_raw).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+        Ok(SeriesSummary {
+            uid: row.get("uid")?,
+            title: row.get("title")?,
+            variant: row.get("variant")?,
+            description: row.get("description")?,
+            cover_blob_sha256: row.get("cover_blob_sha256")?,
+            unit_count_target: row.get("unit_count_target")?,
+            extra_data,
+            work_count: row.get("work_count")?,
+            completed_work_count: row.get("completed_work_count")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub async fn list_series(db: &DbHandle) -> Result<Vec<SeriesSummary>, DbError> {
+    db.read(list_series_conn).await
+}
+
+pub fn get_series_conn(conn: &Connection, series_uid: &str) -> Result<Series, DbError> {
+    conn.query_row(
+        "SELECT * FROM series WHERE uid = ?1",
+        params![series_uid],
+        series_from_row,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound(format!("Series {series_uid} not found")))
+}
+
+pub async fn get_series(db: &DbHandle, series_uid: String) -> Result<Series, DbError> {
+    db.read(move |conn| get_series_conn(conn, &series_uid)).await
+}
+
+pub fn create_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    input: CreateSeriesInput,
+) -> Result<Series, DbError> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(DbError::Validation(
+            "Series title cannot be empty".to_string(),
+        ));
+    }
+    let variant = input.variant.trim().to_string();
+    if input.unit_count_target < 0 {
+        return Err(DbError::Validation(
+            "Target count cannot be negative".to_string(),
+        ));
+    }
+    let cover = input
+        .cover_blob_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let extra_json = normalize_and_serialize_extra_data(&input.extra_data)?;
+    let uid = Uuid::new_v4().to_string();
+    let now = now_ms();
+
+    conn.execute(
+        "INSERT INTO series (
+            uid, title, variant, description, cover_blob_sha256,
+            unit_count_target, extra_data, created_at, updated_at, updated_by_device_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            uid,
+            title,
+            variant,
+            input.description,
+            cover,
+            input.unit_count_target,
+            extra_json,
+            now,
+            now,
+            device_id,
+        ],
+    )
+    .map_err(|e| {
+        map_sqlite_err(
+            e,
+            &format!("Series with title '{title}' and variant '{variant}' already exists"),
+        )
+    })?;
+
+    get_series_conn(conn, &uid)
+}
+
+pub async fn create_series(db: &DbHandle, input: CreateSeriesInput) -> Result<Series, DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        create_series_conn(conn, &device_id, input)
+    })
+    .await
+}
+
+pub fn update_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    input: UpdateSeriesInput,
+) -> Result<Series, DbError> {
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(DbError::Validation(
+            "Series title cannot be empty".to_string(),
+        ));
+    }
+    let variant = input.variant.trim().to_string();
+    if input.unit_count_target < 0 {
+        return Err(DbError::Validation(
+            "Target count cannot be negative".to_string(),
+        ));
+    }
+    let cover = input
+        .cover_blob_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let extra_json = normalize_and_serialize_extra_data(&input.extra_data)?;
+    let now = now_ms();
+
+    let tx = conn.transaction()?;
+    let (series_id, current_updated_at): (i64, i64) = tx
+        .query_row(
+            "SELECT id, updated_at FROM series WHERE uid = ?1",
+            params![input.uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound(format!("Series {} not found", input.uid)))?;
+
+    if let Some(expected) = input.expected_updated_at {
+        if current_updated_at != expected {
+            return Err(DbError::Conflict(format!(
+                "Series '{}' was modified concurrently; reload before saving",
+                input.uid
+            )));
+        }
+    }
+
+    tx.execute(
+        "UPDATE series SET
+            title = ?2,
+            variant = ?3,
+            description = ?4,
+            cover_blob_sha256 = ?5,
+            unit_count_target = ?6,
+            extra_data = ?7,
+            updated_at = ?8,
+            updated_by_device_id = ?9
+         WHERE id = ?1",
+        params![
+            series_id,
+            title,
+            variant,
+            input.description,
+            cover,
+            input.unit_count_target,
+            extra_json,
+            now,
+            device_id,
+        ],
+    )
+    .map_err(|e| {
+        map_sqlite_err(
+            e,
+            &format!("Series with title '{title}' and variant '{variant}' already exists"),
+        )
+    })?;
+
+    let updated = get_series_conn(&tx, &input.uid)?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+pub async fn update_series(db: &DbHandle, input: UpdateSeriesInput) -> Result<Series, DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        update_series_conn(conn, &device_id, input)
+    })
+    .await
+}
+
+pub fn delete_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    series_uid: &str,
+) -> Result<(), DbError> {
+    let now = now_ms();
+    let tx = conn.transaction()?;
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM series WHERE uid = ?1",
+            params![series_uid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(DbError::NotFound(format!("Series {series_uid} not found")));
+    }
+
+    // CRITICAL FK/Sync rule: explicitly unlink works and bump updated_at BEFORE deleting series
+    // so 3-way sync propagates the unlinking cleanly instead of relying silently on ON DELETE SET NULL.
+    tx.execute(
+        "UPDATE works
+         SET series_uid = NULL,
+             series_order = NULL,
+             series_label = '',
+             updated_at = ?2,
+             updated_by_device_id = ?3
+         WHERE series_uid = ?1",
+        params![series_uid, now, device_id],
+    )?;
+
+    tx.execute("DELETE FROM series WHERE uid = ?1", params![series_uid])?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub async fn delete_series(db: &DbHandle, series_uid: String) -> Result<(), DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        delete_series_conn(conn, &device_id, &series_uid)
+    })
+    .await
+}
+
+pub fn assign_works_to_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    input: AssignWorksToSeriesInput,
+) -> Result<Series, DbError> {
+    let now = now_ms();
+    let tx = conn.transaction()?;
+
+    let requested_uid = input
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut series = if let Some(s_uid) = requested_uid {
+        get_series_conn(&tx, s_uid)?
+    } else {
+        let title = input
+            .new_series_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DbError::Validation(
+                    "Either seriesUid or newSeriesTitle must be provided".to_string(),
+                )
+            })?
+            .to_string();
+        let variant = input
+            .new_series_variant
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let cover = input
+            .new_series_cover_blob_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let existing: Option<Series> = tx
+            .query_row(
+                "SELECT * FROM series WHERE title = ?1 AND variant = ?2",
+                params![title, variant],
+                series_from_row,
+            )
+            .optional()?;
+
+        if let Some(mut found) = existing {
+            if found
+                .cover_blob_sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+                && cover.is_some()
+            {
+                tx.execute(
+                    "UPDATE series SET cover_blob_sha256 = ?2, updated_at = ?3, updated_by_device_id = ?4 WHERE id = ?1",
+                    params![found.id, cover, now, device_id],
+                )?;
+                found.cover_blob_sha256 = cover;
+                found.updated_at = now;
+            }
+            found
+        } else {
+            let new_uid = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO series (
+                    uid, title, variant, description, cover_blob_sha256,
+                    unit_count_target, extra_data, created_at, updated_at, updated_by_device_id
+                ) VALUES (?1, ?2, ?3, '', ?4, 0, '{}', ?5, ?6, ?7)",
+                params![new_uid, title, variant, cover, now, now, device_id],
+            )
+            .map_err(|e| {
+                map_sqlite_err(
+                    e,
+                    &format!("Series with title '{title}' and variant '{variant}' already exists"),
+                )
+            })?;
+            get_series_conn(&tx, &new_uid)?
+        }
+    };
+
+    let mut fallback_cover: Option<String> = None;
+
+    for member in input.members {
+        let w_uid = member.work_uid.trim();
+        if w_uid.is_empty() {
+            continue;
+        }
+        let order = validate_series_order(member.series_order)?;
+        let label = member.series_label.trim().to_string();
+
+        let (work_id, work_cover): (i64, Option<String>) = tx
+            .query_row(
+                "SELECT id, cover_blob_sha256 FROM works WHERE uid = ?1",
+                params![w_uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| DbError::NotFound(format!("Work {w_uid} not found")))?;
+
+        if fallback_cover.is_none() {
+            fallback_cover = work_cover
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+
+        tx.execute(
+            "UPDATE works
+             SET series_uid = ?2,
+                 series_order = ?3,
+                 series_label = ?4,
+                 updated_at = ?5,
+                 updated_by_device_id = ?6
+             WHERE id = ?1",
+            params![work_id, series.uid, order, label, now, device_id],
+        )?;
+    }
+
+    if series
+        .cover_blob_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        if let Some(cover) = fallback_cover {
+            tx.execute(
+                "UPDATE series
+                 SET cover_blob_sha256 = ?2, updated_at = ?3, updated_by_device_id = ?4
+                 WHERE id = ?1",
+                params![series.id, cover, now, device_id],
+            )?;
+            series = get_series_conn(&tx, &series.uid)?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(series)
+}
+
+pub async fn assign_works_to_series(
+    db: &DbHandle,
+    input: AssignWorksToSeriesInput,
+) -> Result<Series, DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        assign_works_to_series_conn(conn, &device_id, input)
+    })
+    .await
+}
+
+pub fn unlink_works_from_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    input: UnlinkWorksFromSeriesInput,
+) -> Result<usize, DbError> {
+    let now = now_ms();
+    let tx = conn.transaction()?;
+    let mut updated = 0usize;
+    for raw_uid in input.work_uids {
+        let uid = raw_uid.trim();
+        if uid.is_empty() {
+            continue;
+        }
+        updated += tx.execute(
+            "UPDATE works
+             SET series_uid = NULL,
+                 series_order = NULL,
+                 series_label = '',
+                 updated_at = ?2,
+                 updated_by_device_id = ?3
+             WHERE uid = ?1 AND series_uid IS NOT NULL",
+            params![uid, now, device_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
+pub async fn unlink_works_from_series(
+    db: &DbHandle,
+    input: UnlinkWorksFromSeriesInput,
+) -> Result<usize, DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        unlink_works_from_series_conn(conn, &device_id, input)
+    })
+    .await
+}
+
+fn extract_series_order_from_label(label: &str) -> Option<f64> {
+    if let Some(n) = parse_leading_number(label) {
+        return Some(n);
+    }
+    let bytes = label.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut saw_dot = false;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_digit() {
+                    i += 1;
+                } else if bytes[i] == b'.' && !saw_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                    saw_dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Ok(n) = label[start..i].parse::<f64>() {
+                if n.is_finite() {
+                    return Some(n);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn next_unique_work_title(
+    conn: &Connection,
+    base_title: &str,
+    variant: &str,
+    label_hint: &str,
+) -> Result<String, DbError> {
+    let exists = |candidate: &str| -> Result<bool, DbError> {
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM works WHERE title = ?1 AND variant = ?2",
+                params![candidate, variant],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false))
+    };
+
+    if !exists(base_title)? {
+        return Ok(base_title.to_string());
+    }
+    let hint = label_hint.trim();
+    if !hint.is_empty() {
+        let with_hint = format!("{base_title} ({hint})");
+        if !exists(&with_hint)? {
+            return Ok(with_hint);
+        }
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base_title} ({suffix})");
+        if !exists(&candidate)? {
+            return Ok(candidate);
+        }
+        suffix += 1;
+    }
+}
+
+pub fn split_work_units_into_series_conn(
+    conn: &mut Connection,
+    device_id: &str,
+    input: SplitWorkUnitsIntoSeriesInput,
+) -> Result<SplitWorkUnitsIntoSeriesResult, DbError> {
+    let source_uid = input.work_uid.trim().to_string();
+    if source_uid.is_empty() {
+        return Err(DbError::Validation("workUid is required".to_string()));
+    }
+
+    let now = now_ms();
+    let tx = conn.transaction()?;
+
+    let source: Work = tx
+        .query_row(
+            "SELECT w.*, ser.title AS series_title
+             FROM works w
+             LEFT JOIN series ser ON ser.uid = w.series_uid
+             WHERE w.uid = ?1",
+            params![source_uid],
+            work_from_row,
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound(format!("Work {source_uid} not found")))?;
+
+    let all_units: Vec<Unit> = {
+        let mut stmt = tx.prepare(
+            "SELECT * FROM units WHERE work_id = ?1 ORDER BY sort_index ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![source.id], unit_from_row)?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let units_to_split: Vec<Unit> = match input.unit_uids {
+        Some(ref requested) if !requested.is_empty() => {
+            let filter: HashSet<&str> = requested
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let selected: Vec<Unit> = all_units
+                .into_iter()
+                .filter(|u| filter.contains(u.uid.as_str()))
+                .collect();
+            if selected.is_empty() {
+                return Err(DbError::Validation(
+                    "None of the requested unitUids belong to this work".to_string(),
+                ));
+            }
+            selected
+        }
+        _ => {
+            if all_units.is_empty() {
+                return Err(DbError::Validation(
+                    "Work has no units to split into series works".to_string(),
+                ));
+            }
+            all_units
+        }
+    };
+
+    // Invalidate rollups for source work and its event dates before mutating rows.
+    invalidate_work_rollup_dates(&tx, source.id)?;
+    let extra_dates: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT logical_date FROM reading_events WHERE work_id = ?1
+             UNION
+             SELECT DISTINCT logical_date FROM lookup_events WHERE work_id = ?1
+             UNION
+             SELECT DISTINCT logical_date FROM mining_events WHERE work_id = ?1
+             UNION
+             SELECT DISTINCT logical_date FROM work_daily_rollups WHERE work_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![source.id], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for d in extra_dates {
+        crate::telemetry::rollups::invalidate_rollup_date(&tx, &d)?;
+    }
+
+    // Reuse source's existing series or create/reuse one from source metadata.
+    let series = if let Some(ref existing_series_uid) = source.series_uid {
+        get_series_conn(&tx, existing_series_uid)?
+    } else {
+        let s_title = input
+            .series_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(source.title.trim())
+            .to_string();
+        let s_variant = input
+            .series_variant
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(source.variant.trim())
+            .to_string();
+
+        let existing_series: Option<Series> = tx
+            .query_row(
+                "SELECT * FROM series WHERE title = ?1 AND variant = ?2",
+                params![s_title, s_variant],
+                series_from_row,
+            )
+            .optional()?;
+
+        if let Some(found) = existing_series {
+            found
+        } else {
+            let new_series_uid = Uuid::new_v4().to_string();
+            let target_count = source
+                .unit_count_target
+                .max(units_to_split.len() as i64)
+                .max(0);
+            tx.execute(
+                "INSERT INTO series (
+                    uid, title, variant, description, cover_blob_sha256,
+                    unit_count_target, extra_data, created_at, updated_at, updated_by_device_id
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, '{}', ?7, ?8, ?9)",
+                params![
+                    new_series_uid,
+                    s_title,
+                    s_variant,
+                    source.description,
+                    source.cover_blob_sha256,
+                    target_count,
+                    now,
+                    now,
+                    device_id,
+                ],
+            )
+            .map_err(|e| {
+                map_sqlite_err(
+                    e,
+                    &format!("Series with title '{s_title}' and variant '{s_variant}' already exists"),
+                )
+            })?;
+            get_series_conn(&tx, &new_series_uid)?
+        }
+    };
+
+    // Copy non-unit-specific extra_data (excluding gsm_sync identity keys so split volumes
+    // do not collide on a single GSM scene binding).
+    let mut copied_extra = source.extra_data.clone();
+    copied_extra.retain(|k, _| {
+        let trimmed = k.trim();
+        !trimmed.eq_ignore_ascii_case(GSM_SYNC_KEY)
+            && !trimmed.eq_ignore_ascii_case(GSM_SYNC_ALIASES_KEY)
+    });
+    let copied_extra_json = normalize_and_serialize_extra_data(&copied_extra)?;
+
+    let source_tag_ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT tag_id FROM work_tags WHERE work_id = ?1")?;
+        let rows = stmt.query_map(params![source.id], |r| r.get::<_, i64>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut created_work_uids: Vec<String> = Vec::with_capacity(units_to_split.len());
+    let mut moved_sessions = 0usize;
+    let mut moved_events = 0usize;
+
+    for (idx, u) in units_to_split.into_iter().enumerate() {
+        let unit_label = u.number_label.trim();
+        let unit_title = u.title.trim();
+
+        let base_work_title = if !unit_title.is_empty() && unit_title != source.title.trim() {
+            unit_title.to_string()
+        } else if !unit_label.is_empty() {
+            format!("{} {}", series.title, unit_label)
+        } else {
+            format!("{} {}", series.title, idx + 1)
+        };
+
+        let label_hint = if !unit_label.is_empty() {
+            unit_label.to_string()
+        } else {
+            format!("Vol. {}", idx + 1)
+        };
+        let new_work_title =
+            next_unique_work_title(&tx, &base_work_title, &source.variant, &label_hint)?;
+
+        let series_order = extract_series_order_from_label(unit_label)
+            .unwrap_or_else(|| (idx + 1) as f64);
+        let series_label = label_hint;
+
+        let vol_cover = u
+            .cover_blob_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                source
+                    .cover_blob_sha256
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            });
+
+        let new_work_uid = Uuid::new_v4().to_string();
+        let vol_created_at = u.created_at.min(now);
+
+        tx.execute(
+            "INSERT INTO works (
+                uid, title, variant, category, subcategory,
+                status, tracking_status, language, description, cover_blob_sha256,
+                character_count_target, unit_count_target, extra_data,
+                series_uid, series_order, series_label,
+                created_at, updated_at, updated_by_device_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9, ?10, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                new_work_uid,
+                new_work_title,
+                source.variant,
+                source.category.as_str(),
+                source.subcategory,
+                source.status.as_str(),
+                u.tracking_status.as_str(),
+                source.language,
+                vol_cover,
+                u.character_count.max(0),
+                copied_extra_json,
+                series.uid,
+                series_order,
+                series_label,
+                vol_created_at,
+                now,
+                device_id,
+            ],
+        )
+        .map_err(|e| {
+            map_sqlite_err(
+                e,
+                &format!(
+                    "Work with title '{new_work_title}' and variant '{}' already exists",
+                    source.variant
+                ),
+            )
+        })?;
+        let new_work_id = tx.last_insert_rowid();
+
+        if !source_tag_ids.is_empty() {
+            replace_work_tags_tx(&tx, new_work_id, &source_tag_ids, now)?;
+        }
+
+        // Move unit row (preserving uid, cover_blob_sha256, media_asset_uri, reader_progress_json, etc.).
+        tx.execute(
+            "UPDATE units
+             SET work_id = ?1,
+                 work_uid = ?2,
+                 sort_index = 0,
+                 updated_at = ?3,
+                 updated_by_device_id = ?4
+             WHERE id = ?5",
+            params![new_work_id, new_work_uid, now, device_id, u.id],
+        )?;
+
+        // Repoint unit-attributed telemetry & milestones to the new volume Work.
+        moved_sessions += tx.execute(
+            "UPDATE sessions
+             SET work_id = ?1, work_uid = ?2, updated_at = ?3, updated_by_device_id = ?4
+             WHERE unit_id = ?5",
+            params![new_work_id, new_work_uid, now, device_id, u.id],
+        )?;
+        moved_events += tx.execute(
+            "UPDATE reading_events SET work_id = ?1 WHERE unit_id = ?2",
+            params![new_work_id, u.id],
+        )?;
+        moved_events += tx.execute(
+            "UPDATE lookup_events SET work_id = ?1 WHERE unit_id = ?2",
+            params![new_work_id, u.id],
+        )?;
+        moved_events += tx.execute(
+            "UPDATE mining_events SET work_id = ?1 WHERE unit_id = ?2",
+            params![new_work_id, u.id],
+        )?;
+        tx.execute(
+            "UPDATE milestones
+             SET work_id = ?1, work_uid = ?2, updated_at = ?3, updated_by_device_id = ?4
+             WHERE unit_uid = ?5",
+            params![new_work_id, new_work_uid, now, device_id, u.uid],
+        )?;
+
+        created_work_uids.push(new_work_uid);
+    }
+
+    // Delete original container work if no units, sessions, or events remain on it.
+    let remaining_units: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM units WHERE work_id = ?1",
+        params![source.id],
+        |r| r.get(0),
+    )?;
+    let remaining_sessions: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sessions WHERE work_id = ?1",
+        params![source.id],
+        |r| r.get(0),
+    )?;
+    let remaining_events: i64 = tx.query_row(
+        "SELECT
+            (SELECT COUNT(*) FROM reading_events WHERE work_id = ?1)
+          + (SELECT COUNT(*) FROM lookup_events WHERE work_id = ?1)
+          + (SELECT COUNT(*) FROM mining_events WHERE work_id = ?1)",
+        params![source.id],
+        |r| r.get(0),
+    )?;
+
+    let source_work_deleted = if remaining_units == 0 && remaining_sessions == 0 && remaining_events == 0 {
+        tx.execute("DELETE FROM works WHERE id = ?1", params![source.id])?;
+        true
+    } else {
+        false
+    };
+
+    let mut created_works = Vec::with_capacity(created_work_uids.len());
+    for w_uid in &created_work_uids {
+        created_works.push(get_work_detail(&tx, w_uid)?);
+    }
+    let final_series = get_series_conn(&tx, &series.uid)?;
+
+    tx.commit()?;
+    Ok(SplitWorkUnitsIntoSeriesResult {
+        series: final_series,
+        created_works,
+        source_work_deleted,
+        moved_sessions,
+        moved_events,
+    })
+}
+
+pub async fn split_work_units_into_series(
+    db: &DbHandle,
+    input: SplitWorkUnitsIntoSeriesInput,
+) -> Result<SplitWorkUnitsIntoSeriesResult, DbError> {
+    let device_id = db.device_id().to_string();
+    db.write(DbPriority::High, move |conn| {
+        split_work_units_into_series_conn(conn, &device_id, input)
+    })
+    .await
 }
 
 pub fn parse_leading_number(raw: &str) -> Option<f64> {
@@ -2099,6 +3163,9 @@ mod tests {
             unit_count_target: 3,
             extra_data: extra,
             tag_uids: vec![],
+            series_uid: None,
+            series_order: None,
+            series_label: String::new(),
         }
     }
 
@@ -2184,6 +3251,9 @@ mod tests {
                             extra_data: w.extra_data,
                             tag_uids: None,
                             expected_updated_at: Some(w.updated_at - 1),
+                            series_uid: None,
+                            series_order: None,
+                            series_label: None,
                         },
                     )
                 }
@@ -2571,6 +3641,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let unlogged = create_work(
@@ -2590,6 +3663,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 conn.execute(
@@ -2747,6 +3823,9 @@ mod tests {
                             unit_count_target: 0,
                             extra_data: target_extra,
                             tag_uids: vec![tag_shared.uid.clone(), tag_tgt.uid.clone()],
+                            series_uid: None,
+                            series_order: None,
+                            series_label: String::new(),
                         },
                     )?;
 
@@ -2772,6 +3851,9 @@ mod tests {
                             unit_count_target: 12,
                             extra_data: source_extra,
                             tag_uids: vec![tag_shared.uid.clone(), tag_src.uid.clone()],
+                            series_uid: None,
+                            series_order: None,
+                            series_label: String::new(),
                         },
                     )?;
 
@@ -3163,6 +4245,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: extra,
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     };
 
                     let w1 = create_work(
@@ -3409,6 +4494,9 @@ mod tests {
                                     format!(r#"{{"key":"{gsm_key}","source":"epub"}}"#),
                                 )]),
                                 tag_uids: vec![],
+                                series_uid: None,
+                                series_order: None,
+                                series_label: String::new(),
                             },
                         )?;
                         let unit = upsert_unit(
@@ -3605,6 +4693,9 @@ mod tests {
                                 unit_count_target: 1,
                                 extra_data: BTreeMap::new(),
                                 tag_uids: vec![],
+                                series_uid: None,
+                                series_order: None,
+                                series_label: String::new(),
                             },
                         )?;
                         let u = upsert_unit(
@@ -3705,5 +4796,466 @@ mod tests {
         );
         assert_eq!(prog.updated_at, 500);
         assert!((prog.percent_complete - 85.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn series_crud_assign_unlink_delete_and_cover_protection() {
+        use super::super::models::SeriesMemberAssignment;
+
+        let dir = tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("series.db")).expect("open db");
+        let dev = db.device_id().to_string();
+
+        let cover_v1 = "a".repeat(64);
+        let cover_ser = "c".repeat(64);
+
+        let mut w1_in = sample_work("Bookworm Vol 1", "LN");
+        w1_in.cover_blob_sha256 = Some(cover_v1.clone());
+        w1_in.tracking_status = TrackingStatus::Complete;
+        let w1 = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                move |conn| create_work(conn, &dev, w1_in)
+            })
+            .await
+            .expect("create w1");
+
+        let w2_in = sample_work("Bookworm Vol 2", "LN");
+        let w2 = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                move |conn| create_work(conn, &dev, w2_in)
+            })
+            .await
+            .expect("create w2");
+
+        // Add units to each work so series_units ordering is exercised.
+        let u1 = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                let w_uid = w1.work.uid.clone();
+                move |conn| {
+                    upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: w_uid,
+                            unit_kind: UnitKind::Volume,
+                            sort_index: 0,
+                            number_label: "1".into(),
+                            title: "Vol 1".into(),
+                            character_count: 100_000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: None,
+                            tracking_status: TrackingStatus::Complete,
+                        },
+                    )
+                }
+            })
+            .await
+            .expect("u1");
+        let u2 = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                let w_uid = w2.work.uid.clone();
+                move |conn| {
+                    upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: w_uid,
+                            unit_kind: UnitKind::Volume,
+                            sort_index: 0,
+                            number_label: "2".into(),
+                            title: "Vol 2".into(),
+                            character_count: 110_000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: None,
+                            tracking_status: TrackingStatus::Ongoing,
+                        },
+                    )
+                }
+            })
+            .await
+            .expect("u2");
+
+        // Non-destructive assign creates a new series and defaults cover from first member work.
+        let series = assign_works_to_series(
+            &db,
+            AssignWorksToSeriesInput {
+                series_uid: None,
+                new_series_title: Some("Ascendance of a Bookworm".into()),
+                new_series_variant: Some("LN".into()),
+                new_series_cover_blob_sha256: None,
+                members: vec![
+                    SeriesMemberAssignment {
+                        work_uid: w2.work.uid.clone(),
+                        series_order: Some(2.0),
+                        series_label: "Vol. 2".into(),
+                    },
+                    SeriesMemberAssignment {
+                        work_uid: w1.work.uid.clone(),
+                        series_order: Some(1.0),
+                        series_label: "Vol. 1".into(),
+                    },
+                ],
+            },
+        )
+        .await
+        .expect("assign works to new series");
+        assert_eq!(series.title, "Ascendance of a Bookworm");
+        assert_eq!(series.cover_blob_sha256.as_deref(), Some(cover_v1.as_str()));
+
+        // Duplicate (title, variant) via create_series fails with DuplicateIdentity.
+        let dup_ser = create_series(
+            &db,
+            CreateSeriesInput {
+                title: "Ascendance of a Bookworm".into(),
+                variant: "LN".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(matches!(dup_ser, Err(DbError::DuplicateIdentity(_))));
+
+        // Update series with distinct cover and verify referenced_cover_hashes protects it.
+        let updated_ser = update_series(
+            &db,
+            UpdateSeriesInput {
+                uid: series.uid.clone(),
+                title: series.title.clone(),
+                variant: series.variant.clone(),
+                description: "Updated synopsis".into(),
+                cover_blob_sha256: Some(cover_ser.clone()),
+                unit_count_target: 33,
+                extra_data: BTreeMap::from([("Author".into(), "Kazuki Miya".into())]),
+                expected_updated_at: Some(series.updated_at),
+            },
+        )
+        .await
+        .expect("update series");
+        assert_eq!(updated_ser.unit_count_target, 33);
+
+        let hashes = db.read(referenced_cover_hashes).await.expect("cover hashes");
+        assert!(hashes.contains(&cover_ser));
+        assert!(hashes.contains(&cover_v1));
+
+        // LibrarySnapshot populates series summary counts and work series fields.
+        let snap = db
+            .read(|conn| get_library_snapshot(conn, &LibrarySnapshotRequest::default()))
+            .await
+            .expect("snapshot");
+        assert_eq!(snap.series.len(), 1);
+        assert_eq!(snap.series[0].work_count, 2);
+        assert_eq!(snap.series[0].completed_work_count, 1);
+        let snap_w1 = snap.works.iter().find(|w| w.uid == w1.work.uid).unwrap();
+        assert_eq!(snap_w1.series_uid.as_deref(), Some(series.uid.as_str()));
+        assert_eq!(
+            snap_w1.series_title.as_deref(),
+            Some("Ascendance of a Bookworm")
+        );
+        assert_eq!(snap_w1.series_order, Some(1.0));
+        assert_eq!(snap_w1.series_label, "Vol. 1");
+
+        // get_work_detail returns series_units ordered by series_order ASC (u1 before u2).
+        let detail = db
+            .read({
+                let w_uid = w2.work.uid.clone();
+                move |conn| get_work_detail(conn, &w_uid)
+            })
+            .await
+            .expect("detail");
+        assert_eq!(detail.series_units.len(), 2);
+        assert_eq!(detail.series_units[0].unit.uid, u1.uid);
+        assert_eq!(detail.series_units[1].unit.uid, u2.uid);
+
+        // Unlink w2 only: series and w1 remain intact.
+        let unlinked = unlink_works_from_series(
+            &db,
+            UnlinkWorksFromSeriesInput {
+                work_uids: vec![w2.work.uid.clone()],
+            },
+        )
+        .await
+        .expect("unlink w2");
+        assert_eq!(unlinked, 1);
+
+        let w2_after_unlink = db
+            .read({
+                let w_uid = w2.work.uid.clone();
+                move |conn| get_work_detail(conn, &w_uid)
+            })
+            .await
+            .expect("w2 detail");
+        assert_eq!(w2_after_unlink.work.series_uid, None);
+        assert!(w2_after_unlink.series_units.is_empty());
+
+        // Set w1.updated_at to an older timestamp so we can verify delete_series bumps it.
+        db.write_internal(DbPriority::High, {
+            let w_uid = w1.work.uid.clone();
+            move |conn| {
+                conn.execute(
+                    "UPDATE works SET updated_at = 100 WHERE uid = ?1",
+                    params![w_uid],
+                )?;
+                Ok(())
+            }
+        })
+        .await
+        .expect("backdate w1");
+
+        // Delete series -> w1 unlinked with bumped updated_at AND tombstone recorded for 'series'.
+        delete_series(&db, series.uid.clone())
+            .await
+            .expect("delete series");
+
+        let w1_after_del = db
+            .read({
+                let w_uid = w1.work.uid.clone();
+                move |conn| get_work_detail(conn, &w_uid)
+            })
+            .await
+            .expect("w1 after delete_series");
+        assert_eq!(w1_after_del.work.series_uid, None);
+        assert_eq!(w1_after_del.work.series_order, None);
+        assert_eq!(w1_after_del.work.series_label, "");
+        assert!(w1_after_del.work.updated_at > 100);
+
+        let tombstone_count: i64 = db
+            .read({
+                let s_uid = series.uid.clone();
+                move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT COUNT(*) FROM sync_tombstones WHERE entity_kind = 'series' AND entity_uid = ?1",
+                        params![s_uid],
+                        |r| r.get(0),
+                    )?)
+                }
+            })
+            .await
+            .expect("tombstone count");
+        assert_eq!(tombstone_count, 1);
+    }
+
+    #[tokio::test]
+    async fn split_work_units_into_series_preserves_covers_media_progress_and_telemetry() {
+        let dir = tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("split.db")).expect("open db");
+        let dev = db.device_id().to_string();
+
+        let cover_src = "0".repeat(64);
+        let cover_u1 = "1".repeat(64);
+        let prog1 = r#"{"schemaVersion":1,"activeSurface":"epub","percentComplete":100,"updatedAt":1000}"#;
+        let prog2 = r#"{"schemaVersion":1,"activeSurface":"epub","percentComplete":35,"updatedAt":2000}"#;
+
+        let (src_uid, u1_uid, u2_uid, tag_uid) = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                let cover_src = cover_src.clone();
+                let cover_u1 = cover_u1.clone();
+                move |conn| {
+                    let tag = create_tag(
+                        conn,
+                        &dev,
+                        CreateTagInput {
+                            namespace: TagNamespace::Genre,
+                            name: "Fantasy".into(),
+                            color: "#7c3aed".into(),
+                        },
+                    )?;
+                    let mut w_in = sample_work("Mushoku Tensei", "LN");
+                    w_in.cover_blob_sha256 = Some(cover_src);
+                    w_in.tag_uids = vec![tag.uid.clone()];
+                    let src = create_work(conn, &dev, w_in)?;
+
+                    let u1 = upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: src.work.uid.clone(),
+                            unit_kind: UnitKind::Volume,
+                            sort_index: 0,
+                            number_label: "Vol. 1".into(),
+                            title: "Mushoku Tensei 1".into(),
+                            character_count: 95_000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: Some(cover_u1),
+                            tracking_status: TrackingStatus::Complete,
+                        },
+                    )?;
+                    let u2 = upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: src.work.uid.clone(),
+                            unit_kind: UnitKind::Volume,
+                            sort_index: 1,
+                            number_label: "Vol. 2".into(),
+                            title: "Mushoku Tensei 2".into(),
+                            character_count: 102_000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: None, // falls back to source work cover
+                            tracking_status: TrackingStatus::Ongoing,
+                        },
+                    )?;
+
+                    conn.execute(
+                        "UPDATE units SET media_asset_uri = ?1, media_asset_sha256 = ?2, reader_progress_json = ?3 WHERE id = ?4",
+                        params!["managed://m1.epub", "a".repeat(64), prog1, u1.id],
+                    )?;
+                    conn.execute(
+                        "UPDATE units SET media_asset_uri = ?1, media_asset_sha256 = ?2, reader_progress_json = ?3 WHERE id = ?4",
+                        params!["managed://m2.epub", "b".repeat(64), prog2, u2.id],
+                    )?;
+
+                    // Seed unit-attributed sessions, reading_events, lookup_events, and mining_events.
+                    conn.execute(
+                        "INSERT INTO sessions (uid, work_id, work_uid, unit_id, unit_uid, category, anchor_date, active_reading_seconds, characters_read, updated_at, updated_by_device_id)
+                         VALUES ('sess-u1', ?1, ?2, ?3, ?4, 'Reading', '2026-12-01', 3600.0, 15000, 100, 'dev'),
+                                ('sess-u2', ?1, ?2, ?5, ?6, 'Reading', '2026-12-02', 1800.0, 8000, 200, 'dev')",
+                        params![src.work.id, src.work.uid, u1.id, u1.uid, u2.id, u2.uid],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO reading_events (uid, session_uid, work_id, unit_id, timestamp_ms, logical_date, raw_text, cleaned_char_count)
+                         VALUES ('rev-u1', 'sess-u1', ?1, ?2, 1000, '2026-12-01', '転生した。', 5),
+                                ('rev-u2', 'sess-u2', ?1, ?3, 2000, '2026-12-02', '魔法を学ぶ。', 6)",
+                        params![src.work.id, u1.id, u2.id],
+                    )?;
+                    conn.execute(
+                        "INSERT INTO lookup_events (uid, session_uid, work_id, unit_id, reading_event_uid, headword, timestamp_ms, logical_date)
+                         VALUES ('lkp-u1', 'sess-u1', ?1, ?2, 'rev-u1', '転生', 1001, '2026-12-01')",
+                        params![src.work.id, u1.id],
+                    )?;
+
+                    Ok((src.work.uid, u1.uid, u2.uid, tag.uid))
+                }
+            })
+            .await
+            .expect("seed merged work");
+
+        let res = split_work_units_into_series(
+            &db,
+            SplitWorkUnitsIntoSeriesInput {
+                work_uid: src_uid.clone(),
+                unit_uids: None,
+                series_title: None,
+                series_variant: None,
+            },
+        )
+        .await
+        .expect("split work units into series");
+
+        assert!(res.source_work_deleted);
+        assert_eq!(res.series.title, "Mushoku Tensei");
+        assert_eq!(res.created_works.len(), 2);
+        assert_eq!(res.moved_sessions, 2);
+        assert_eq!(res.moved_events, 3); // 2 reading_events + 1 lookup_event
+
+        let vol1 = &res.created_works[0];
+        let vol2 = &res.created_works[1];
+        assert_eq!(vol1.work.title, "Mushoku Tensei 1");
+        assert_eq!(vol1.work.cover_blob_sha256.as_deref(), Some(cover_u1.as_str()));
+        assert_eq!(vol1.work.series_uid.as_deref(), Some(res.series.uid.as_str()));
+        assert_eq!(vol1.work.series_order, Some(1.0));
+        assert_eq!(vol1.work.series_label, "Vol. 1");
+        assert_eq!(vol1.work.tracking_status, TrackingStatus::Complete);
+        assert_eq!(vol1.tags.len(), 1);
+        assert_eq!(vol1.tags[0].uid, tag_uid);
+        assert_eq!(vol1.units.len(), 1);
+        assert_eq!(vol1.units[0].uid, u1_uid);
+        assert_eq!(vol1.units[0].media_asset_uri.as_deref(), Some("managed://m1.epub"));
+        assert_eq!(vol1.units[0].reader_progress_json, prog1);
+        assert_eq!(vol1.series_units.len(), 2);
+
+        assert_eq!(vol2.work.title, "Mushoku Tensei 2");
+        assert_eq!(vol2.work.cover_blob_sha256.as_deref(), Some(cover_src.as_str()));
+        assert_eq!(vol2.work.series_order, Some(2.0));
+        assert_eq!(vol2.units[0].uid, u2_uid);
+        assert_eq!(vol2.units[0].reader_progress_json, prog2);
+
+        // Verify sessions, reading_events, and lookup_events were repointed to the new works.
+        let (s1_work_uid, s2_work_uid, lkp_work_id): (String, String, i64) = db
+            .read(|conn| {
+                let s1: String = conn.query_row(
+                    "SELECT work_uid FROM sessions WHERE uid = 'sess-u1'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let s2: String = conn.query_row(
+                    "SELECT work_uid FROM sessions WHERE uid = 'sess-u2'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let lkp_wid: i64 = conn.query_row(
+                    "SELECT work_id FROM lookup_events WHERE uid = 'lkp-u1'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((s1, s2, lkp_wid))
+            })
+            .await
+            .expect("verify repointed telemetry");
+        assert_eq!(s1_work_uid, vol1.work.uid);
+        assert_eq!(s2_work_uid, vol2.work.uid);
+        assert_eq!(lkp_work_id, vol1.work.id);
+
+        // If unattributed (unit_id IS NULL) sessions remain on source, source work is preserved.
+        let kept_src_uid = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                move |conn| {
+                    let w = create_work(conn, &dev, sample_work("Kept Container", ""))?;
+                    upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: w.work.uid.clone(),
+                            unit_kind: UnitKind::Volume,
+                            sort_index: 0,
+                            number_label: "1".into(),
+                            title: "Kept Container 1".into(),
+                            character_count: 50_000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: None,
+                            tracking_status: TrackingStatus::Ongoing,
+                        },
+                    )?;
+                    conn.execute(
+                        "INSERT INTO sessions (uid, work_id, work_uid, unit_id, category, anchor_date, active_reading_seconds, updated_at, updated_by_device_id)
+                         VALUES ('sess-unattr', ?1, ?2, NULL, 'Reading', '2026-12-03', 600.0, 300, 'dev')",
+                        params![w.work.id, w.work.uid],
+                    )?;
+                    Ok(w.work.uid)
+                }
+            })
+            .await
+            .expect("seed unattributed work");
+
+        let res_kept = split_work_units_into_series(
+            &db,
+            SplitWorkUnitsIntoSeriesInput {
+                work_uid: kept_src_uid.clone(),
+                unit_uids: None,
+                series_title: None,
+                series_variant: None,
+            },
+        )
+        .await
+        .expect("split with unattributed session");
+        assert!(!res_kept.source_work_deleted);
+        let still_exists = db
+            .read(move |conn| get_work_detail(conn, &kept_src_uid))
+            .await;
+        assert!(still_exists.is_ok());
     }
 }

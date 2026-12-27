@@ -6,6 +6,7 @@ import type {
   KanjiSortPreset,
   LinguisticsSnapshot,
   SentenceReadabilityBucket,
+  SeriesSummary,
   WorkSummary,
 } from "../services/types";
 import { AnkiAnalyticsPanel } from "./AnkiAnalyticsPanel";
@@ -29,6 +30,8 @@ interface LinguisticsViewProps {
   refreshNonce?: number;
   activeSubTab?: LinguisticsTab;
   onSubTabChange?: (tab: LinguisticsTab) => void;
+  initialSeriesUid?: string | null;
+  onInitialSeriesHandled?: () => void;
   embeddedInStats?: boolean;
 }
 
@@ -53,7 +56,8 @@ interface LinguisticsSectionScope {
 
 interface LinguisticsServiceCache {
   works: WorkSummary[] | null;
-  worksInFlight: Promise<WorkSummary[]> | null;
+  series: SeriesSummary[] | null;
+  worksInFlight: Promise<{ works: WorkSummary[]; series: SeriesSummary[] }> | null;
   snapshots: Map<string, LinguisticsSnapshot>;
   comprehension: Map<string, ComprehensionSummary>;
   untokenizedCount: number | null;
@@ -74,6 +78,7 @@ function getLinguisticsCache(
   if (!cache) {
     cache = {
       works: null,
+      series: null,
       worksInFlight: null,
       snapshots: new Map(),
       comprehension: new Map(),
@@ -84,6 +89,7 @@ function getLinguisticsCache(
     linguisticsCacheByServices.set(services, cache);
   } else if (cache.lastRefreshNonce !== refreshNonce) {
     cache.works = null;
+    cache.series = null;
     cache.worksInFlight = null;
     cache.snapshots.clear();
     cache.comprehension.clear();
@@ -171,19 +177,21 @@ function getSectionScope(tab: LinguisticsTab): LinguisticsSectionScope {
 function buildSnapshotCacheKey(
   tab: LinguisticsTab,
   workUid: string,
+  seriesUid: string,
   minLookups: number,
   bucketChars: number,
 ): string {
+  const scopeKey = seriesUid ? `series:${seriesUid}` : workUid;
   switch (tab) {
     case "anki":
     case "kanji":
-      return `${tab}|${workUid}`;
+      return `${tab}|${scopeKey}`;
     case "leeches":
-      return `${tab}|${workUid}|${minLookups}`;
+      return `${tab}|${scopeKey}|${minLookups}`;
     case "novelty":
-      return `${tab}|${workUid}|${bucketChars}`;
+      return `${tab}|${scopeKey}|${bucketChars}`;
     default:
-      return `${tab}|${workUid}|${minLookups}|${bucketChars}`;
+      return `${tab}|${scopeKey}|${minLookups}|${bucketChars}`;
   }
 }
 
@@ -199,6 +207,8 @@ export function LinguisticsView({
   refreshNonce = 0,
   activeSubTab,
   onSubTabChange,
+  initialSeriesUid = null,
+  onInitialSeriesHandled,
   embeddedInStats = false,
 }: LinguisticsViewProps) {
   const cache = getLinguisticsCache(services, refreshNonce);
@@ -213,15 +223,25 @@ export function LinguisticsView({
     [onSubTabChange],
   );
   const [workUid, setWorkUid] = useState<string>("");
+  const [seriesUid, setSeriesUid] = useState<string>(() => initialSeriesUid ?? "");
   const [minLookups, setMinLookups] = useState<number>(1);
   const [kanjiSort, setKanjiSort] = useState<KanjiSortPreset>("global_frequency");
   const [bucketChars, setBucketChars] = useState<10000 | 25000 | 50000 | 100000>(10000);
   const [familiarityMinOccurrences, setFamiliarityMinOccurrences] = useState<number | null>(null);
 
+  useEffect(() => {
+    if (initialSeriesUid) {
+      setWorkUid("");
+      setSeriesUid(initialSeriesUid);
+      onInitialSeriesHandled?.();
+    }
+  }, [initialSeriesUid, onInitialSeriesHandled]);
+
   const scope = useMemo(() => getSectionScope(effectiveSubTab), [effectiveSubTab]);
   const snapshotKey = buildSnapshotCacheKey(
     effectiveSubTab,
     workUid,
+    seriesUid,
     minLookups,
     bucketChars,
   );
@@ -245,6 +265,9 @@ export function LinguisticsView({
     return hit ? { key: compKey, data: hit } : null;
   });
   const [works, setWorks] = useState<WorkSummary[]>(() => cache.works ?? []);
+  const [seriesList, setSeriesList] = useState<SeriesSummary[]>(
+    () => cache.series ?? [],
+  );
   const [untokenizedCount, setUntokenizedCount] = useState<number | null>(
     () => cache.untokenizedCount,
   );
@@ -272,6 +295,7 @@ export function LinguisticsView({
       currentCache.comprehension.clear();
       if (clearWorks) {
         currentCache.works = null;
+        currentCache.series = null;
         currentCache.worksInFlight = null;
       }
       currentCache.generation += 1;
@@ -280,11 +304,12 @@ export function LinguisticsView({
     [services, refreshNonce],
   );
 
-  // Effect 1: Lightweight cached works list (never blocks Sentences mounting)
+  // Effect 1: Lightweight cached works & series list (never blocks Sentences mounting)
   useEffect(() => {
     const currentCache = getLinguisticsCache(services, refreshNonce);
-    if (currentCache.works !== null) {
+    if (currentCache.works !== null && currentCache.series !== null) {
       setWorks(currentCache.works);
+      setSeriesList(currentCache.series);
       return;
     }
 
@@ -295,10 +320,12 @@ export function LinguisticsView({
       services
         .getLibrarySnapshot({ includeArchived: true })
         .then((lib) => {
+          const next = { works: lib.works, series: lib.series ?? [] };
           if (currentCache.generation === gen) {
-            currentCache.works = lib.works;
+            currentCache.works = next.works;
+            currentCache.series = next.series;
           }
-          return lib.works;
+          return next;
         })
         .finally(() => {
           if (currentCache.worksInFlight === promise) {
@@ -308,9 +335,10 @@ export function LinguisticsView({
     currentCache.worksInFlight = promise;
 
     void promise
-      .then((nextWorks) => {
+      .then((next) => {
         if (!cancelled && currentCache.generation === gen) {
-          setWorks(nextWorks);
+          setWorks(next.works);
+          setSeriesList(next.series);
         }
       })
       .catch((err) => {
@@ -348,7 +376,8 @@ export function LinguisticsView({
 
     void services
       .getLinguisticsSnapshot({
-        workUid: workUid || null,
+        workUid: seriesUid ? null : workUid || null,
+        seriesUid: seriesUid || null,
         minLookups,
         noveltyBucketChars: bucketChars,
         includeKanji: scope.includeKanji,
@@ -382,6 +411,7 @@ export function LinguisticsView({
     scope,
     snapshotKey,
     workUid,
+    seriesUid,
     minLookups,
     bucketChars,
   ]);
@@ -586,16 +616,37 @@ export function LinguisticsView({
             )}
 
             <select
-              value={workUid}
-              onChange={(e) => setWorkUid(e.target.value)}
+              aria-label="Filter linguistics scope"
+              value={seriesUid ? `series:${seriesUid}` : workUid}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw.startsWith("series:")) {
+                  setWorkUid("");
+                  setSeriesUid(raw.slice("series:".length));
+                } else {
+                  setSeriesUid("");
+                  setWorkUid(raw);
+                }
+              }}
               className="rounded-full bg-[var(--m3-surface-high)] px-3.5 py-1.5 text-xs text-[var(--m3-on-surface)] outline-none"
             >
               <option value="">All Works</option>
-              {works.map((w) => (
-                <option key={w.uid} value={w.uid}>
-                  {w.title}
-                </option>
-              ))}
+              {seriesList.length > 0 && (
+                <optgroup label="Series">
+                  {seriesList.map((s) => (
+                    <option key={`series:${s.uid}`} value={`series:${s.uid}`}>
+                      Series: {s.title}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Works">
+                {works.map((w) => (
+                  <option key={w.uid} value={w.uid}>
+                    {w.title}
+                  </option>
+                ))}
+              </optgroup>
             </select>
 
             <button

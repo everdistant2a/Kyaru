@@ -86,6 +86,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     kyaru_lib::anki::spawn_anki_background_sync(db.clone());
+    let db_cover_backfill = db.clone();
+    let covers_backfill = covers.clone();
+    tokio::spawn(async move {
+        let _ = kyaru_lib::media_assets::backfill_missing_unit_covers(
+            db_cover_backfill,
+            covers_backfill,
+        )
+        .await;
+    });
     let opts = WebApiOptions {
         allow_lan: !addr.ip().is_loopback(),
         ..WebApiOptions::default()

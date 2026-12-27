@@ -21,6 +21,7 @@ import type {
   MokuroCatalogSeries,
   MokuroCatalogSeriesDetail,
   MokuroCatalogUrlResolution,
+  SeriesSummary,
   WorkSummary,
 } from "../services/types";
 
@@ -75,6 +76,15 @@ function displaySeriesTitle(s: MokuroCatalogSeries, lang: TitleLangPref): string
   return s.nativeTitle || s.romajiTitle || s.englishTitle || s.seriesTitle;
 }
 
+function parseCatalogSeriesOrder(label: string, fallback: number): number {
+  const match = /(\d+(?:\.\d+)?)/.exec(label.trim());
+  if (match) {
+    const parsed = Number.parseFloat(match[1]);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
 export function MokuroCatalogPanel({
   services,
   readingWorks,
@@ -112,15 +122,32 @@ export function MokuroCatalogPanel({
   const [directResult, setDirectResult] = useState<ImportedMangaResult | null>(null);
 
   // Selected series detail & sequential volume download state
+  const [existingSeries, setExistingSeries] = useState<SeriesSummary[]>([]);
   const [selectedSeries, setSelectedSeries] = useState<MokuroCatalogSeriesDetail | null>(null);
   const [selectedSeriesCover, setSelectedSeriesCover] = useState<string | null>(null);
   const [loadingSeries, setLoadingSeries] = useState(false);
   const [seriesError, setSeriesError] = useState<string | null>(null);
+  const [importMode, setImportMode] = useState<"series" | "single_work">("series");
+  const [targetSeriesUid, setTargetSeriesUid] = useState<string>("");
   const [targetWorkUid, setTargetWorkUid] = useState<string>("");
   const [checkedVolumes, setCheckedVolumes] = useState<Set<string>>(() => new Set());
   const [volumeStatus, setVolumeStatus] = useState<Record<string, VolumeDownloadStatus>>({});
   const [downloadingBatch, setDownloadingBatch] = useState(false);
   const cancelBatchRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof services.listSeries !== "function") return;
+    let active = true;
+    void services
+      .listSeries()
+      .then((list) => {
+        if (active) setExistingSeries(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [services]);
 
   const loadCatalog = useCallback(
     async (targetBaseUrl: string) => {
@@ -154,6 +181,7 @@ export function MokuroCatalogPanel({
       setCheckedVolumes(new Set());
       setVolumeStatus({});
       setTargetWorkUid("");
+      setTargetSeriesUid("");
       try {
         const detail = await services.fetchMokuroSeriesDetail(seriesTitle, targetBaseUrl);
         setSelectedSeries(detail);
@@ -293,9 +321,57 @@ export function MokuroCatalogPanel({
     });
 
     const importedResults: ImportedMangaResult[] = [];
-    let resolvedWorkUid = targetWorkUid;
+    let resolvedSeriesUid: string | null = null;
+    if (importMode === "series") {
+      if (targetSeriesUid) {
+        resolvedSeriesUid = targetSeriesUid;
+      } else {
+        const seriesTitleLower = selectedSeries.displayTitle.trim().toLowerCase();
+        const variantLower = (selectedSeries.tag ?? "").trim().toLowerCase();
+        const matched = existingSeries.find(
+          (s) =>
+            s.title.trim().toLowerCase() === seriesTitleLower &&
+            s.variant.trim().toLowerCase() === variantLower,
+        );
+        if (matched) {
+          resolvedSeriesUid = matched.uid;
+        } else if (typeof services.createSeries === "function") {
+          try {
+            const created = await services.createSeries({
+              title: selectedSeries.displayTitle,
+              variant: selectedSeries.tag ?? "",
+            });
+            resolvedSeriesUid = created.uid;
+            setExistingSeries((prev) => [
+              ...prev,
+              {
+                uid: created.uid,
+                title: created.title,
+                variant: created.variant,
+                description: created.description,
+                coverBlobSha256: created.coverBlobSha256,
+                unitCountTarget: created.unitCountTarget,
+                extraData: created.extraData,
+                workCount: 0,
+                completedWorkCount: 0,
+                createdAt: created.createdAt,
+                updatedAt: created.updatedAt,
+              },
+            ]);
+          } catch (err) {
+            setSeriesError(err instanceof Error ? err.message : String(err));
+            setDownloadingBatch(false);
+            return;
+          }
+        }
+      }
+    }
 
+    let resolvedWorkUid = importMode === "single_work" ? targetWorkUid : "";
+
+    let volIdx = 0;
     for (const vol of toDownload) {
+      volIdx += 1;
       if (cancelBatchRef.current) {
         setVolumeStatus((prev) => {
           const next = { ...prev };
@@ -313,24 +389,49 @@ export function MokuroCatalogPanel({
       }));
 
       try {
+        const isSeriesMode = importMode === "series";
+        const seriesOrder = parseCatalogSeriesOrder(
+          vol.numberLabel || vol.volumeTitle,
+          volIdx,
+        );
+        const seriesLabel = vol.numberLabel
+          ? /^vol\.?\s+/i.test(vol.numberLabel.trim())
+            ? vol.numberLabel.trim()
+            : `Vol. ${vol.numberLabel.trim()}`
+          : vol.volumeTitle;
+        const perVolumeWorkTitle =
+          vol.volumeTitle.trim() ||
+          `${selectedSeries.displayTitle} ${vol.numberLabel || volIdx}`;
+
         const res = await services.importMokuroCatalogVolume({
           baseUrl: selectedSeries.baseUrl,
           seriesTitle: selectedSeries.seriesTitle,
           volumeTitle: vol.volumeTitle,
           cbzUrl: vol.cbzUrl,
           mokuroUrl: vol.mokuroUrl,
-          workUid: resolvedWorkUid || null,
-          workTitle: resolvedWorkUid ? null : selectedSeries.displayTitle,
-          workVariant: resolvedWorkUid ? null : selectedSeries.tag,
+          workUid: isSeriesMode ? null : resolvedWorkUid || null,
+          workTitle: isSeriesMode
+            ? perVolumeWorkTitle
+            : resolvedWorkUid
+              ? null
+              : selectedSeries.displayTitle,
+          workVariant: isSeriesMode
+            ? selectedSeries.tag
+            : resolvedWorkUid
+              ? null
+              : selectedSeries.tag,
           subcategory: "Manga",
           language: "Japanese",
           numberLabel: vol.numberLabel || null,
           unitTitle: vol.volumeTitle,
           anilistId: selectedSeries.anilistId,
           malId: selectedSeries.malId,
+          seriesUid: isSeriesMode ? resolvedSeriesUid : null,
+          seriesOrder: isSeriesMode ? seriesOrder : null,
+          seriesLabel: isSeriesMode ? seriesLabel : undefined,
         });
-        // Keep subsequent volumes in the same series grouped under the first created/matched work
-        if (!resolvedWorkUid) {
+        // Keep subsequent volumes in single-work mode grouped under the first created/matched work
+        if (!isSeriesMode && !resolvedWorkUid) {
           resolvedWorkUid = res.work.work.uid;
         }
         importedResults.push(res);
@@ -624,21 +725,69 @@ export function MokuroCatalogPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Target library series"
-                disabled={downloadingBatch}
-                value={targetWorkUid}
-                onChange={(e) => setTargetWorkUid(e.target.value)}
-                className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 text-xs text-[var(--m3-on-surface)]"
+              <div
+                className="inline-flex items-center gap-0.5 rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] p-0.5 text-[11px]"
+                role="group"
+                aria-label="Catalog import grouping mode"
               >
-                <option value="">Auto-create / match series</option>
-                {readingWorks.map((w) => (
-                  <option key={w.uid} value={w.uid}>
-                    Attach to: {w.title}
-                    {w.variant ? ` (${w.variant})` : ""}
-                  </option>
-                ))}
-              </select>
+                <button
+                  type="button"
+                  disabled={downloadingBatch}
+                  onClick={() => setImportMode("series")}
+                  className={`rounded-full px-2.5 py-1 font-semibold transition cursor-pointer disabled:opacity-50 ${
+                    importMode === "series"
+                      ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                      : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                  }`}
+                >
+                  1 Work / Vol (Series)
+                </button>
+                <button
+                  type="button"
+                  disabled={downloadingBatch}
+                  onClick={() => setImportMode("single_work")}
+                  className={`rounded-full px-2.5 py-1 font-semibold transition cursor-pointer disabled:opacity-50 ${
+                    importMode === "single_work"
+                      ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                      : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                  }`}
+                >
+                  Single Work
+                </button>
+              </div>
+              {importMode === "series" ? (
+                <select
+                  aria-label="Target library series"
+                  disabled={downloadingBatch}
+                  value={targetSeriesUid}
+                  onChange={(e) => setTargetSeriesUid(e.target.value)}
+                  className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                >
+                  <option value="">Auto-create / match series</option>
+                  {existingSeries.map((s) => (
+                    <option key={s.uid} value={s.uid}>
+                      Link to Series: {s.title}
+                      {s.variant ? ` (${s.variant})` : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  aria-label="Target library work"
+                  disabled={downloadingBatch}
+                  value={targetWorkUid}
+                  onChange={(e) => setTargetWorkUid(e.target.value)}
+                  className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                >
+                  <option value="">Auto-create / match single work</option>
+                  {readingWorks.map((w) => (
+                    <option key={w.uid} value={w.uid}>
+                      Attach to: {w.title}
+                      {w.variant ? ` (${w.variant})` : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 

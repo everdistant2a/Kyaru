@@ -716,6 +716,7 @@ pub fn run() {
             });
 
             let db_boot = db.clone();
+            let covers_boot = covers.clone();
             let http_boot = http_server.clone();
             let sync_boot = sync.clone();
             let nlp_boot = telemetry.nlp_worker().cloned();
@@ -731,6 +732,14 @@ pub fn run() {
                         http_boot.apply_config(&cfg).await;
                     }
                 }
+            });
+            let db_cover_backfill = db.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::media_assets::backfill_missing_unit_covers(
+                    db_cover_backfill,
+                    covers_boot,
+                )
+                .await;
             });
 
             let epub_cache = crate::epub::EpubCache::new();
@@ -877,6 +886,14 @@ pub fn run() {
             commands::merge_works,
             commands::upsert_unit,
             commands::delete_unit,
+            commands::list_series,
+            commands::get_series,
+            commands::create_series,
+            commands::update_series,
+            commands::delete_series,
+            commands::assign_works_to_series,
+            commands::unlink_works_from_series,
+            commands::split_work_units_into_series,
             commands::list_tags,
             commands::create_tag,
             commands::delete_tag,

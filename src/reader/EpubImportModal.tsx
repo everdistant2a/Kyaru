@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -20,6 +20,7 @@ import type {
   ImportEpubTargetInput,
   ImportMangaTargetInput,
   MangaImportPreview,
+  SeriesSummary,
   UnitKind,
   WorkSummary,
 } from "../services/types";
@@ -95,6 +96,26 @@ function isMokuroName(name: string): boolean {
   return /\.mokuro$/i.test(name.trim());
 }
 
+function parseSeriesOrder(label: string, fallback: number): number {
+  const match = /(\d+(?:\.\d+)?)/.exec(label.trim());
+  if (match) {
+    const parsed = Number.parseFloat(match[1]);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function formatSeriesVolumeLabel(label: string, unitKind: UnitKind): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "";
+  if (/^(?:vol\.?|ch\.?|ep\.?|route|part)\s+/i.test(trimmed)) {
+    return trimmed;
+  }
+  const prefix =
+    unitKind === "chapter" ? "Ch." : unitKind === "part" ? "Part" : "Vol.";
+  return `${prefix} ${trimmed}`;
+}
+
 export function EpubImportModal({
   services,
   existingWorks,
@@ -107,11 +128,15 @@ export function EpubImportModal({
   const [mangaSourceTab, setMangaSourceTab] = useState<"local" | "catalog">("local");
   const [novelSourceTab, setNovelSourceTab] = useState<"local" | "webnovel">("local");
   const [items, setItems] = useState<QueuedImportItem[]>([]);
+  const [existingSeries, setExistingSeries] = useState<SeriesSummary[]>([]);
   const [inspecting, setInspecting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [groupChoice, setGroupChoice] = useState<boolean | null>(null);
+  const [groupingStrategy, setGroupingStrategy] = useState<"series" | "single_work">(
+    "series",
+  );
   const [bookshelfTargetModeChoice, setBookshelfTargetModeChoice] = useState<
     "new" | "existing" | null
   >(null);
@@ -121,10 +146,27 @@ export function EpubImportModal({
   const [bookshelfExistingUidChoice, setBookshelfExistingUidChoice] = useState<
     string | null
   >(null);
+  const [seriesExistingUidChoice, setSeriesExistingUidChoice] = useState<
+    string | null
+  >(null);
   const [bookshelfSubcategoryChoice, setBookshelfSubcategoryChoice] = useState<
     string | null
   >(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (typeof services.listSeries !== "function") return;
+    let active = true;
+    void services
+      .listSeries()
+      .then((list) => {
+        if (active) setExistingSeries(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [services]);
 
   const readingWorks = useMemo(
     () =>
@@ -134,22 +176,30 @@ export function EpubImportModal({
     [existingWorks],
   );
 
-  const epubItems = useMemo(
-    () => items.filter((i) => i.kind === "epub" && Boolean(i.epubPreview)),
-    [items],
+  const groupableItems = useMemo(
+    () =>
+      items.filter((i) =>
+        isMangaMode
+          ? i.kind === "manga" && Boolean(i.mangaPreview)
+          : i.kind === "epub" && Boolean(i.epubPreview),
+      ),
+    [isMangaMode, items],
   );
 
   const groupingSuggestion = useMemo(() => {
-    if (isMangaMode || epubItems.length < 2) return null;
+    if (groupableItems.length < 2) return null;
     return detectBookshelfGrouping(
-      epubItems.map((i) => ({
-        title: i.epubPreview!.cleanedTitle,
-        suggestedWorkTitle: i.epubPreview!.suggestedWorkTitle,
-        suggestedNumberLabel: i.numberLabel || i.epubPreview!.suggestedNumberLabel,
-        matchedWorkUid: i.epubPreview!.matchedWorkUid ?? null,
-      })),
+      groupableItems.map((i) => {
+        const preview = i.kind === "manga" ? i.mangaPreview! : i.epubPreview!;
+        return {
+          title: preview.cleanedTitle,
+          suggestedWorkTitle: preview.suggestedWorkTitle,
+          suggestedNumberLabel: i.numberLabel || preview.suggestedNumberLabel,
+          matchedWorkUid: preview.matchedWorkUid ?? null,
+        };
+      }),
     );
-  }, [epubItems, isMangaMode]);
+  }, [groupableItems]);
 
   const isGrouped = Boolean(
     groupingSuggestion && (groupChoice ?? groupingSuggestion.isSimilar),
@@ -163,16 +213,41 @@ export function EpubImportModal({
     );
   }, [groupingSuggestion, readingWorks]);
 
-  const effectiveBookshelfTargetMode: "new" | "existing" =
-    readingWorks.length === 0
-      ? "new"
-      : bookshelfTargetModeChoice ??
-        (matchedExistingBookshelf ? "existing" : "new");
+  const matchedExistingSeries = useMemo(() => {
+    const suggested = groupingSuggestion?.suggestedBookshelfName.trim().toLowerCase();
+    if (!suggested) return null;
+    return (
+      existingSeries.find((s) => s.title.trim().toLowerCase() === suggested) ??
+      null
+    );
+  }, [existingSeries, groupingSuggestion]);
+
+  const hasExistingTargets =
+    groupingStrategy === "series"
+      ? existingSeries.length > 0
+      : readingWorks.length > 0;
+
+  const effectiveBookshelfTargetMode: "new" | "existing" = !hasExistingTargets
+    ? "new"
+    : bookshelfTargetModeChoice ??
+      (groupingStrategy === "series"
+        ? matchedExistingSeries
+          ? "existing"
+          : "new"
+        : matchedExistingBookshelf
+          ? "existing"
+          : "new");
 
   const effectiveBookshelfExistingUid =
     bookshelfExistingUidChoice ??
     matchedExistingBookshelf?.uid ??
     readingWorks[0]?.uid ??
+    "";
+
+  const effectiveSeriesExistingUid =
+    seriesExistingUidChoice ??
+    matchedExistingSeries?.uid ??
+    existingSeries[0]?.uid ??
     "";
 
   const selectedExistingBookshelf = useMemo(
@@ -181,34 +256,43 @@ export function EpubImportModal({
     [effectiveBookshelfExistingUid, readingWorks],
   );
 
+  const selectedExistingSeries = useMemo(
+    () =>
+      existingSeries.find((s) => s.uid === effectiveSeriesExistingUid) ?? null,
+    [effectiveSeriesExistingUid, existingSeries],
+  );
+
   const effectiveBookshelfName =
     bookshelfNameDraft ?? groupingSuggestion?.suggestedBookshelfName ?? "";
 
   const effectiveBookshelfSubcategory =
     bookshelfSubcategoryChoice ??
-    (effectiveBookshelfTargetMode === "existing"
+    (groupingStrategy === "single_work" &&
+    effectiveBookshelfTargetMode === "existing"
       ? selectedExistingBookshelf?.subcategory
       : undefined) ??
-    "Light Novel";
+    (isMangaMode ? "Manga" : "Light Novel");
 
   const activeBookshelfDisplayName =
     effectiveBookshelfTargetMode === "existing"
-      ? selectedExistingBookshelf?.title || "Existing Bookshelf"
+      ? groupingStrategy === "series"
+        ? selectedExistingSeries?.title || "Existing Series"
+        : selectedExistingBookshelf?.title || "Existing Work"
       : effectiveBookshelfName.trim() ||
         groupingSuggestion?.suggestedBookshelfName ||
-        "New Bookshelf";
+        (groupingStrategy === "series" ? "New Series" : "New Work");
 
   const groupedNumberLabelById = useMemo(() => {
     const map = new Map<string, string>();
     if (!isGrouped || !groupingSuggestion) return map;
-    epubItems.forEach((item, idx) => {
+    groupableItems.forEach((item, idx) => {
       const val = item.numberLabelEdited
         ? item.numberLabel
         : groupingSuggestion.volumeLabels[idx] || item.numberLabel;
       map.set(item.id, val);
     });
     return map;
-  }, [epubItems, groupingSuggestion, isGrouped]);
+  }, [groupableItems, groupingSuggestion, isGrouped]);
 
   const enqueueEpubPreview = useCallback(
     (
@@ -408,20 +492,26 @@ export function EpubImportModal({
     [],
   );
 
-  const removeItem = useCallback((id: string) => {
-    setItems((prev) => {
-      const next = prev.filter((item) => item.id !== id);
-      const remainingEpubs = next.filter((i) => i.kind === "epub");
-      if (remainingEpubs.length < 2) {
-        setGroupChoice(null);
-        setBookshelfTargetModeChoice(null);
-        setBookshelfNameDraft(null);
-        setBookshelfExistingUidChoice(null);
-        setBookshelfSubcategoryChoice(null);
-      }
-      return next;
-    });
-  }, []);
+  const removeItem = useCallback(
+    (id: string) => {
+      setItems((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        const remainingGroupable = next.filter((i) =>
+          isMangaMode ? i.kind === "manga" : i.kind === "epub",
+        );
+        if (remainingGroupable.length < 2) {
+          setGroupChoice(null);
+          setBookshelfTargetModeChoice(null);
+          setBookshelfNameDraft(null);
+          setBookshelfExistingUidChoice(null);
+          setSeriesExistingUidChoice(null);
+          setBookshelfSubcategoryChoice(null);
+        }
+        return next;
+      });
+    },
+    [isMangaMode],
+  );
 
   const runImport = useCallback(
     async (openAfterSingle = false) => {
@@ -429,16 +519,29 @@ export function EpubImportModal({
       if (pending.length === 0) return;
 
       const trimmedBookshelfName = effectiveBookshelfName.trim();
+      const isSeriesGrouped = isGrouped && groupingStrategy === "series";
+      const isSingleWorkGrouped = isGrouped && groupingStrategy === "single_work";
+
       if (isGrouped) {
         if (effectiveBookshelfTargetMode === "new" && !trimmedBookshelfName) {
-          setGlobalError("Enter a Bookshelf name before importing grouped novels.");
+          setGlobalError(
+            isSeriesGrouped
+              ? "Enter a Series title before importing."
+              : "Enter a Work title before importing grouped files.",
+          );
           return;
         }
         if (
           effectiveBookshelfTargetMode === "existing" &&
-          !effectiveBookshelfExistingUid
+          (isSeriesGrouped
+            ? !effectiveSeriesExistingUid
+            : !effectiveBookshelfExistingUid)
         ) {
-          setGlobalError("Select an existing Bookshelf before importing.");
+          setGlobalError(
+            isSeriesGrouped
+              ? "Select an existing Series before importing."
+              : "Select an existing Work before importing.",
+          );
           return;
         }
       }
@@ -448,14 +551,57 @@ export function EpubImportModal({
       const completed: Array<ImportedEpubResult | ImportedMangaResult> = [];
       let lastRes: ImportedEpubResult | ImportedMangaResult | null = null;
 
+      let resolvedSeriesUid: string | null = null;
+      if (isSeriesGrouped) {
+        if (effectiveBookshelfTargetMode === "existing") {
+          resolvedSeriesUid = effectiveSeriesExistingUid || null;
+        } else {
+          const exactExisting = existingSeries.find(
+            (s) =>
+              s.title.trim().toLowerCase() ===
+                trimmedBookshelfName.toLowerCase() && !s.variant.trim(),
+          );
+          if (exactExisting) {
+            resolvedSeriesUid = exactExisting.uid;
+          } else {
+            try {
+              const created = await services.createSeries({
+                title: trimmedBookshelfName,
+              });
+              resolvedSeriesUid = created.uid;
+              setExistingSeries((prev) => [
+                ...prev,
+                {
+                  uid: created.uid,
+                  title: created.title,
+                  variant: created.variant,
+                  description: created.description,
+                  coverBlobSha256: created.coverBlobSha256,
+                  unitCountTarget: created.unitCountTarget,
+                  extraData: created.extraData,
+                  workCount: 0,
+                  completedWorkCount: 0,
+                  createdAt: created.createdAt,
+                  updatedAt: created.updatedAt,
+                },
+              ]);
+            } catch (err) {
+              setGlobalError(err instanceof Error ? err.message : String(err));
+              setImporting(false);
+              return;
+            }
+          }
+        }
+      }
+
       let resolvedBookshelfWorkUid: string | null =
-        isGrouped && effectiveBookshelfTargetMode === "existing"
+        isSingleWorkGrouped && effectiveBookshelfTargetMode === "existing"
           ? effectiveBookshelfExistingUid || null
           : null;
-      if (isGrouped && !resolvedBookshelfWorkUid) {
+      if (isSingleWorkGrouped && !resolvedBookshelfWorkUid) {
         const priorDone = items.find(
           (i) =>
-            i.kind === "epub" &&
+            (isMangaMode ? i.kind === "manga" : i.kind === "epub") &&
             i.status === "done" &&
             Boolean(i.result?.work.work.uid),
         );
@@ -467,37 +613,91 @@ export function EpubImportModal({
       const dedupedLabelById = new Map<string, string>();
       if (isGrouped) {
         const reservedLabels = items
-          .filter((i) => i.kind === "epub" && i.status === "done")
+          .filter(
+            (i) =>
+              (isMangaMode ? i.kind === "manga" : i.kind === "epub") &&
+              i.status === "done",
+          )
           .map((i) => i.result?.unit.numberLabel ?? i.numberLabel);
-        const pendingEpubs = pending.filter((i) => i.kind === "epub");
+        const pendingGroupable = pending.filter((i) =>
+          isMangaMode ? i.kind === "manga" : i.kind === "epub",
+        );
         const dedupedLabels = deduplicateVolumeLabels(
-          pendingEpubs.map((i) => {
+          pendingGroupable.map((i) => {
             const displayed = groupedNumberLabelById.get(i.id) ?? i.numberLabel;
-            return displayed.trim() || i.epubPreview?.suggestedNumberLabel || "";
+            const preview = i.kind === "manga" ? i.mangaPreview : i.epubPreview;
+            return displayed.trim() || preview?.suggestedNumberLabel || "";
           }),
           reservedLabels,
         );
-        pendingEpubs.forEach((item, idx) => {
+        pendingGroupable.forEach((item, idx) => {
           if (dedupedLabels[idx]) {
             dedupedLabelById.set(item.id, dedupedLabels[idx]);
           }
         });
       }
 
+      let pendingOrderIdx = 0;
       for (const item of pending) {
+        pendingOrderIdx += 1;
         updateItem(item.id, { status: "importing", error: null });
         try {
           if (item.kind === "manga" && item.mangaPreview) {
-            const target: ImportMangaTargetInput = {
-              workUid: item.workUid || null,
-              workTitle: item.workUid
-                ? null
-                : item.workTitle.trim() || item.mangaPreview.suggestedWorkTitle,
-              subcategory: item.subcategory.trim() || "Manga",
-              unitKind: item.unitKind,
-              numberLabel: item.numberLabel.trim() || "1",
-              unitTitle: item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
-            };
+            const resolvedNumberLabel = isGrouped
+              ? dedupedLabelById.get(item.id) ??
+                (item.numberLabel.trim() || String(pendingOrderIdx))
+              : item.numberLabel.trim() || "1";
+            const perVolumeTitle =
+              item.unitTitle.trim() ||
+              item.mangaPreview.cleanedTitle ||
+              item.workTitle.trim() ||
+              item.mangaPreview.suggestedWorkTitle;
+            const target: ImportMangaTargetInput = isSeriesGrouped
+              ? {
+                  workUid: null,
+                  workTitle: perVolumeTitle,
+                  subcategory:
+                    effectiveBookshelfSubcategory.trim() || "Manga",
+                  unitKind: item.unitKind,
+                  numberLabel: resolvedNumberLabel,
+                  unitTitle:
+                    item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
+                  seriesUid: resolvedSeriesUid,
+                  seriesOrder: parseSeriesOrder(
+                    resolvedNumberLabel,
+                    pendingOrderIdx,
+                  ),
+                  seriesLabel: formatSeriesVolumeLabel(
+                    resolvedNumberLabel,
+                    item.unitKind,
+                  ),
+                }
+              : isSingleWorkGrouped
+                ? {
+                    workUid: resolvedBookshelfWorkUid,
+                    workTitle: resolvedBookshelfWorkUid
+                      ? null
+                      : trimmedBookshelfName ||
+                        item.mangaPreview.suggestedWorkTitle,
+                    subcategory:
+                      effectiveBookshelfSubcategory.trim() || "Manga",
+                    unitKind: item.unitKind,
+                    numberLabel: resolvedNumberLabel,
+                    unitTitle:
+                      item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
+                  }
+                : {
+                    workUid: item.workUid || null,
+                    workTitle: item.workUid
+                      ? null
+                      : item.workTitle.trim() ||
+                        item.mangaPreview.suggestedWorkTitle,
+                    subcategory: item.subcategory.trim() || "Manga",
+                    unitKind: item.unitKind,
+                    numberLabel: resolvedNumberLabel,
+                    unitTitle:
+                      item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
+                  };
             const res =
               item.sourceKind === "file" && item.file
                 ? await services.importUploadedMangaFile(item.file, target)
@@ -505,6 +705,9 @@ export function EpubImportModal({
                     item.localPath ?? "",
                     target,
                   );
+            if (isSingleWorkGrouped && !resolvedBookshelfWorkUid) {
+              resolvedBookshelfWorkUid = res.work.work.uid;
+            }
             let finalRes: ImportedMangaResult = res;
             if (item.pairedMokuroFile) {
               const attachedManifest = await services.attachUnitUploadedMokuro(
@@ -513,38 +716,70 @@ export function EpubImportModal({
               );
               finalRes = { ...res, manifest: attachedManifest };
             }
-            updateItem(item.id, { status: "done", result: finalRes, error: null });
+            updateItem(item.id, {
+              status: "done",
+              result: finalRes,
+              error: null,
+              numberLabel: resolvedNumberLabel,
+            });
             completed.push(finalRes);
             lastRes = finalRes;
           } else if (item.epubPreview) {
             const resolvedNumberLabel = isGrouped
               ? dedupedLabelById.get(item.id) ??
-                (item.numberLabel.trim() || "1")
+                (item.numberLabel.trim() || String(pendingOrderIdx))
               : item.numberLabel.trim() || "1";
-            const target: ImportEpubTargetInput = isGrouped
+            const perVolumeTitle =
+              item.unitTitle.trim() ||
+              item.epubPreview.cleanedTitle ||
+              item.workTitle.trim() ||
+              item.epubPreview.suggestedWorkTitle;
+            const target: ImportEpubTargetInput = isSeriesGrouped
               ? {
-                  workUid: resolvedBookshelfWorkUid,
-                  workTitle: resolvedBookshelfWorkUid
-                    ? null
-                    : trimmedBookshelfName || item.epubPreview.suggestedWorkTitle,
+                  workUid: null,
+                  workTitle: perVolumeTitle,
                   subcategory:
                     effectiveBookshelfSubcategory.trim() || "Light Novel",
                   unitKind: item.unitKind,
                   numberLabel: resolvedNumberLabel,
                   unitTitle:
                     item.unitTitle.trim() || item.epubPreview.cleanedTitle,
+                  seriesUid: resolvedSeriesUid,
+                  seriesOrder: parseSeriesOrder(
+                    resolvedNumberLabel,
+                    pendingOrderIdx,
+                  ),
+                  seriesLabel: formatSeriesVolumeLabel(
+                    resolvedNumberLabel,
+                    item.unitKind,
+                  ),
                 }
-              : {
-                  workUid: item.workUid || null,
-                  workTitle: item.workUid
-                    ? null
-                    : item.workTitle.trim() || item.epubPreview.suggestedWorkTitle,
-                  subcategory: item.subcategory.trim() || "Light Novel",
-                  unitKind: item.unitKind,
-                  numberLabel: resolvedNumberLabel,
-                  unitTitle:
-                    item.unitTitle.trim() || item.epubPreview.cleanedTitle,
-                };
+              : isSingleWorkGrouped
+                ? {
+                    workUid: resolvedBookshelfWorkUid,
+                    workTitle: resolvedBookshelfWorkUid
+                      ? null
+                      : trimmedBookshelfName ||
+                        item.epubPreview.suggestedWorkTitle,
+                    subcategory:
+                      effectiveBookshelfSubcategory.trim() || "Light Novel",
+                    unitKind: item.unitKind,
+                    numberLabel: resolvedNumberLabel,
+                    unitTitle:
+                      item.unitTitle.trim() || item.epubPreview.cleanedTitle,
+                  }
+                : {
+                    workUid: item.workUid || null,
+                    workTitle: item.workUid
+                      ? null
+                      : item.workTitle.trim() ||
+                        item.epubPreview.suggestedWorkTitle,
+                    subcategory: item.subcategory.trim() || "Light Novel",
+                    unitKind: item.unitKind,
+                    numberLabel: resolvedNumberLabel,
+                    unitTitle:
+                      item.unitTitle.trim() || item.epubPreview.cleanedTitle,
+                  };
             const res =
               item.sourceKind === "file" && item.file
                 ? await services.importUploadedEpubFile(item.file, target)
@@ -552,7 +787,7 @@ export function EpubImportModal({
                     item.localPath ?? "",
                     target,
                   );
-            if (isGrouped && !resolvedBookshelfWorkUid) {
+            if (isSingleWorkGrouped && !resolvedBookshelfWorkUid) {
               resolvedBookshelfWorkUid = res.work.work.uid;
             }
             updateItem(item.id, {
@@ -583,8 +818,12 @@ export function EpubImportModal({
       effectiveBookshelfName,
       effectiveBookshelfSubcategory,
       effectiveBookshelfTargetMode,
+      effectiveSeriesExistingUid,
+      existingSeries,
       groupedNumberLabelById,
+      groupingStrategy,
       isGrouped,
+      isMangaMode,
       items,
       onImported,
       onOpenReader,
@@ -839,8 +1078,8 @@ export function EpubImportModal({
             </div>
           )}
 
-          {/* Bookshelf Grouping Card (2+ novel EPUBs queued) */}
-          {!isMangaMode && groupingSuggestion && (
+          {/* Series / Bookshelf Grouping Card (2+ novel or manga files queued) */}
+          {groupingSuggestion && (
             <div
               className={`space-y-3 rounded-2xl border p-4 transition-colors ${
                 isGrouped
@@ -856,13 +1095,15 @@ export function EpubImportModal({
                   <div className="space-y-0.5">
                     <div className="text-xs font-bold text-[var(--m3-on-surface)]">
                       {groupingSuggestion.isSimilar
-                        ? `These ${epubItems.length} books look like part of the same series — Group them into one Bookshelf?`
-                        : `Group these ${epubItems.length} books into one Bookshelf?`}
+                        ? `These ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} look like part of the same series — Group them?`
+                        : `Group these ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} into a series?`}
                     </div>
                     <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                      {isGrouped
-                        ? "All queued books will be imported as separate volumes inside this Bookshelf."
-                        : "Enable grouping to organize these novels together under a single Bookshelf."}
+                      {!isGrouped
+                        ? "Enable grouping to link these volumes together into a series."
+                        : groupingStrategy === "series"
+                          ? "Each volume becomes its own Media card with its own cover and per-book stats, grouped together on your Bookshelf."
+                          : "All queued files will be imported as units/chapters under a single Work."}
                     </p>
                   </div>
                 </div>
@@ -875,62 +1116,133 @@ export function EpubImportModal({
                     onChange={(e) => setGroupChoice(e.target.checked)}
                     className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
                   />
-                  <span>Group into one Bookshelf</span>
+                  <span>Group into Series</span>
                 </label>
               </div>
 
               {isGrouped && (
                 <div className="space-y-3 border-t border-[var(--m3-outline-variant)]/60 pt-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={importing || doneCount === items.length}
-                      onClick={() => setBookshelfTargetModeChoice("new")}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
-                        effectiveBookshelfTargetMode === "new"
-                          ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
-                          : "border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-                      }`}
+                  {/* Strategy Switcher: 1 Work per Volume (Default) vs Single Work with Chapters/Units */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] p-0.5 text-[11px]"
+                      role="group"
+                      aria-label="Import grouping mode"
                     >
-                      Create new Bookshelf
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        importing ||
-                        doneCount === items.length ||
-                        readingWorks.length === 0
-                      }
-                      onClick={() => setBookshelfTargetModeChoice("existing")}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
-                        effectiveBookshelfTargetMode === "existing"
-                          ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
-                          : "border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-                      }`}
-                    >
-                      Existing Bookshelf
-                    </button>
+                      <button
+                        type="button"
+                        disabled={importing || doneCount === items.length}
+                        onClick={() => {
+                          setGroupingStrategy("series");
+                          setBookshelfTargetModeChoice(null);
+                        }}
+                        className={`rounded-full px-3 py-1 font-semibold transition cursor-pointer disabled:opacity-50 ${
+                          groupingStrategy === "series"
+                            ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                            : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                        }`}
+                      >
+                        1 Work per Volume — Linked Series
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importing || doneCount === items.length}
+                        onClick={() => {
+                          setGroupingStrategy("single_work");
+                          setBookshelfTargetModeChoice(null);
+                        }}
+                        className={`rounded-full px-3 py-1 font-semibold transition cursor-pointer disabled:opacity-50 ${
+                          groupingStrategy === "single_work"
+                            ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                            : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                        }`}
+                      >
+                        Single Work with Chapters/Units
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={importing || doneCount === items.length}
+                        onClick={() => setBookshelfTargetModeChoice("new")}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                          effectiveBookshelfTargetMode === "new"
+                            ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                            : "border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                        }`}
+                      >
+                        {groupingStrategy === "series"
+                          ? "New Series"
+                          : "New Work"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          importing ||
+                          doneCount === items.length ||
+                          !hasExistingTargets
+                        }
+                        onClick={() => setBookshelfTargetModeChoice("existing")}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                          effectiveBookshelfTargetMode === "existing"
+                            ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                            : "border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                        }`}
+                      >
+                        {groupingStrategy === "series"
+                          ? "Existing Series"
+                          : "Existing Work"}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
                     {effectiveBookshelfTargetMode === "new" ? (
                       <label className="block sm:col-span-4">
                         <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--m3-on-surface-variant)]">
-                          Bookshelf Name
+                          {groupingStrategy === "series"
+                            ? "Series Title"
+                            : "Work Title"}
                         </span>
                         <input
                           type="text"
                           disabled={importing || doneCount === items.length}
                           value={effectiveBookshelfName}
                           onChange={(e) => setBookshelfNameDraft(e.target.value)}
-                          placeholder="Enter bookshelf name..."
+                          placeholder={
+                            groupingStrategy === "series"
+                              ? "Enter series title..."
+                              : "Enter work title..."
+                          }
                           className="mt-0.5 w-full rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
                         />
+                      </label>
+                    ) : groupingStrategy === "series" ? (
+                      <label className="block sm:col-span-4">
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--m3-on-surface-variant)]">
+                          Existing Series
+                        </span>
+                        <select
+                          disabled={importing || doneCount === items.length}
+                          value={effectiveSeriesExistingUid}
+                          onChange={(e) =>
+                            setSeriesExistingUidChoice(e.target.value)
+                          }
+                          className="mt-0.5 w-full rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                        >
+                          {existingSeries.map((s) => (
+                            <option key={s.uid} value={s.uid}>
+                              {s.title}
+                              {s.variant ? ` (${s.variant})` : ""}
+                            </option>
+                          ))}
+                        </select>
                       </label>
                     ) : (
                       <label className="block sm:col-span-4">
                         <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--m3-on-surface-variant)]">
-                          Existing Bookshelf
+                          Existing Work
                         </span>
                         <select
                           disabled={importing || doneCount === items.length}
@@ -988,7 +1300,8 @@ export function EpubImportModal({
                   Boolean(
                     item.mangaPreview?.hasMokuro || item.pairedMokuroFile,
                   );
-                const isItemGrouped = !isManga && isGrouped;
+                const isItemGrouped =
+                  isGrouped && (isMangaMode ? isManga : !isManga);
                 const displayedNumberLabel = isItemGrouped
                   ? groupedNumberLabelById.get(item.id) ?? item.numberLabel
                   : item.numberLabel;
@@ -1039,7 +1352,11 @@ export function EpubImportModal({
                               </span>
                               {isItemGrouped && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-secondary-container)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--m3-on-secondary-container)]">
-                                  → Bookshelf: {activeBookshelfDisplayName}
+                                  →{" "}
+                                  {groupingStrategy === "series"
+                                    ? "Series"
+                                    : "Work"}
+                                  : {activeBookshelfDisplayName}
                                 </span>
                               )}
                               {hasMokuro && (

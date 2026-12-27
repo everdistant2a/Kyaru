@@ -3571,6 +3571,9 @@ mod tests {
             cover_blob_sha256,
             character_count_target: 0,
             unit_count_target: 0,
+            series_uid: None,
+            series_order: None,
+            series_label: String::new(),
             extra_data: BTreeMap::new(),
             tag_uids: Vec::new(),
         }

@@ -71,8 +71,18 @@ export function StatsView({
   onExternalWorkHandled,
 }: StatsViewProps) {
   const [mediaResetNonce, setMediaResetNonce] = useState(0);
+  const [pendingVocabSeriesUid, setPendingVocabSeriesUid] = useState<string | null>(null);
   const currentTab = STATS_TABS.find((t) => t.id === activeSubTab) ?? STATS_TABS[0];
   const hasActiveSession = Boolean(liveStats?.activeSessionUid && liveStats?.activeWorkUid);
+
+  const handleOpenSeriesInVocab = useCallback(
+    (seriesUid: string) => {
+      setPendingVocabSeriesUid(seriesUid);
+      onSubTabChange("vocab");
+      onTitleChange?.("Stats");
+    },
+    [onSubTabChange, onTitleChange],
+  );
 
   const handleLinguisticsTabChange = (tab: LinguisticsTab) => {
     if (
@@ -165,6 +175,7 @@ export function StatsView({
             onTitleChange={handleLibraryTitleChange}
             externalOpenWorkUid={externalOpenWorkUid}
             onExternalWorkHandled={onExternalWorkHandled}
+            onOpenSeriesInVocab={handleOpenSeriesInVocab}
             refreshNonce={refreshNonce}
             resetSelectionNonce={mediaResetNonce}
             embeddedInStats
@@ -191,6 +202,8 @@ export function StatsView({
                 refreshNonce={refreshNonce}
                 activeSubTab={activeSubTab}
                 onSubTabChange={handleLinguisticsTabChange}
+                initialSeriesUid={pendingVocabSeriesUid}
+                onInitialSeriesHandled={() => setPendingVocabSeriesUid(null)}
                 embeddedInStats
               />
             )}

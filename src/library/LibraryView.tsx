@@ -10,8 +10,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Archive,
   ArchiveRestore,
+  ArrowRight,
   ArrowUpDown,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Download,
   Filter,
@@ -24,7 +28,9 @@ import {
   Plus,
   Rows3,
   Search,
+  Square,
   Trash2,
+  Unlink,
   X,
 } from "lucide-react";
 import { CATEGORY_THEME_COLORS } from "../dashboard/ActivityFlowChart";
@@ -34,9 +40,12 @@ import { DiffMergeModal } from "../importers/DiffMergeModal";
 import type {
   AppServices,
   CreateWorkInput,
+  LibrarySortConfig as PersistedLibrarySortConfig,
   LibraryUiPreferences,
   MediaCategory,
   MergeWorksResult,
+  SeriesSummary,
+  SplitWorkUnitsIntoSeriesResult,
   Tag,
   TagNamespace,
   TrackingStatus,
@@ -56,6 +65,8 @@ import {
 import { LibraryContextMenu, type ContextMenuItem } from "./LibraryContextMenu";
 import { getCategoryDefaultMismatch } from "./mediaCategoryDefaults";
 import { MergeWorkModal } from "./MergeWorkModal";
+import { SeriesDetailView } from "./SeriesDetailView";
+import { SeriesLinkModal, type SeriesLinkCandidate } from "./SeriesLinkModal";
 import {
   applyLibrarySort,
   buildVirtualLibraryRows,
@@ -63,6 +74,7 @@ import {
   DEFAULT_SORT_CONFIG,
   getVisibleWorkOrder,
   normalizeLibrarySortConfig,
+  type LibraryGroupMode,
   type LibrarySortConfig,
 } from "./sortEngine";
 import { SortPopover } from "./SortPopover";
@@ -143,11 +155,32 @@ function renderStatusAndMediaBadges(work: WorkSummary) {
   );
 }
 
+const GROUP_MODE_STORAGE_KEY = "kyaru.library.groupMode";
+
+function loadStoredGroupMode(): LibraryGroupMode | null {
+  try {
+    const raw = localStorage.getItem(GROUP_MODE_STORAGE_KEY);
+    if (raw === "series" || raw === "none" || raw === "category") return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveStoredGroupMode(mode: LibraryGroupMode): void {
+  try {
+    localStorage.setItem(GROUP_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface LibraryViewProps {
   services: AppServices;
   onTitleChange: (label: string) => void;
   externalOpenWorkUid?: string | null;
   onExternalWorkHandled?: () => void;
+  onOpenSeriesInVocab?: (seriesUid: string) => void;
   refreshNonce?: number;
   resetSelectionNonce?: number;
   embeddedInStats?: boolean;
@@ -158,18 +191,25 @@ export function LibraryView({
   onTitleChange,
   externalOpenWorkUid = null,
   onExternalWorkHandled,
+  onOpenSeriesInVocab,
   refreshNonce = 0,
   resetSelectionNonce = 0,
   embeddedInStats = false,
 }: LibraryViewProps) {
   const [works, setWorks] = useState<WorkSummary[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
+  const [series, setSeries] = useState<SeriesSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<"poster" | "grid" | "list">("grid");
   const [gridZoom, setGridZoom] = useState<number>(100);
-  const [groupByCategory, setGroupByCategory] = useState(false);
+  const [groupMode, setGroupMode] = useState<LibraryGroupMode>(
+    () => loadStoredGroupMode() ?? "series",
+  );
+  const [collapsedSeriesUids, setCollapsedSeriesUids] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [filterState, setFilterState] =
     useState<LibraryFilterState>(DEFAULT_FILTER_STATE);
   const [sortConfig, setSortConfig] =
@@ -182,8 +222,20 @@ export function LibraryView({
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingWork, setEditingWork] = useState<WorkDetail | null>(null);
   const [selectedWorkUid, setSelectedWorkUid] = useState<string | null>(null);
+  const [selectedSeriesUid, setSelectedSeriesUid] = useState<string | null>(null);
   const [latestEditedDetail, setLatestEditedDetail] =
     useState<WorkDetail | null>(null);
+
+  // Multi-select & SeriesLinkModal state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedWorkUids, setSelectedWorkUids] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [seriesLinkModalState, setSeriesLinkModalState] = useState<{
+    open: boolean;
+    candidates: SeriesLinkCandidate[];
+    initialSeriesUid?: string | null;
+  }>({ open: false, candidates: [] });
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -256,7 +308,14 @@ export function LibraryView({
             : "grid",
         );
         setGridZoom(clampZoom(prefs.gridZoom));
-        setGroupByCategory(Boolean(prefs.groupByCategory));
+        const storedMode = loadStoredGroupMode();
+        if (prefs.groupByCategory) {
+          setGroupMode("category");
+        } else if (storedMode) {
+          setGroupMode(storedMode);
+        } else {
+          setGroupMode("series");
+        }
         setFilterState((prev) => ({
           ...prev,
           includeArchived: Boolean(prefs.includeArchived),
@@ -285,6 +344,7 @@ export function LibraryView({
       const snap = await services.getLibrarySnapshot({ includeArchived: true });
       setWorks(snap.works);
       setTags(snap.tags);
+      setSeries(snap.series ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -301,6 +361,7 @@ export function LibraryView({
   useEffect(() => {
     if (externalOpenWorkUid) {
       setLatestEditedDetail(null);
+      setSelectedSeriesUid(null);
       setSelectedWorkUid(externalOpenWorkUid);
       onExternalWorkHandled?.();
     }
@@ -310,15 +371,16 @@ export function LibraryView({
     if (resetSelectionNonce > lastResetSelectionNonceRef.current) {
       lastResetSelectionNonceRef.current = resetSelectionNonce;
       setSelectedWorkUid(null);
+      setSelectedSeriesUid(null);
       setLatestEditedDetail(null);
     }
   }, [resetSelectionNonce]);
 
   useEffect(() => {
-    if (!selectedWorkUid) {
+    if (!selectedWorkUid && !selectedSeriesUid) {
       onTitleChange(embeddedInStats ? "Stats" : "Collection");
     }
-  }, [selectedWorkUid, onTitleChange, embeddedInStats]);
+  }, [selectedWorkUid, selectedSeriesUid, onTitleChange, embeddedInStats]);
 
   const measureColumns = useCallback(() => {
     const el = scrollParentRef.current;
@@ -347,14 +409,23 @@ export function LibraryView({
 
   const facetSchemas = useMemo(() => inferFacetSchemas(works), [works]);
 
+  const seriesByUid = useMemo(
+    () => new Map(series.map((s) => [s.uid, s])),
+    [series],
+  );
+
   const displayedWorks = useMemo(() => {
     const filtered = filterWorks(works, filterState, tags, facetSchemas);
     return applyLibrarySort(filtered, sortConfig, facetSchemas);
   }, [works, filterState, tags, facetSchemas, sortConfig]);
 
   const virtualRows = useMemo(
-    () => buildVirtualLibraryRows(displayedWorks, viewMode, gridColumns, groupByCategory),
-    [displayedWorks, viewMode, gridColumns, groupByCategory],
+    () =>
+      buildVirtualLibraryRows(displayedWorks, viewMode, gridColumns, groupMode, {
+        seriesByUid,
+        collapsedSeriesUids,
+      }),
+    [displayedWorks, viewMode, gridColumns, groupMode, seriesByUid, collapsedSeriesUids],
   );
 
   const visibleWorkOrder = useMemo(
@@ -399,7 +470,8 @@ export function LibraryView({
     estimateSize: (index) => {
       const row = virtualRows[index];
       if (!row) return 100;
-      if (row.kind === "header") return 44;
+      if (row.kind === "header" || row.kind === "standaloneHeader") return 44;
+      if (row.kind === "seriesHeader") return 88;
       if (row.kind === "listItem") return 108;
       if (viewMode === "poster") return Math.round(360 * (gridZoom / 100));
       return Math.round(248 * (gridZoom / 100));
@@ -408,7 +480,7 @@ export function LibraryView({
   });
 
   useEffect(() => {
-    if (!selectedWorkUid) {
+    if (!selectedWorkUid && !selectedSeriesUid) {
       measureColumns();
       rowVirtualizer.measure();
     }
@@ -416,9 +488,11 @@ export function LibraryView({
     viewMode,
     gridZoom,
     gridColumns,
-    groupByCategory,
+    groupMode,
+    collapsedSeriesUids,
     virtualRows.length,
     selectedWorkUid,
+    selectedSeriesUid,
     measureColumns,
     rowVirtualizer,
   ]);
@@ -451,14 +525,17 @@ export function LibraryView({
     }
   }, []);
 
+  const toPersistedSortConfig = (cfg: LibrarySortConfig): PersistedLibrarySortConfig =>
+    cfg as unknown as PersistedLibrarySortConfig;
+
   const handleViewModeChange = (next: "poster" | "grid" | "list") => {
     setViewMode(next);
     persistPreferences({
       viewMode: next,
       gridZoom,
       includeArchived: filterState.includeArchived,
-      groupByCategory,
-      sortConfig,
+      groupByCategory: groupMode === "category",
+      sortConfig: toPersistedSortConfig(sortConfig),
     });
   };
 
@@ -469,8 +546,8 @@ export function LibraryView({
       viewMode,
       gridZoom: clamped,
       includeArchived: filterState.includeArchived,
-      groupByCategory,
-      sortConfig,
+      groupByCategory: groupMode === "category",
+      sortConfig: toPersistedSortConfig(sortConfig),
     });
   };
 
@@ -480,20 +557,25 @@ export function LibraryView({
       viewMode,
       gridZoom,
       includeArchived: next,
-      groupByCategory,
-      sortConfig,
+      groupByCategory: groupMode === "category",
+      sortConfig: toPersistedSortConfig(sortConfig),
     });
   };
 
-  const handleGroupByCategoryChange = (next: boolean) => {
-    setGroupByCategory(next);
+  const handleGroupModeChange = (next: LibraryGroupMode) => {
+    setGroupMode(next);
+    saveStoredGroupMode(next);
     persistPreferences({
       viewMode,
       gridZoom,
       includeArchived: filterState.includeArchived,
-      groupByCategory: next,
-      sortConfig,
+      groupByCategory: next === "category",
+      sortConfig: toPersistedSortConfig(sortConfig),
     });
+  };
+
+  const handleGroupByCategoryChange = (next: boolean) => {
+    handleGroupModeChange(next ? "category" : "none");
   };
 
   const handleSortConfigChange = (next: LibrarySortConfig) => {
@@ -502,9 +584,61 @@ export function LibraryView({
       viewMode,
       gridZoom,
       includeArchived: filterState.includeArchived,
-      groupByCategory,
-      sortConfig: next,
+      groupByCategory: groupMode === "category",
+      sortConfig: toPersistedSortConfig(next),
     });
+  };
+
+  const toggleSeriesCollapsed = (seriesUid: string) => {
+    setCollapsedSeriesUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(seriesUid)) next.delete(seriesUid);
+      else next.add(seriesUid);
+      return next;
+    });
+  };
+
+  const toggleWorkSelected = (workUid: string) => {
+    setSelectedWorkUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(workUid)) next.delete(workUid);
+      else next.add(workUid);
+      return next;
+    });
+  };
+
+  const openSeriesLinkModalForWorks = (targetWorks: WorkSummary[]) => {
+    if (targetWorks.length === 0) return;
+    const candidates: SeriesLinkCandidate[] = targetWorks.map((w) => ({
+      workUid: w.uid,
+      title: w.title,
+      variant: w.variant,
+      coverBlobSha256: w.coverBlobSha256,
+      seriesUid: w.seriesUid,
+      seriesOrder: w.seriesOrder,
+      seriesLabel: w.seriesLabel,
+    }));
+    const sharedSeriesUid =
+      targetWorks.every((w) => w.seriesUid && w.seriesUid === targetWorks[0].seriesUid)
+        ? targetWorks[0].seriesUid
+        : null;
+    setSeriesLinkModalState({
+      open: true,
+      candidates,
+      initialSeriesUid: sharedSeriesUid,
+    });
+  };
+
+  const handleUnlinkWorksFromSeries = async (workUids: string[]) => {
+    if (workUids.length === 0) return;
+    setError(null);
+    try {
+      await services.unlinkWorksFromSeries({ workUids });
+      setSelectedWorkUids(new Set());
+      await refreshLibrary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleWorkSubmit = async (payload: {
@@ -514,10 +648,14 @@ export function LibraryView({
     if (payload.create) {
       const created = await services.createWork(payload.create);
       syncSummaryFromDetail(created);
+      if (payload.create.seriesUid) {
+        void refreshLibrary();
+      }
     } else if (payload.update) {
       const updated = await services.updateWork(payload.update);
       syncSummaryFromDetail(updated);
       setLatestEditedDetail(updated);
+      void refreshLibrary();
     }
   };
 
@@ -783,6 +921,27 @@ export function LibraryView({
         }),
     });
     items.push({
+      id: "assign-series",
+      label: "Assign to Series...",
+      icon: <Layers className="h-3.5 w-3.5" />,
+      onSelect: () => {
+        if (selectMode && selectedWorkUids.has(work.uid) && selectedWorkUids.size > 1) {
+          const picked = works.filter((w) => selectedWorkUids.has(w.uid));
+          openSeriesLinkModalForWorks(picked);
+        } else {
+          openSeriesLinkModalForWorks([work]);
+        }
+      },
+    });
+    if (work.seriesUid) {
+      items.push({
+        id: "unlink-series",
+        label: "Unlink from Series",
+        icon: <Unlink className="h-3.5 w-3.5" />,
+        onSelect: () => void handleUnlinkWorksFromSeries([work.uid]),
+      });
+    }
+    items.push({
       id: "create-variant",
       label: "Create Variant",
       icon: <GitBranch className="h-3.5 w-3.5" />,
@@ -860,6 +1019,61 @@ export function LibraryView({
       .map((w) => w.variant);
   }, [works, variantSourceDetail]);
 
+  const handleSplitIntoSeries = useCallback(
+    (result: SplitWorkUnitsIntoSeriesResult) => {
+      setSelectedWorkUid(null);
+      setSelectedSeriesUid(result.series.uid);
+      void refreshLibrary();
+    },
+    [refreshLibrary],
+  );
+
+  const selectedWorksList = useMemo(
+    () => works.filter((w) => selectedWorkUids.has(w.uid)),
+    [works, selectedWorkUids],
+  );
+  const selectedLinkedWorkUids = useMemo(
+    () => selectedWorksList.filter((w) => Boolean(w.seriesUid)).map((w) => w.uid),
+    [selectedWorksList],
+  );
+
+  const renderSeriesBadge = (work: WorkSummary) => {
+    if (!work.seriesUid || groupMode === "series") return null;
+    const seriesLabel =
+      work.seriesLabel?.trim() ||
+      (typeof work.seriesOrder === "number" && Number.isFinite(work.seriesOrder)
+        ? `#${work.seriesOrder}`
+        : "");
+    const titleText = work.seriesTitle || seriesByUid.get(work.seriesUid)?.title || "Series";
+    return (
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelectedWorkUid(null);
+          setSelectedSeriesUid(work.seriesUid!);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            setSelectedWorkUid(null);
+            setSelectedSeriesUid(work.seriesUid!);
+          }
+        }}
+        title={`Open Series Analytics: ${titleText}`}
+        className="mt-1 inline-flex max-w-full items-center gap-1 rounded-full bg-[var(--m3-primary-container)]/70 px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)] hover:bg-[var(--m3-primary-container)] cursor-pointer"
+      >
+        <Layers className="h-2.5 w-2.5 shrink-0" />
+        <span className="truncate">
+          {titleText}
+          {seriesLabel ? ` · ${seriesLabel}` : ""}
+        </span>
+      </span>
+    );
+  };
+
   return (
     <div className="h-full w-full">
       {selectedWorkUid && (
@@ -874,12 +1088,17 @@ export function LibraryView({
             setLatestEditedDetail(null);
             setSelectedWorkUid(uid);
           }}
+          onOpenSeries={(sUid) => {
+            setSelectedWorkUid(null);
+            setSelectedSeriesUid(sUid);
+          }}
           onVariantCreated={(created) => {
             syncSummaryFromDetail(created);
             setLatestEditedDetail(created);
             setSelectedWorkUid(created.work.uid);
           }}
           onWorkMerged={handleWorkMerged}
+          onSplitIntoSeries={handleSplitIntoSeries}
           onSessionsChanged={() => void refreshLibrary()}
           onBack={() => setSelectedWorkUid(null)}
           onEditWork={(detail) => {
@@ -895,8 +1114,32 @@ export function LibraryView({
         />
       )}
 
+      {!selectedWorkUid && selectedSeriesUid && (
+        <SeriesDetailView
+          services={services}
+          seriesUid={selectedSeriesUid}
+          allWorks={works}
+          onSelectWork={(uid) => {
+            setLatestEditedDetail(null);
+            setSelectedWorkUid(uid);
+          }}
+          onOpenSeriesInVocab={onOpenSeriesInVocab}
+          onBack={() => setSelectedSeriesUid(null)}
+          onSeriesChanged={refreshLibrary}
+          onSeriesDeleted={() => {
+            setSelectedSeriesUid(null);
+            void refreshLibrary();
+          }}
+          onTitleChange={onTitleChange}
+        />
+      )}
+
       {/* Keep collection pane mounted (hidden while in detail view) so scroll position and ResizeObserver persist */}
-      <div className={selectedWorkUid ? "hidden" : "flex h-full flex-col"}>
+      <div
+        className={
+          selectedWorkUid || selectedSeriesUid ? "hidden" : "flex h-full flex-col"
+        }
+      >
         <div className="relative z-20 space-y-2.5 border-b border-[var(--m3-outline-variant)]/25 bg-[var(--m3-surface-lowest)]/95 px-4 py-3.5 backdrop-blur-md sm:px-6">
           {/* Row 1: Search Pill + Creation Cluster */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1080,16 +1323,53 @@ export function LibraryView({
 
               <button
                 type="button"
-                onClick={() => handleGroupByCategoryChange(!groupByCategory)}
+                onClick={() => {
+                  setSelectMode((v) => {
+                    if (v) setSelectedWorkUids(new Set());
+                    return !v;
+                  });
+                }}
                 className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition cursor-pointer ${
-                  groupByCategory
+                  selectMode
                     ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
                     : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)]"
                 }`}
               >
-                <Layers className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Group</span>
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>{selectMode ? `Select (${selectedWorkUids.size})` : "Select"}</span>
               </button>
+
+              <div
+                className="m3-connected-group h-10 text-xs"
+                role="group"
+                aria-label="Group mode"
+              >
+                <button
+                  type="button"
+                  data-active={groupMode === "series"}
+                  onClick={() => handleGroupModeChange("series")}
+                  className="m3-connected-btn inline-flex h-8 items-center gap-1 px-2.5 cursor-pointer"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>Series</span>
+                </button>
+                <button
+                  type="button"
+                  data-active={groupMode === "none"}
+                  onClick={() => handleGroupModeChange("none")}
+                  className="m3-connected-btn inline-flex h-8 items-center px-2.5 cursor-pointer"
+                >
+                  <span>Ungrouped</span>
+                </button>
+                <button
+                  type="button"
+                  data-active={groupMode === "category"}
+                  onClick={() => handleGroupModeChange("category")}
+                  className="m3-connected-btn inline-flex h-8 items-center px-2.5 cursor-pointer"
+                >
+                  <span>Category</span>
+                </button>
+              </div>
 
               <div ref={sortPopoverRef} className="relative">
                 <button
@@ -1099,7 +1379,7 @@ export function LibraryView({
                     setShowFilterPopover(false);
                   }}
                   className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition cursor-pointer ${
-                    groupByCategory
+                    groupMode === "category"
                       ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
                       : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)]"
                   }`}
@@ -1111,7 +1391,7 @@ export function LibraryView({
                   <SortPopover
                     config={sortConfig}
                     facetSchemas={facetSchemas}
-                    groupByCategory={groupByCategory}
+                    groupByCategory={groupMode === "category"}
                     onGroupByCategoryChange={handleGroupByCategoryChange}
                     onChange={handleSortConfigChange}
                     onClose={() => setShowSortPopover(false)}
@@ -1319,6 +1599,154 @@ export function LibraryView({
                   );
                 }
 
+                if (row.kind === "seriesHeader") {
+                  const totalTarget = Math.max(row.memberCount, row.unitCountTarget);
+                  const fanShas = row.coverBlobSha256
+                    ? [row.coverBlobSha256]
+                    : row.memberCovers;
+                  return (
+                    <div
+                      key={row.key}
+                      data-series-header={row.seriesUid}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        height: `${virtualRow.size}px`,
+                        transform: `translateY(${virtualRow.start}px)`,
+                      }}
+                      className="flex items-center pb-2.5 pt-1"
+                    >
+                      <div className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[var(--m3-outline-variant)]/40 bg-[var(--m3-surface-low)] px-4 py-2.5 shadow-xs">
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleSeriesCollapsed(row.seriesUid)}
+                            aria-label={
+                              row.collapsed
+                                ? `Expand ${row.seriesTitle}`
+                                : `Collapse ${row.seriesTitle}`
+                            }
+                            className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                          >
+                            {row.collapsed ? (
+                              <ChevronRight className="h-4 w-4" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4" />
+                            )}
+                          </button>
+
+                          {fanShas.length > 0 ? (
+                            <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                              {fanShas.slice(0, 3).map((sha, idx) => (
+                                <div
+                                  key={`${sha}-${idx}`}
+                                  style={{
+                                    transform:
+                                      fanShas.length > 1
+                                        ? `translateX(${(idx - 1) * 5}px) rotate(${(idx - 1) * 5}deg)`
+                                        : undefined,
+                                    zIndex: idx + 1,
+                                  }}
+                                  className="absolute shadow-xs"
+                                >
+                                  <CoverImage
+                                    services={services}
+                                    sha256={sha}
+                                    title={row.seriesTitle}
+                                    className="h-11 w-8 rounded-md"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="flex h-11 w-8 shrink-0 items-center justify-center rounded-md bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]">
+                              <Layers className="h-4 w-4" />
+                            </div>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="truncate text-sm font-bold text-[var(--m3-on-surface)]">
+                                {row.seriesTitle}
+                              </h3>
+                              {row.seriesVariant && (
+                                <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
+                                  {row.seriesVariant}
+                                </span>
+                              )}
+                              <span className="m3-display-num rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary-container)]">
+                                {row.completedCount} / {totalTarget} Complete
+                              </span>
+                            </div>
+                            <div className="m3-display-num mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--m3-on-surface-variant)]">
+                              <span>
+                                Total:{" "}
+                                {row.totalLoggedSeconds > 0
+                                  ? formatDuration(row.totalLoggedSeconds)
+                                  : "0m"}
+                              </span>
+                              {(row.totalLoggedChars > 0 || row.totalTargetChars > 0) && (
+                                <span>
+                                  ·{" "}
+                                  {(
+                                    row.totalLoggedChars || row.totalTargetChars
+                                  ).toLocaleString()}{" "}
+                                  chars
+                                </span>
+                              )}
+                              {row.avgCph > 0 && (
+                                <span className="text-[var(--m3-primary)]">
+                                  · Avg {row.avgCph.toLocaleString()} CPH
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedWorkUid(null);
+                            setSelectedSeriesUid(row.seriesUid);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1.5 text-xs font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
+                        >
+                          <span>Series Analytics</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (row.kind === "standaloneHeader") {
+                  return (
+                    <div
+                      key={row.key}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        height: `${virtualRow.size}px`,
+                        transform: `translateY(${virtualRow.start}px)`,
+                      }}
+                      className="flex items-end pb-2"
+                    >
+                      <div className="flex w-full items-center gap-2 border-b border-[var(--m3-outline-variant)]/35 pb-1.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
+                          Individual Works
+                        </h3>
+                        <span className="m3-display-num rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                          {row.count}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+
                 if (row.kind === "listItem") {
                   const work = row.work;
                   const mediaType = getWorkMediaType(work);
@@ -1326,6 +1754,7 @@ export function LibraryView({
                   const resolvedTags = work.tagUids
                     .map((tUid) => tagsByUid.get(tUid))
                     .filter((t): t is Tag => Boolean(t));
+                  const isSelected = selectedWorkUids.has(work.uid);
                   return (
                     <div
                       key={row.key}
@@ -1344,11 +1773,26 @@ export function LibraryView({
                         data-work-card="true"
                         onContextMenu={(e) => handleWorkContextMenu(e, work)}
                         onClick={() => {
+                          if (selectMode) {
+                            toggleWorkSelected(work.uid);
+                            return;
+                          }
                           setLatestEditedDetail(null);
                           setSelectedWorkUid(work.uid);
                         }}
-                        className="m3-card-20 m3-interactive-card flex h-full w-full items-center justify-between gap-4 px-4 text-left cursor-pointer"
+                        className={`m3-card-20 m3-interactive-card flex h-full w-full items-center justify-between gap-4 px-4 text-left cursor-pointer ${
+                          selectMode && isSelected ? "ring-2 ring-[var(--m3-primary)]" : ""
+                        }`}
                       >
+                        {selectMode && (
+                          <span className="shrink-0 text-[var(--m3-primary)]">
+                            {isSelected ? (
+                              <CheckSquare className="h-4 w-4" />
+                            ) : (
+                              <Square className="h-4 w-4 text-[var(--m3-on-surface-variant)]" />
+                            )}
+                          </span>
+                        )}
                         <CoverImage
                           services={services}
                           sha256={work.coverBlobSha256}
@@ -1357,6 +1801,11 @@ export function LibraryView({
                         />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
+                            {groupMode === "series" && work.seriesUid && (work.seriesLabel || work.seriesOrder != null) && (
+                              <span className="shrink-0 rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)]">
+                                {work.seriesLabel?.trim() || `#${work.seriesOrder}`}
+                              </span>
+                            )}
                             <span className="truncate font-semibold text-[var(--text-primary)]">
                               {work.title}
                             </span>
@@ -1367,6 +1816,7 @@ export function LibraryView({
                             )}
                           </div>
                           {renderStatusAndMediaBadges(work)}
+                          {renderSeriesBadge(work)}
                           {resolvedTags.length > 0 && (
                             <div className="mt-1.5 flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1">
                               {groupByTagNamespace(
@@ -1461,6 +1911,7 @@ export function LibraryView({
                               ? Math.min(100, Math.round((work.completedUnitCount / totalUnits) * 100))
                               : 0;
                         const dotColor = CATEGORY_THEME_COLORS[work.category] ?? "var(--m3-primary)";
+                        const isSelected = selectedWorkUids.has(work.uid);
                         return (
                           <button
                             key={work.uid}
@@ -1468,10 +1919,16 @@ export function LibraryView({
                             data-work-card="true"
                             onContextMenu={(e) => handleWorkContextMenu(e, work)}
                             onClick={() => {
+                              if (selectMode) {
+                                toggleWorkSelected(work.uid);
+                                return;
+                              }
                               setLatestEditedDetail(null);
                               setSelectedWorkUid(work.uid);
                             }}
-                            className="group flex h-full min-w-0 flex-col text-left cursor-pointer"
+                            className={`group flex h-full min-w-0 flex-col text-left cursor-pointer ${
+                              selectMode && isSelected ? "rounded-[24px] ring-2 ring-[var(--m3-primary)]" : ""
+                            }`}
                           >
                             <div className="relative min-h-0 w-full flex-1 overflow-hidden rounded-[22px] bg-[var(--m3-surface)] shadow-md">
                               <CoverImage
@@ -1480,6 +1937,20 @@ export function LibraryView({
                                 title={work.title}
                                 className="h-full w-full rounded-none transition-transform duration-300 group-hover:scale-[1.03]"
                               />
+                              {selectMode && (
+                                <span className="absolute left-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-lg bg-black/65 text-white backdrop-blur-xs">
+                                  {isSelected ? (
+                                    <CheckSquare className="h-4 w-4 text-[var(--m3-primary)]" />
+                                  ) : (
+                                    <Square className="h-4 w-4" />
+                                  )}
+                                </span>
+                              )}
+                              {groupMode === "series" && work.seriesUid && (work.seriesLabel || work.seriesOrder != null) && (
+                                <span className="absolute right-2.5 top-2.5 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                                  {work.seriesLabel?.trim() || `#${work.seriesOrder}`}
+                                </span>
+                              )}
                               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
                               <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/25">
                                 <div
@@ -1503,6 +1974,7 @@ export function LibraryView({
                                 )}
                               </div>
                               {renderStatusAndMediaBadges(work)}
+                              {renderSeriesBadge(work)}
                               <div className="m3-display-num truncate text-[11px] text-[var(--m3-on-surface-variant)]">
                                 {work.completedUnitCount}/{totalUnits} units
                                 {work.loggedSeconds > 0
@@ -1551,6 +2023,7 @@ export function LibraryView({
                             ? Math.min(100, Math.round((work.completedUnitCount / totalUnits) * 100))
                             : 0;
                       const dotColor = CATEGORY_THEME_COLORS[work.category] ?? "var(--m3-primary)";
+                      const isSelected = selectedWorkUids.has(work.uid);
 
                       return (
                         <button
@@ -1559,21 +2032,45 @@ export function LibraryView({
                           data-work-card="true"
                           onContextMenu={(e) => handleWorkContextMenu(e, work)}
                           onClick={() => {
+                            if (selectMode) {
+                              toggleWorkSelected(work.uid);
+                              return;
+                            }
                             setLatestEditedDetail(null);
                             setSelectedWorkUid(work.uid);
                           }}
-                          className="m3-card-28 m3-interactive-card flex h-full flex-col justify-between gap-3 overflow-hidden p-4 text-left cursor-pointer"
+                          className={`m3-card-28 m3-interactive-card relative flex h-full flex-col justify-between gap-3 overflow-hidden p-4 text-left cursor-pointer ${
+                            selectMode && isSelected ? "ring-2 ring-[var(--m3-primary)]" : ""
+                          }`}
                         >
                           <div className="flex items-start gap-3.5 min-w-0">
-                            <CoverImage
-                              services={services}
-                              sha256={work.coverBlobSha256}
-                              title={work.title}
-                              className="h-24 w-16 shrink-0 rounded-2xl shadow-sm"
-                            />
+                            <div className="relative shrink-0">
+                              <CoverImage
+                                services={services}
+                                sha256={work.coverBlobSha256}
+                                title={work.title}
+                                className="h-24 w-16 shrink-0 rounded-2xl shadow-sm"
+                              />
+                              {selectMode && (
+                                <span className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded bg-black/65 text-white">
+                                  {isSelected ? (
+                                    <CheckSquare className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                                  ) : (
+                                    <Square className="h-3.5 w-3.5" />
+                                  )}
+                                </span>
+                              )}
+                            </div>
                             <div className="min-w-0 flex-1 space-y-1.5">
                               <div className="flex items-start justify-between gap-2">
                                 <h3 className="line-clamp-2 text-sm font-semibold text-[var(--m3-on-surface)]">
+                                  {groupMode === "series" &&
+                                    work.seriesUid &&
+                                    (work.seriesLabel || work.seriesOrder != null) && (
+                                      <span className="mr-1.5 inline-block rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 align-middle text-[10px] font-semibold text-[var(--m3-on-primary-container)]">
+                                        {work.seriesLabel?.trim() || `#${work.seriesOrder}`}
+                                      </span>
+                                    )}
                                   {work.title}
                                 </h3>
                                 {distinctVariant && (
@@ -1583,6 +2080,7 @@ export function LibraryView({
                                 )}
                               </div>
                               {renderStatusAndMediaBadges(work)}
+                              {renderSeriesBadge(work)}
                               {shownTags.length > 0 && (
                                 <div className="flex flex-nowrap items-center gap-1 overflow-hidden pt-0.5">
                                   {shownTags.map((t) => (
@@ -1636,6 +2134,45 @@ export function LibraryView({
             </div>
           )}
         </div>
+
+        {/* Floating Multi-Select Bar */}
+        {selectMode && selectedWorkUids.size > 0 && (
+          <div className="sticky bottom-4 z-30 mx-auto mb-3 flex flex-wrap items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 py-2 text-xs shadow-2xl">
+            <span className="font-semibold text-[var(--text-primary)]">
+              {selectedWorkUids.size} selected
+            </span>
+            <button
+              type="button"
+              onClick={() => openSeriesLinkModalForWorks(selectedWorksList)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3.5 py-1.5 font-semibold text-[var(--m3-on-primary)] hover:opacity-95 cursor-pointer"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Assign to Series...</span>
+            </button>
+            {selectedLinkedWorkUids.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  void handleUnlinkWorksFromSeries(selectedLinkedWorkUids)
+                }
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3 py-1.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+              >
+                <Unlink className="h-3.5 w-3.5" />
+                <span>Unlink from Series</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedWorkUids(new Set());
+                setSelectMode(false);
+              }}
+              className="rounded-full px-2.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
       </div>
 
       {contextMenu && (
@@ -1673,6 +2210,20 @@ export function LibraryView({
           onClose={() => setMergeInitialWork(null)}
         />
       )}
+      <SeriesLinkModal
+        services={services}
+        open={seriesLinkModalState.open}
+        candidates={seriesLinkModalState.candidates}
+        initialSeriesUid={seriesLinkModalState.initialSeriesUid}
+        onClose={() =>
+          setSeriesLinkModalState({ open: false, candidates: [] })
+        }
+        onSaved={async () => {
+          setSelectedWorkUids(new Set());
+          setSelectMode(false);
+          await refreshLibrary();
+        }}
+      />
       {showWorkModal && (
         <WorkFormModal
           services={services}
@@ -1685,6 +2236,7 @@ export function LibraryView({
               : null
           }
           tags={tags}
+          seriesList={series}
           onSubmit={handleWorkSubmit}
           onClose={() => {
             setShowWorkModal(false);

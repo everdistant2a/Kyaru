@@ -806,6 +806,9 @@ impl TorrentController {
                             unit_count_target: 0,
                             extra_data: std::collections::BTreeMap::new(),
                             tag_uids: Vec::new(),
+                            series_uid: None,
+                            series_order: None,
+                            series_label: String::new(),
                         },
                     )?
                     .work

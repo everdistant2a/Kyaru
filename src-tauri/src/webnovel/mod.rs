@@ -1051,6 +1051,9 @@ impl WebnovelController {
                         number_label: Some("1".to_string()),
                         unit_title: Some(final_title.clone()),
                         sort_index: Some(1),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )
                 .await?;

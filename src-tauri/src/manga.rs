@@ -23,8 +23,8 @@ use crate::db::models::{
 use crate::db::priority_writer::{DbHandle, DbPriority};
 use crate::epub::{
     clean_epub_title, count_hoshi_chars_str, derive_work_and_unit_from_title,
-    epub_strip_options_from_conn, match_existing_reading_work_conn, normalize_epub_path,
-    EpubStripOptions,
+    epub_strip_options_from_conn, match_existing_reading_work_conn,
+    match_existing_reading_work_exact_conn, normalize_epub_path, EpubStripOptions,
 };
 use crate::media_assets::{
     bind_unit_local_path_conn, bind_unit_managed_conn, build_media_asset_info, parse_unit_progress,
@@ -160,6 +160,12 @@ pub struct ImportMangaTargetInput {
     pub sort_index: Option<i64>,
     #[serde(default)]
     pub extra_data: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1329,11 +1335,30 @@ pub async fn parse_manga_summary_for_bind(
     mokuro_path: Option<&Path>,
     strip_options: &EpubStripOptions,
 ) -> Result<(String, usize, u64), DbError> {
+    let (title, pages, chars, _) =
+        parse_manga_summary_with_cover_for_bind(backing_path, mokuro_path, strip_options, false)
+            .await?;
+    Ok((title, pages, chars))
+}
+
+pub async fn parse_manga_summary_with_cover_for_bind(
+    backing_path: &Path,
+    mokuro_path: Option<&Path>,
+    strip_options: &EpubStripOptions,
+    extract_cover: bool,
+) -> Result<(String, usize, u64, Option<Vec<u8>>), DbError> {
     let bp = backing_path.to_path_buf();
     let mp = mokuro_path.map(Path::to_path_buf);
     let opts = strip_options.clone();
     let with_cover = tokio::task::spawn_blocking(move || {
-        parse_manga_from_disk(&bp, mp.as_deref(), None, "bind-preview", &opts, false)
+        parse_manga_from_disk(
+            &bp,
+            mp.as_deref(),
+            None,
+            "bind-preview",
+            &opts,
+            extract_cover,
+        )
     })
     .await
     .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))??;
@@ -1341,6 +1366,7 @@ pub async fn parse_manga_summary_for_bind(
         with_cover.parsed.raw_manifest.title,
         with_cover.parsed.raw_manifest.page_count,
         with_cover.parsed.raw_manifest.total_chars,
+        with_cover.cover_bytes,
     ))
 }
 
@@ -1563,6 +1589,12 @@ async fn finish_manga_import(
         &strip_options,
     );
 
+    let explicit_work_title = target
+        .work_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
     let final_work_title = target
         .work_title
         .as_deref()
@@ -1611,6 +1643,14 @@ async fn finish_manga_import(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let target_series_uid = target
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let target_series_order = target.series_order;
+    let target_series_label = target.series_label.trim().to_string();
     let explicit_sort = target.sort_index;
 
     let final_work_variant = target
@@ -1627,9 +1667,12 @@ async fn finish_manga_import(
             let resolved_work = if let Some(uid) = work_uid_opt.as_deref() {
                 get_work_detail(conn, uid)?
             } else if final_work_variant.is_empty() {
-                if let Some((existing_uid, _)) =
+                let matched_existing = if explicit_work_title {
+                    match_existing_reading_work_exact_conn(conn, &final_work_title)?
+                } else {
                     match_existing_reading_work_conn(conn, &final_work_title, &strip_opts_db)?
-                {
+                };
+                if let Some((existing_uid, _)) = matched_existing {
                     get_work_detail(conn, &existing_uid)?
                 } else {
                     created_work = true;
@@ -1650,6 +1693,9 @@ async fn finish_manga_import(
                             unit_count_target: 0,
                             extra_data: initial_extra_data.clone(),
                             tag_uids: Vec::new(),
+                            series_uid: target_series_uid.clone(),
+                            series_order: target_series_order,
+                            series_label: target_series_label.clone(),
                         },
                     )?
                 }
@@ -1686,10 +1732,36 @@ async fn finish_manga_import(
                             unit_count_target: 0,
                             extra_data: initial_extra_data.clone(),
                             tag_uids: Vec::new(),
+                            series_uid: target_series_uid.clone(),
+                            series_order: target_series_order,
+                            series_label: target_series_label.clone(),
                         },
                     )?
                 }
             };
+
+            if !created_work && resolved_work.work.series_uid.is_none() {
+                if let Some(ref s_uid) = target_series_uid {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    conn.execute(
+                        "UPDATE works
+                         SET series_uid = ?2,
+                             series_order = COALESCE(series_order, ?3),
+                             series_label = CASE WHEN TRIM(series_label) = '' THEN ?4 ELSE series_label END,
+                             updated_at = ?5,
+                             updated_by_device_id = ?6
+                         WHERE uid = ?1 AND series_uid IS NULL",
+                        params![
+                            resolved_work.work.uid,
+                            s_uid,
+                            target_series_order,
+                            target_series_label,
+                            now,
+                            device_id
+                        ],
+                    )?;
+                }
+            }
 
             if resolved_work.work.cover_blob_sha256.is_none() {
                 if let Some(ref csha) = cover_sha {
@@ -1703,6 +1775,23 @@ async fn finish_manga_import(
                         params![resolved_work.work.uid, csha, now, device_id],
                     )?;
                 }
+            }
+
+            let effective_series_uid = resolved_work
+                .work
+                .series_uid
+                .as_deref()
+                .or(target_series_uid.as_deref());
+            if let (Some(s_uid), Some(ref csha)) = (effective_series_uid, &cover_sha) {
+                let now = chrono::Utc::now().timestamp_millis();
+                conn.execute(
+                    "UPDATE series
+                     SET cover_blob_sha256 = ?2,
+                         updated_at = ?3,
+                         updated_by_device_id = ?4
+                     WHERE uid = ?1 AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                    params![s_uid, csha, now, device_id],
+                )?;
             }
 
             let source_sha = match &source {

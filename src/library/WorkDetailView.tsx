@@ -24,10 +24,12 @@ import {
   GitBranch,
   GitMerge,
   ImagePlus,
+  Layers,
   Link2,
   MoreHorizontal,
   Plus,
   Search,
+  Split,
   Trash2,
 } from "lucide-react";
 import { CATEGORY_THEME_COLORS } from "../dashboard/ActivityFlowChart";
@@ -45,6 +47,7 @@ import type {
   MediaCategory,
   MergeWorksResult,
   SessionSummary,
+  SplitWorkUnitsIntoSeriesResult,
   TrackingStatus,
   Unit,
   UnitKind,
@@ -57,6 +60,7 @@ import { CoverImage } from "./CoverImage";
 import { CreateVariantModal } from "./CreateVariantModal";
 import { getCategoryDefaultMismatch } from "./mediaCategoryDefaults";
 import { MergeWorkModal } from "./MergeWorkModal";
+import { compareSeriesMembers } from "./sortEngine";
 import { groupByTagNamespace } from "./tagGroups";
 import {
   resolveEffectiveCharacterTarget,
@@ -80,8 +84,10 @@ interface WorkDetailViewProps {
   navigationWorks?: NavigationWorkItem[];
   siblingVariants?: WorkSummary[];
   onSelectWork?: (workUid: string) => void;
+  onOpenSeries?: (seriesUid: string) => void;
   onVariantCreated?: (detail: WorkDetail) => void;
   onWorkMerged?: (result: MergeWorksResult) => void;
+  onSplitIntoSeries?: (result: SplitWorkUnitsIntoSeriesResult) => void;
   onSessionsChanged?: () => void;
   onBack: () => void;
   onEditWork: (detail: WorkDetail) => void;
@@ -123,8 +129,10 @@ export function WorkDetailView({
   navigationWorks = [],
   siblingVariants = [],
   onSelectWork,
+  onOpenSeries,
   onVariantCreated,
   onWorkMerged,
+  onSplitIntoSeries,
   onSessionsChanged,
   onBack,
   onEditWork,
@@ -242,10 +250,11 @@ export function WorkDetailView({
   }, [latestDetail, workUid]);
 
   const units = detail?.units ?? [];
+  const hasAnyUnitCover = units.some((u) => Boolean(u.coverBlobSha256));
   const unitVirtualizer = useVirtualizer({
     count: units.length,
     getScrollElement: () => unitsScrollRef.current,
-    estimateSize: () => 46,
+    estimateSize: () => (hasAnyUnitCover ? 56 : 46),
     overscan: 10,
   });
 
@@ -704,6 +713,45 @@ export function WorkDetailView({
                     <GitMerge className="h-4 w-4" />
                     <span>Merge Works</span>
                   </button>
+                  {units.length >= 2 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={quickBusy}
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        if (
+                          !window.confirm(
+                            `Split "${work.title}" (${units.length} units) into individual series works?\n\nEach unit will become its own linked Media card carrying over its cover, bound media asset, reader progress, and sessions.`,
+                          )
+                        ) {
+                          return;
+                        }
+                        setQuickBusy(true);
+                        setError(null);
+                        void services
+                          .splitWorkUnitsIntoSeries({ workUid: work.uid })
+                          .then((result) => {
+                            if (onSplitIntoSeries) {
+                              onSplitIntoSeries(result);
+                            } else {
+                              onSessionsChanged?.();
+                              onBack();
+                            }
+                          })
+                          .catch((err) => {
+                            setError(err instanceof Error ? err.message : String(err));
+                          })
+                          .finally(() => {
+                            setQuickBusy(false);
+                          });
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                    >
+                      <Split className="h-4 w-4" />
+                      <span>Split Units into Series Works...</span>
+                    </button>
+                  )}
                   {showSpeedButton && (
                     <button
                       type="button"
@@ -942,6 +990,78 @@ export function WorkDetailView({
                         </button>
                       );
                     })}
+                  </div>
+                )}
+
+                {work.seriesUid && (
+                  <div className="mt-3 space-y-2 border-t border-[var(--m3-outline-variant)]/35 pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenSeries?.(work.seriesUid!)}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>
+                          Series: {work.seriesTitle || "Linked Series"}
+                          {work.seriesLabel?.trim()
+                            ? ` · ${work.seriesLabel.trim()}`
+                            : typeof work.seriesOrder === "number" &&
+                                Number.isFinite(work.seriesOrder)
+                              ? ` · #${work.seriesOrder}`
+                              : ""}
+                        </span>
+                      </button>
+                    </div>
+                    {(() => {
+                      const seriesSiblings = (allWorks ?? [])
+                        .filter((w) => w.seriesUid === work.seriesUid)
+                        .sort(compareSeriesMembers);
+                      if (seriesSiblings.length <= 1 || !onSelectWork) return null;
+                      return (
+                        <div
+                          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                          aria-label="Series volumes"
+                        >
+                          {seriesSiblings.map((sib, idx) => {
+                            const isCurrent = sib.uid === work.uid;
+                            const label =
+                              sib.seriesLabel?.trim() ||
+                              (typeof sib.seriesOrder === "number" &&
+                              Number.isFinite(sib.seriesOrder)
+                                ? `#${sib.seriesOrder}`
+                                : `#${idx + 1}`);
+                            return (
+                              <button
+                                key={sib.uid}
+                                type="button"
+                                disabled={isCurrent}
+                                onClick={() => onSelectWork(sib.uid)}
+                                title={`${label} — ${sib.title} (${sib.trackingStatus})`}
+                                className={`relative shrink-0 overflow-hidden rounded-md transition ${
+                                  isCurrent
+                                    ? "ring-2 ring-[var(--m3-primary)]"
+                                    : "opacity-75 hover:opacity-100 cursor-pointer"
+                                }`}
+                              >
+                                <CoverImage
+                                  services={services}
+                                  sha256={sib.coverBlobSha256}
+                                  title={sib.title}
+                                  className="h-[40px] w-[28px] rounded-md"
+                                />
+                                {sib.trackingStatus === "Complete" && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--m3-success)] ring-1 ring-black/40"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1398,8 +1518,18 @@ export function WorkDetailView({
                           }}
                           className="grid grid-cols-12 items-center border-b border-[var(--m3-outline-variant)]/20 text-sm hover:bg-[var(--m3-surface)]/70"
                         >
-                          <div className="col-span-2 truncate pr-2 text-xs font-semibold text-[var(--m3-primary)]">
-                            {unit.unitKind} {unit.numberLabel}
+                          <div className="col-span-2 flex items-center gap-2 truncate pr-2 text-xs font-semibold text-[var(--m3-primary)]">
+                            {unit.coverBlobSha256 && (
+                              <CoverImage
+                                services={services}
+                                sha256={unit.coverBlobSha256}
+                                title={unit.title || `${unit.unitKind} ${unit.numberLabel}`}
+                                className="h-[44px] w-[32px] shrink-0 rounded"
+                              />
+                            )}
+                            <span className="truncate">
+                              {unit.unitKind} {unit.numberLabel}
+                            </span>
                           </div>
                           <div className="col-span-4 flex flex-col justify-center overflow-hidden pr-2 text-[var(--m3-on-surface)]">
                             <span className="truncate text-xs font-medium sm:text-sm">

@@ -17,8 +17,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::covers::CoverStore;
 use crate::db::library;
 use crate::db::models::{
-    ApplyMetadataImportInput, CreateTagInput, CreateWorkInput, LibrarySnapshotRequest,
-    LibraryUiPreferences, MergeWorksInput, UpdateWorkInput, UpsertUnitInput,
+    ApplyMetadataImportInput, AssignWorksToSeriesInput, CreateSeriesInput, CreateTagInput,
+    CreateWorkInput, LibrarySnapshotRequest, LibraryUiPreferences, MergeWorksInput,
+    SplitWorkUnitsIntoSeriesInput, UnlinkWorksFromSeriesInput, UpdateSeriesInput, UpdateWorkInput,
+    UpsertUnitInput,
 };
 use crate::db::{DbError, DbHandle, DbPriority};
 use crate::http_server::HttpServerStatus;
@@ -377,10 +379,21 @@ pub fn build_router_with_connect(
             "/api/v1/works/{uid}",
             get(get_work_detail).put(update_work).delete(delete_work),
         )
+        .route(
+            "/api/v1/works/{uid}/split-into-series",
+            post(split_work_units_into_series),
+        )
         .route("/api/v1/works/{uid}/telemetry", get(get_work_telemetry_handler))
         .route("/api/v1/works/{uid}/sessions", get(list_work_sessions_handler))
         .route("/api/v1/works/{uid}/units", post(upsert_unit))
         .route("/api/v1/units/{uid}", delete(delete_unit))
+        .route("/api/v1/series", get(list_series).post(create_series))
+        .route("/api/v1/series/assign", post(assign_works_to_series))
+        .route("/api/v1/series/unlink", post(unlink_works_from_series))
+        .route(
+            "/api/v1/series/{uid}",
+            get(get_series).put(update_series).delete(delete_series),
+        )
         .route("/api/v1/tags", get(list_tags).post(create_tag))
         .route("/api/v1/tags/{uid}", delete(delete_tag))
         .route("/api/v1/works/{uid}/tags", put(set_work_tags))
@@ -1210,6 +1223,126 @@ async fn delete_unit(
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSeriesBody {
+    pub title: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover_blob_sha256: Option<String>,
+    #[serde(default)]
+    pub unit_count_target: i64,
+    #[serde(default)]
+    pub extra_data: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub expected_updated_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SplitWorkUnitsIntoSeriesBody {
+    #[serde(default)]
+    pub unit_uids: Option<Vec<String>>,
+    #[serde(default)]
+    pub series_title: Option<String>,
+    #[serde(default)]
+    pub series_variant: Option<String>,
+}
+
+async fn list_series(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let series = library::list_series(&state.db).await?;
+    Ok(Json(series))
+}
+
+async fn get_series(
+    State(state): State<AppState>,
+    Path(uid): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let series = library::get_series(&state.db, uid).await?;
+    Ok(Json(series))
+}
+
+async fn create_series(
+    State(state): State<AppState>,
+    Json(input): Json<CreateSeriesInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let created = library::create_series(&state.db, input).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_series(
+    State(state): State<AppState>,
+    Path(uid): Path<String>,
+    Json(body): Json<UpdateSeriesBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let input = UpdateSeriesInput {
+        uid,
+        title: body.title,
+        variant: body.variant,
+        description: body.description,
+        cover_blob_sha256: body.cover_blob_sha256,
+        unit_count_target: body.unit_count_target,
+        extra_data: body.extra_data,
+        expected_updated_at: body.expected_updated_at,
+    };
+    let updated = library::update_series(&state.db, input).await?;
+    Ok(Json(updated))
+}
+
+async fn delete_series(
+    State(state): State<AppState>,
+    Path(uid): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    library::delete_series(&state.db, uid).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn assign_works_to_series(
+    State(state): State<AppState>,
+    Json(input): Json<AssignWorksToSeriesInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let series = library::assign_works_to_series(&state.db, input).await?;
+    Ok(Json(series))
+}
+
+async fn unlink_works_from_series(
+    State(state): State<AppState>,
+    Json(input): Json<UnlinkWorksFromSeriesInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let unlinked = library::unlink_works_from_series(&state.db, input).await?;
+    Ok(Json(unlinked))
+}
+
+async fn split_work_units_into_series(
+    State(state): State<AppState>,
+    Path(uid): Path<String>,
+    Json(body): Json<SplitWorkUnitsIntoSeriesBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let input = SplitWorkUnitsIntoSeriesInput {
+        work_uid: uid.clone(),
+        unit_uids: body.unit_uids,
+        series_title: body.series_title,
+        series_variant: body.series_variant,
+    };
+    let mut result = library::split_work_units_into_series(&state.db, input).await?;
+    if result.source_work_deleted {
+        state.telemetry.notify_work_deleted(&uid);
+    }
+    if state.allow_lan {
+        for work in &mut result.created_works {
+            media_assets::sanitize_work_detail_for_lan(work);
+        }
+    }
+    let db_bg = state.db.clone();
+    tokio::spawn(async move {
+        let _ = rebuild_stale_rollups(&db_bg).await;
+    });
+    Ok(Json(result))
 }
 
 async fn list_tags(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
@@ -7569,6 +7702,9 @@ mod tests {
                         character_count_target: 0,
                         unit_count_target: 0,
                         cover_blob_sha256: None,
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                         extra_data: std::collections::BTreeMap::new(),
                         tag_uids: vec![],
                     },
@@ -7588,6 +7724,9 @@ mod tests {
                         character_count_target: 0,
                         unit_count_target: 0,
                         cover_blob_sha256: None,
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                         extra_data: std::collections::BTreeMap::new(),
                         tag_uids: vec![],
                     },
@@ -8077,6 +8216,9 @@ mod tests {
                     cover_blob_sha256: None,
                     character_count_target: 0,
                     unit_count_target: 0,
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                     extra_data: std::collections::BTreeMap::new(),
                     tag_uids: vec![],
                 };
@@ -8925,5 +9067,282 @@ mod tests {
         )
         .unwrap();
         assert!(cleared_val.is_none());
+    }
+
+    #[tokio::test]
+    async fn series_http_crud_assign_unlink_and_split_roundtrip() {
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
+        let app = build_router(db.clone());
+
+        // 1. POST /api/v1/series -> 201 Created
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/series")
+                    .header("content-type", "application/json")
+                    .header("x-kyaru-api", "1")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "無職転生",
+                            "variant": "Light Novel",
+                            "description": "Isekai series",
+                            "unitCountTarget": 26
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value = serde_json::from_slice(
+            &create_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert!(created_json.get("id").is_none(), "must not expose integer rowid");
+        let series_uid = created_json["uid"].as_str().unwrap().to_string();
+        assert_eq!(created_json["title"], "無職転生");
+        assert_eq!(created_json["unitCountTarget"], 26);
+
+        // 2. GET /api/v1/series -> 200 OK
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/series")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(
+            &list_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        let list_arr = list_json.as_array().unwrap();
+        assert_eq!(list_arr.len(), 1);
+        assert_eq!(list_arr[0]["uid"], series_uid);
+
+        // 3. GET /api/v1/series/{uid} -> 200 OK
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/series/{series_uid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let got_json: serde_json::Value = serde_json::from_slice(
+            &get_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(got_json["uid"], series_uid);
+
+        // 4. PUT /api/v1/series/{uid} -> 200 OK
+        let update_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/v1/series/{series_uid}"))
+                    .header("content-type", "application/json")
+                    .header("x-kyaru-api", "1")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "無職転生 〜異世界行ったら本気だす〜",
+                            "variant": "Light Novel",
+                            "description": "Updated description",
+                            "unitCountTarget": 26
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_resp.status(), StatusCode::OK);
+        let updated_json: serde_json::Value = serde_json::from_slice(
+            &update_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(updated_json["title"], "無職転生 〜異世界行ったら本気だす〜");
+        assert_eq!(updated_json["description"], "Updated description");
+
+        // Create two works and assign them to the series
+        let (w1_uid, w2_uid, multi_uid) = db
+            .write(DbPriority::High, |conn| {
+                let make = |title: &str| CreateWorkInput {
+                    title: title.into(),
+                    variant: "".into(),
+                    category: crate::db::models::MediaCategory::Reading,
+                    subcategory: "Light Novel".into(),
+                    status: crate::db::models::WorkStatus::Active,
+                    tracking_status: crate::db::models::TrackingStatus::Ongoing,
+                    language: "Japanese".into(),
+                    description: "".into(),
+                    cover_blob_sha256: None,
+                    character_count_target: 0,
+                    unit_count_target: 0,
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
+                    extra_data: std::collections::BTreeMap::new(),
+                    tag_uids: vec![],
+                };
+                let w1 = library::create_work(conn, "dev", make("無職転生 1"))?;
+                let w2 = library::create_work(conn, "dev", make("無職転生 2"))?;
+                let multi = library::create_work(conn, "dev", make("リゼロ"))?;
+                for (idx, lbl) in [(1, "Vol. 1"), (2, "Vol. 2")] {
+                    library::upsert_unit(
+                        conn,
+                        "dev",
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: multi.work.uid.clone(),
+                            unit_kind: crate::db::models::UnitKind::Volume,
+                            sort_index: idx,
+                            number_label: lbl.into(),
+                            title: format!("リゼロ {idx}"),
+                            character_count: 10000,
+                            page_count: 0,
+                            duration_seconds: 0,
+                            cover_blob_sha256: None,
+                            tracking_status: crate::db::models::TrackingStatus::Ongoing,
+                        },
+                    )?;
+                }
+                Ok((w1.work.uid, w2.work.uid, multi.work.uid))
+            })
+            .await
+            .unwrap();
+
+        // 5. POST /api/v1/series/assign -> 200 OK
+        let assign_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/series/assign")
+                    .header("content-type", "application/json")
+                    .header("x-kyaru-api", "1")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "seriesUid": series_uid,
+                            "members": [
+                                { "workUid": w1_uid, "seriesOrder": 1.0, "seriesLabel": "Vol. 1" },
+                                { "workUid": w2_uid, "seriesOrder": 2.0, "seriesLabel": "Vol. 2" }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(assign_resp.status(), StatusCode::OK);
+
+        let w1_detail_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/works/{w1_uid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(w1_detail_resp.status(), StatusCode::OK);
+        let w1_detail: serde_json::Value = serde_json::from_slice(
+            &w1_detail_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(w1_detail["work"]["seriesUid"], series_uid);
+        assert_eq!(w1_detail["work"]["seriesOrder"], 1.0);
+        assert_eq!(w1_detail["work"]["seriesLabel"], "Vol. 1");
+
+        // 6. POST /api/v1/series/unlink -> 200 OK
+        let unlink_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/series/unlink")
+                    .header("content-type", "application/json")
+                    .header("x-kyaru-api", "1")
+                    .body(Body::from(
+                        serde_json::json!({ "workUids": [w2_uid] }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unlink_resp.status(), StatusCode::OK);
+        let unlinked_count: usize = serde_json::from_slice(
+            &unlink_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(unlinked_count, 1);
+
+        // 7. POST /api/v1/works/{uid}/split-into-series -> 200 OK
+        let split_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/works/{multi_uid}/split-into-series"))
+                    .header("content-type", "application/json")
+                    .header("x-kyaru-api", "1")
+                    .body(Body::from(
+                        serde_json::json!({ "seriesTitle": "Re:Zero" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(split_resp.status(), StatusCode::OK);
+        let split_json: serde_json::Value = serde_json::from_slice(
+            &split_resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(split_json["series"]["title"], "Re:Zero");
+        assert_eq!(split_json["createdWorks"].as_array().unwrap().len(), 2);
+        assert_eq!(split_json["sourceWorkDeleted"], true);
+
+        // 8. DELETE /api/v1/series/{uid} -> 204 No Content
+        let del_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/v1/series/{series_uid}"))
+                    .header("x-kyaru-api", "1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+        let missing_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/series/{series_uid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
 }

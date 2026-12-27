@@ -203,6 +203,21 @@ pub struct SessionSnapshot {
     pub updated_by_device_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesSnapshot {
+    pub uid: String,
+    pub title: String,
+    pub variant: String,
+    pub description: String,
+    pub cover_blob_sha256: Option<String>,
+    pub unit_count_target: i64,
+    pub extra_data: BTreeMap<String, String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub updated_by_device_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkSnapshot {
@@ -218,6 +233,12 @@ pub struct WorkSnapshot {
     pub cover_blob_sha256: Option<String>,
     pub character_count_target: i64,
     pub unit_count_target: i64,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
     pub extra_data: BTreeMap<String, String>,
     pub tag_uids: BTreeSet<String>,
     pub units: BTreeMap<String, UnitSnapshot>,
@@ -294,6 +315,8 @@ pub struct EventChunkMeta {
 pub struct AggregateSnapshot {
     pub protocol_version: u32,
     pub db_schema_version: u32,
+    #[serde(default)]
+    pub series: BTreeMap<String, SeriesSnapshot>,
     pub works: BTreeMap<String, WorkSnapshot>,
     pub tags: BTreeMap<String, TagSnapshot>,
     pub goals: BTreeMap<String, GoalSnapshot>,
@@ -310,6 +333,7 @@ impl Default for AggregateSnapshot {
         Self {
             protocol_version: SYNC_PROTOCOL_VERSION,
             db_schema_version: CURRENT_SCHEMA_VERSION,
+            series: BTreeMap::new(),
             works: BTreeMap::new(),
             tags: BTreeMap::new(),
             goals: BTreeMap::new(),
@@ -739,12 +763,78 @@ pub fn capture_aggregate_snapshot_conn_with_options(
     }
 
     let mut cover_blobs = BTreeSet::new();
+
+    // Series
+    let mut series = BTreeMap::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT uid, title, variant, description, cover_blob_sha256, unit_count_target,
+                        extra_data, created_at, updated_at, updated_by_device_id
+                 FROM series ORDER BY uid ASC",
+            )
+            .map_err(crate::db::DbError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            })
+            .map_err(crate::db::DbError::Sqlite)?;
+        for r in rows {
+            let (
+                uid,
+                title,
+                variant,
+                description,
+                cover_blob_sha256,
+                unit_count_target,
+                extra_raw,
+                created_at,
+                updated_at,
+                updated_by_device_id,
+            ) = r.map_err(crate::db::DbError::Sqlite)?;
+            if let Some(ref sha) = cover_blob_sha256 {
+                if !sha.trim().is_empty() {
+                    cover_blobs.insert(sha.clone());
+                }
+            }
+            let extra_data: BTreeMap<String, String> =
+                serde_json::from_str(&extra_raw).unwrap_or_default();
+            series.insert(
+                uid.clone(),
+                SeriesSnapshot {
+                    uid,
+                    title,
+                    variant,
+                    description,
+                    cover_blob_sha256,
+                    unit_count_target,
+                    extra_data,
+                    created_at,
+                    updated_at,
+                    updated_by_device_id,
+                },
+            );
+        }
+    }
+
     let mut works_by_id: HashMap<i64, WorkSnapshot> = HashMap::new();
     {
         let mut stmt = conn
             .prepare(
                 "SELECT id, uid, title, variant, category, subcategory, status, tracking_status,
                         language, description, cover_blob_sha256, character_count_target, unit_count_target,
+                        series_uid, series_order, series_label,
                         extra_data, created_at, updated_at, updated_by_device_id
                  FROM works ORDER BY uid ASC",
             )
@@ -765,10 +855,13 @@ pub fn capture_aggregate_snapshot_conn_with_options(
                     r.get::<_, Option<String>>(10)?,
                     r.get::<_, i64>(11)?,
                     r.get::<_, i64>(12)?,
-                    r.get::<_, String>(13)?,
-                    r.get::<_, i64>(14)?,
-                    r.get::<_, i64>(15)?,
+                    r.get::<_, Option<String>>(13)?,
+                    r.get::<_, Option<f64>>(14)?,
+                    r.get::<_, String>(15)?,
                     r.get::<_, String>(16)?,
+                    r.get::<_, i64>(17)?,
+                    r.get::<_, i64>(18)?,
+                    r.get::<_, String>(19)?,
                 ))
             })
             .map_err(crate::db::DbError::Sqlite)?;
@@ -787,6 +880,9 @@ pub fn capture_aggregate_snapshot_conn_with_options(
                 cover_blob_sha256,
                 character_count_target,
                 unit_count_target,
+                series_uid,
+                series_order,
+                series_label,
                 extra_raw,
                 created_at,
                 updated_at,
@@ -815,6 +911,9 @@ pub fn capture_aggregate_snapshot_conn_with_options(
                     cover_blob_sha256,
                     character_count_target,
                     unit_count_target,
+                    series_uid,
+                    series_order,
+                    series_label,
                     extra_data,
                     tag_uids: work_tags_by_id.remove(&id).unwrap_or_default(),
                     units: BTreeMap::new(),
@@ -1175,6 +1274,7 @@ pub fn capture_aggregate_snapshot_conn_with_options(
     Ok(AggregateSnapshot {
         protocol_version: SYNC_PROTOCOL_VERSION,
         db_schema_version,
+        series,
         works,
         tags,
         goals,
@@ -1702,6 +1802,63 @@ pub fn materialize_snapshot_to_db_conn_with_options(
         tag_uid_to_id.insert(tag.uid.clone(), tid);
     }
 
+    // 2b. Reconcile series BEFORE works so works.series_uid FK constraints always succeed.
+    let mut existing_series_uids = Vec::new();
+    {
+        let mut stmt = tx
+            .prepare("SELECT uid FROM series")
+            .map_err(crate::db::DbError::Sqlite)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(crate::db::DbError::Sqlite)?;
+        for r in rows {
+            existing_series_uids.push(r.map_err(crate::db::DbError::Sqlite)?);
+        }
+    }
+    tx.execute(
+        "UPDATE series SET variant = '__sync_swap_' || uid",
+        [],
+    )
+    .map_err(crate::db::DbError::Sqlite)?;
+    for s in snapshot.series.values() {
+        let extra_json = serde_json::to_string(&s.extra_data).unwrap_or_else(|_| "{}".into());
+        tx.execute(
+            "INSERT INTO series (
+                uid, title, variant, description, cover_blob_sha256, unit_count_target,
+                extra_data, created_at, updated_at, updated_by_device_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(uid) DO UPDATE SET
+               title = excluded.title,
+               variant = excluded.variant,
+               description = excluded.description,
+               cover_blob_sha256 = excluded.cover_blob_sha256,
+               unit_count_target = excluded.unit_count_target,
+               extra_data = excluded.extra_data,
+               created_at = excluded.created_at,
+               updated_at = excluded.updated_at,
+               updated_by_device_id = excluded.updated_by_device_id",
+            params![
+                s.uid,
+                s.title,
+                s.variant,
+                s.description,
+                s.cover_blob_sha256,
+                s.unit_count_target,
+                extra_json,
+                s.created_at,
+                s.updated_at,
+                s.updated_by_device_id
+            ],
+        )
+        .map_err(crate::db::DbError::Sqlite)?;
+    }
+    for s_uid in existing_series_uids {
+        if !snapshot.series.contains_key(&s_uid) {
+            tx.execute("DELETE FROM series WHERE uid = ?1", params![s_uid])
+                .map_err(crate::db::DbError::Sqlite)?;
+        }
+    }
+
     // 3. Reconcile works, units, milestones, work_tags, sessions.
     let mut existing_work_uids = Vec::new();
     {
@@ -1733,12 +1890,22 @@ pub fn materialize_snapshot_to_db_conn_with_options(
 
     for work in snapshot.works.values() {
         let extra_json = serde_json::to_string(&work.extra_data).unwrap_or_else(|_| "{}".into());
+        let valid_series_uid = work
+            .series_uid
+            .as_deref()
+            .filter(|s_uid| snapshot.series.contains_key(*s_uid));
+        let (series_uid_val, series_order_val, series_label_val) = if valid_series_uid.is_some() {
+            (valid_series_uid, work.series_order, work.series_label.as_str())
+        } else {
+            (None, None, "")
+        };
         tx.execute(
             "INSERT INTO works (
                 uid, title, variant, category, subcategory, status, tracking_status,
                 language, description, cover_blob_sha256, character_count_target,
-                unit_count_target, extra_data, created_at, updated_at, updated_by_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                unit_count_target, series_uid, series_order, series_label,
+                extra_data, created_at, updated_at, updated_by_device_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(uid) DO UPDATE SET
                title = excluded.title,
                variant = excluded.variant,
@@ -1751,6 +1918,9 @@ pub fn materialize_snapshot_to_db_conn_with_options(
                cover_blob_sha256 = excluded.cover_blob_sha256,
                character_count_target = excluded.character_count_target,
                unit_count_target = excluded.unit_count_target,
+               series_uid = excluded.series_uid,
+               series_order = excluded.series_order,
+               series_label = excluded.series_label,
                extra_data = excluded.extra_data,
                created_at = excluded.created_at,
                updated_at = excluded.updated_at,
@@ -1768,6 +1938,9 @@ pub fn materialize_snapshot_to_db_conn_with_options(
                 work.cover_blob_sha256,
                 work.character_count_target,
                 work.unit_count_target,
+                series_uid_val,
+                series_order_val,
+                series_label_val,
                 extra_json,
                 work.created_at,
                 work.updated_at,

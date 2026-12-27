@@ -118,6 +118,12 @@ pub struct ImportEpubTargetInput {
     pub unit_title: Option<String>,
     #[serde(default)]
     pub sort_index: Option<i64>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2401,15 +2407,69 @@ pub async fn parse_epub_summary_for_bind(
     unit_uid: &str,
     strip_options: &EpubStripOptions,
 ) -> Result<(String, u64), DbError> {
+    let (title, total_chars, _) =
+        parse_epub_summary_with_cover_for_bind(file_path, unit_uid, strip_options, false).await?;
+    Ok((title, total_chars))
+}
+
+pub async fn parse_epub_summary_with_cover_for_bind(
+    file_path: &Path,
+    unit_uid: &str,
+    strip_options: &EpubStripOptions,
+    extract_cover: bool,
+) -> Result<(String, u64, Option<Vec<u8>>), DbError> {
     let path_buf = file_path.to_path_buf();
     let uid_owned = unit_uid.to_string();
     let opts = strip_options.clone();
     tokio::task::spawn_blocking(move || {
-        let parsed = parse_epub_sync(&path_buf, &uid_owned, &opts)?;
-        Ok((parsed.raw_manifest.title, parsed.raw_manifest.total_chars))
+        let file = File::open(&path_buf)?;
+        let mut archive = ZipArchive::new(file)
+            .map_err(|e| DbError::Validation(format!("Invalid EPUB ZIP archive: {e}")))?;
+        let stem = path_buf
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled EPUB");
+        let parsed = parse_epub_archive(
+            &mut archive,
+            &path_buf,
+            stem,
+            &uid_owned,
+            &opts,
+            extract_cover,
+        )?;
+        Ok((
+            parsed.parsed.raw_manifest.title,
+            parsed.parsed.raw_manifest.total_chars,
+            parsed.cover_bytes,
+        ))
     })
     .await
     .map_err(|e| DbError::Validation(format!("EPUB parse join error: {e}")))?
+}
+
+pub(crate) fn match_existing_reading_work_exact_conn(
+    conn: &Connection,
+    work_title: &str,
+) -> Result<Option<(String, String)>, DbError> {
+    let target = work_title.trim();
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT uid, title FROM works
+         WHERE category = ?1
+         ORDER BY CASE WHEN TRIM(variant) = '' THEN 0 ELSE 1 END, updated_at DESC",
+    )?;
+    let rows = stmt.query_map(params![MediaCategory::Reading.as_str()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (uid, title) = row?;
+        if title.trim().eq_ignore_ascii_case(target) {
+            return Ok(Some((uid, title)));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn match_existing_reading_work_conn(
@@ -2426,15 +2486,20 @@ pub(crate) fn match_existing_reading_work_conn(
          WHERE category = ?1
          ORDER BY CASE WHEN TRIM(variant) = '' THEN 0 ELSE 1 END, updated_at DESC",
     )?;
-    let rows = stmt.query_map(params![MediaCategory::Reading.as_str()], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for row in rows {
-        let (uid, title) = row?;
-        if title.trim().eq_ignore_ascii_case(target)
-            || clean_epub_title(&title, None, strip_options)
-                .cleaned
-                .eq_ignore_ascii_case(target)
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![MediaCategory::Reading.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (uid, title) in &rows {
+        if title.trim().eq_ignore_ascii_case(target) {
+            return Ok(Some((uid.clone(), title.clone())));
+        }
+    }
+    for (uid, title) in rows {
+        if clean_epub_title(&title, None, strip_options)
+            .cleaned
+            .eq_ignore_ascii_case(target)
         {
             return Ok(Some((uid, title)));
         }
@@ -2655,6 +2720,12 @@ async fn finish_epub_import(
         &strip_options,
     );
 
+    let explicit_work_title = target
+        .work_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
     let final_work_title = target
         .work_title
         .as_deref()
@@ -2702,6 +2773,14 @@ async fn finish_epub_import(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let target_series_uid = target
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let target_series_order = target.series_order;
+    let target_series_label = target.series_label.trim().to_string();
     let explicit_sort = target.sort_index;
 
     let (work_detail, unit, created_work, created_unit) = db
@@ -2709,32 +2788,63 @@ async fn finish_epub_import(
             let mut created_work = false;
             let resolved_work = if let Some(uid) = work_uid_opt.as_deref() {
                 get_work_detail(conn, uid)?
-            } else if let Some((existing_uid, _)) =
-                match_existing_reading_work_conn(conn, &final_work_title, &strip_opts_db)?
-            {
-                get_work_detail(conn, &existing_uid)?
             } else {
-                created_work = true;
-                create_work(
-                    conn,
-                    &device_id,
-                    CreateWorkInput {
-                        title: final_work_title.clone(),
-                        variant: String::new(),
-                        category: MediaCategory::Reading,
-                        subcategory: final_subcategory.clone(),
-                        status: WorkStatus::Active,
-                        tracking_status: TrackingStatus::Ongoing,
-                        language: final_language.clone(),
-                        description: String::new(),
-                        cover_blob_sha256: cover_sha.clone(),
-                        character_count_target: 0,
-                        unit_count_target: 0,
-                        extra_data: BTreeMap::new(),
-                        tag_uids: Vec::new(),
-                    },
-                )?
+                let matched_existing = if explicit_work_title {
+                    match_existing_reading_work_exact_conn(conn, &final_work_title)?
+                } else {
+                    match_existing_reading_work_conn(conn, &final_work_title, &strip_opts_db)?
+                };
+                if let Some((existing_uid, _)) = matched_existing {
+                    get_work_detail(conn, &existing_uid)?
+                } else {
+                    created_work = true;
+                    create_work(
+                        conn,
+                        &device_id,
+                        CreateWorkInput {
+                            title: final_work_title.clone(),
+                            variant: String::new(),
+                            category: MediaCategory::Reading,
+                            subcategory: final_subcategory.clone(),
+                            status: WorkStatus::Active,
+                            tracking_status: TrackingStatus::Ongoing,
+                            language: final_language.clone(),
+                            description: String::new(),
+                            cover_blob_sha256: cover_sha.clone(),
+                            character_count_target: 0,
+                            unit_count_target: 0,
+                            extra_data: BTreeMap::new(),
+                            tag_uids: Vec::new(),
+                            series_uid: target_series_uid.clone(),
+                            series_order: target_series_order,
+                            series_label: target_series_label.clone(),
+                        },
+                    )?
+                }
             };
+
+            if !created_work && resolved_work.work.series_uid.is_none() {
+                if let Some(ref s_uid) = target_series_uid {
+                    let now = chrono::Utc::now().timestamp_millis();
+                    conn.execute(
+                        "UPDATE works
+                         SET series_uid = ?2,
+                             series_order = COALESCE(series_order, ?3),
+                             series_label = CASE WHEN TRIM(series_label) = '' THEN ?4 ELSE series_label END,
+                             updated_at = ?5,
+                             updated_by_device_id = ?6
+                         WHERE uid = ?1 AND series_uid IS NULL",
+                        params![
+                            resolved_work.work.uid,
+                            s_uid,
+                            target_series_order,
+                            target_series_label,
+                            now,
+                            device_id
+                        ],
+                    )?;
+                }
+            }
 
             if resolved_work.work.cover_blob_sha256.is_none() {
                 if let Some(ref csha) = cover_sha {
@@ -2748,6 +2858,23 @@ async fn finish_epub_import(
                         params![resolved_work.work.uid, csha, now, device_id],
                     )?;
                 }
+            }
+
+            let effective_series_uid = resolved_work
+                .work
+                .series_uid
+                .as_deref()
+                .or(target_series_uid.as_deref());
+            if let (Some(s_uid), Some(ref csha)) = (effective_series_uid, &cover_sha) {
+                let now = chrono::Utc::now().timestamp_millis();
+                conn.execute(
+                    "UPDATE series
+                     SET cover_blob_sha256 = ?2,
+                         updated_at = ?3,
+                         updated_by_device_id = ?4
+                     WHERE uid = ?1 AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                    params![s_uid, csha, now, device_id],
+                )?;
             }
 
             let source_sha = match &source {

@@ -3113,6 +3113,9 @@ mod tests {
                 cover_blob_sha256: None,
                 tag_uids: Vec::new(),
                 extra_data: BTreeMap::new(),
+                series_uid: None,
+                series_order: None,
+                series_label: String::new(),
             },
         )
         .unwrap();

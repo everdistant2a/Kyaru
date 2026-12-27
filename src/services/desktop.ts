@@ -5,11 +5,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AppServices,
   ApplyMetadataImportInput,
+  AssignWorksToSeriesInput,
   BookshelfWork,
   BreakEventInput,
   ConnectDictLookupRequestEvent,
   ConnectStatus,
   ContinueImmersionEntry,
+  CreateSeriesInput,
   CreateTagInput,
   CreateWorkInput,
   DashboardRangeRequest,
@@ -45,7 +47,11 @@ import type {
   RelinkWorkAssetsResult,
   SaveUnitReaderProgressInput,
   ScannedVideoFolderResult,
+  Series,
+  SeriesSummary,
   SessionSummary,
+  SplitWorkUnitsIntoSeriesInput,
+  SplitWorkUnitsIntoSeriesResult,
   SyncTransferProgress,
   Tag,
   TelemetryConfig,
@@ -53,6 +59,8 @@ import type {
   NativeVideoState,
   TorrentJobSnapshot,
   Unit,
+  UnlinkWorksFromSeriesInput,
+  UpdateSeriesInput,
   UpdateWorkInput,
   UpsertUnitInput,
   WebnovelProgressEvent,
@@ -139,6 +147,35 @@ export function createDesktopServices(): AppServices {
     },
     mergeWorks(input: MergeWorksInput): Promise<MergeWorksResult> {
       return invoke<MergeWorksResult>("merge_works", { input });
+    },
+    listSeries(): Promise<SeriesSummary[]> {
+      return invoke<SeriesSummary[]>("list_series");
+    },
+    getSeries(seriesUid: string): Promise<Series> {
+      return invoke<Series>("get_series", { seriesUid });
+    },
+    createSeries(input: CreateSeriesInput): Promise<Series> {
+      return invoke<Series>("create_series", { input });
+    },
+    updateSeries(input: UpdateSeriesInput): Promise<Series> {
+      return invoke<Series>("update_series", { input });
+    },
+    deleteSeries(seriesUid: string): Promise<void> {
+      return invoke<void>("delete_series", { seriesUid });
+    },
+    assignWorksToSeries(input: AssignWorksToSeriesInput): Promise<Series> {
+      return invoke<Series>("assign_works_to_series", { input });
+    },
+    unlinkWorksFromSeries(input: UnlinkWorksFromSeriesInput): Promise<number> {
+      return invoke<number>("unlink_works_from_series", { input });
+    },
+    splitWorkUnitsIntoSeries(
+      input: SplitWorkUnitsIntoSeriesInput,
+    ): Promise<SplitWorkUnitsIntoSeriesResult> {
+      return invoke<SplitWorkUnitsIntoSeriesResult>(
+        "split_work_units_into_series",
+        { input },
+      );
     },
     upsertUnit(input: UpsertUnitInput): Promise<Unit> {
       return invoke<Unit>("upsert_unit", { input });

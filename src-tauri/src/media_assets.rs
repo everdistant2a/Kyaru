@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
+use crate::covers::CoverStore;
 use crate::db::error::DbError;
 use crate::db::library::{get_unit_by_uid, unit_from_row};
 use crate::db::models::{MediaCategory, TrackingStatus, Unit, UnitKind, WorkDetail};
@@ -298,6 +299,12 @@ pub enum BookshelfSurface {
 pub struct BookshelfUnit {
     pub uid: String,
     pub work_uid: String,
+    #[serde(default)]
+    pub work_title: String,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
     pub unit_kind: UnitKind,
     pub sort_index: i64,
     pub number_label: String,
@@ -324,6 +331,9 @@ pub struct BookshelfUnit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookshelfWork {
+    pub kind: String,
+    #[serde(default)]
+    pub series_uid: Option<String>,
     pub uid: String,
     pub title: String,
     pub variant: String,
@@ -1150,9 +1160,26 @@ pub async fn bind_unit_local_path(
     Ok(build_media_asset_info(updated.as_ref().unwrap_or(&unit), store))
 }
 
+fn sibling_cover_store(store: &MediaAssetStore) -> Option<CoverStore> {
+    store
+        .dir()
+        .parent()
+        .and_then(|parent| CoverStore::new(parent.join("covers")).ok())
+}
+
 pub async fn maybe_backfill_unit_epub_metadata(
     db: &DbHandle,
     store: &MediaAssetStore,
+    unit_uid: &str,
+) -> Option<Unit> {
+    let cover_store = sibling_cover_store(store);
+    maybe_backfill_unit_epub_metadata_with_covers(db, store, cover_store.as_ref(), unit_uid).await
+}
+
+async fn maybe_backfill_unit_epub_metadata_with_covers(
+    db: &DbHandle,
+    store: &MediaAssetStore,
+    covers: Option<&CoverStore>,
     unit_uid: &str,
 ) -> Option<Unit> {
     let uid_owned = unit_uid.trim().to_string();
@@ -1165,7 +1192,13 @@ pub async fn maybe_backfill_unit_epub_metadata(
             let unit = get_unit_by_uid(conn, &uid_owned)?;
             let needs_title = unit.title.trim().is_empty();
             let needs_chars = unit.character_count <= 0;
-            if !needs_title && !needs_chars {
+            let needs_cover = unit
+                .cover_blob_sha256
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty();
+            if !needs_title && !needs_chars && !needs_cover {
                 return Ok(None);
             }
             let Some(path) = resolve_unit_backing_file(&unit, &store_clone)? else {
@@ -1178,20 +1211,31 @@ pub async fn maybe_backfill_unit_epub_metadata(
                 return Ok(None);
             }
             let strip_opts = crate::epub::epub_strip_options_from_conn(conn);
-            Ok(Some((unit.uid, path, strip_opts)))
+            Ok(Some((unit.uid, unit.work_uid, path, strip_opts, needs_cover)))
         })
         .await
         .ok()??;
 
-    let (uid, path, strip_opts) = check;
-    let (cleaned_title, total_chars) =
-        crate::epub::parse_epub_summary_for_bind(&path, &uid, &strip_opts)
+    let (uid, work_uid, path, strip_opts, needs_cover) = check;
+    let extract_cover = needs_cover && covers.is_some();
+    let (cleaned_title, total_chars, cover_bytes) =
+        crate::epub::parse_epub_summary_with_cover_for_bind(&path, &uid, &strip_opts, extract_cover)
             .await
             .ok()?;
 
+    let cover_sha = if let (Some(bytes), Some(cover_store)) = (cover_bytes, covers) {
+        let store_clone = cover_store.clone();
+        tokio::task::spawn_blocking(move || store_clone.store_bytes(&bytes).ok())
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
     let title_for_db = cleaned_title.trim().to_string();
     let chars_for_db = total_chars as i64;
-    if title_for_db.is_empty() && chars_for_db <= 0 {
+    if title_for_db.is_empty() && chars_for_db <= 0 && cover_sha.is_none() {
         return None;
     }
 
@@ -1203,12 +1247,36 @@ pub async fn maybe_backfill_unit_epub_metadata(
             "UPDATE units
              SET title = CASE WHEN TRIM(title) = '' AND ?2 != '' THEN ?2 ELSE title END,
                  character_count = CASE WHEN character_count <= 0 AND ?3 > 0 THEN ?3 ELSE character_count END,
-                 updated_at = ?4,
-                 updated_by_device_id = ?5
+                 cover_blob_sha256 = CASE WHEN (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '') AND ?4 IS NOT NULL THEN ?4 ELSE cover_blob_sha256 END,
+                 updated_at = ?5,
+                 updated_by_device_id = ?6
              WHERE uid = ?1
-               AND ((TRIM(title) = '' AND ?2 != '') OR (character_count <= 0 AND ?3 > 0))",
-            params![uid_write, title_for_db, chars_for_db, now, device_id],
+               AND (
+                    (TRIM(title) = '' AND ?2 != '')
+                 OR (character_count <= 0 AND ?3 > 0)
+                 OR ((cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '') AND ?4 IS NOT NULL)
+               )",
+            params![uid_write, title_for_db, chars_for_db, cover_sha, now, device_id],
         )?;
+        if let Some(ref csha) = cover_sha {
+            conn.execute(
+                "UPDATE works
+                 SET cover_blob_sha256 = ?2,
+                     updated_at = ?3,
+                     updated_by_device_id = ?4
+                 WHERE uid = ?1 AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                params![work_uid, csha, now, device_id],
+            )?;
+            conn.execute(
+                "UPDATE series
+                 SET cover_blob_sha256 = ?2,
+                     updated_at = ?3,
+                     updated_by_device_id = ?4
+                 WHERE uid = (SELECT series_uid FROM works WHERE uid = ?1)
+                   AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                params![work_uid, csha, now, device_id],
+            )?;
+        }
         get_unit_by_uid(conn, &uid_write)
     })
     .await
@@ -1218,6 +1286,16 @@ pub async fn maybe_backfill_unit_epub_metadata(
 pub async fn maybe_backfill_unit_manga_metadata(
     db: &DbHandle,
     store: &MediaAssetStore,
+    unit_uid: &str,
+) -> Option<Unit> {
+    let cover_store = sibling_cover_store(store);
+    maybe_backfill_unit_manga_metadata_with_covers(db, store, cover_store.as_ref(), unit_uid).await
+}
+
+async fn maybe_backfill_unit_manga_metadata_with_covers(
+    db: &DbHandle,
+    store: &MediaAssetStore,
+    covers: Option<&CoverStore>,
     unit_uid: &str,
 ) -> Option<Unit> {
     let uid_owned = unit_uid.trim().to_string();
@@ -1231,7 +1309,13 @@ pub async fn maybe_backfill_unit_manga_metadata(
             let needs_title = unit.title.trim().is_empty();
             let needs_pages = unit.page_count <= 0;
             let needs_chars = unit.character_count <= 0;
-            if !needs_title && !needs_pages && !needs_chars {
+            let needs_cover = unit
+                .cover_blob_sha256
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty();
+            if !needs_title && !needs_pages && !needs_chars && !needs_cover {
                 return Ok(None);
             }
             let Some(path) = resolve_unit_backing_file(&unit, &store_clone)? else {
@@ -1249,21 +1333,44 @@ pub async fn maybe_backfill_unit_manga_metadata(
                 .ok()
                 .flatten();
             let strip_opts = crate::epub::epub_strip_options_from_conn(conn);
-            Ok(Some((unit.uid, path, mokuro_path, strip_opts)))
+            Ok(Some((
+                unit.uid,
+                unit.work_uid,
+                path,
+                mokuro_path,
+                strip_opts,
+                needs_cover,
+            )))
         })
         .await
         .ok()??;
 
-    let (uid, path, mokuro_path, strip_opts) = check;
-    let (cleaned_title, page_count, total_chars) =
-        crate::manga::parse_manga_summary_for_bind(&path, mokuro_path.as_deref(), &strip_opts)
+    let (uid, work_uid, path, mokuro_path, strip_opts, needs_cover) = check;
+    let extract_cover = needs_cover && covers.is_some();
+    let (cleaned_title, page_count, total_chars, cover_bytes) =
+        crate::manga::parse_manga_summary_with_cover_for_bind(
+            &path,
+            mokuro_path.as_deref(),
+            &strip_opts,
+            extract_cover,
+        )
+        .await
+        .ok()?;
+
+    let cover_sha = if let (Some(bytes), Some(cover_store)) = (cover_bytes, covers) {
+        let store_clone = cover_store.clone();
+        tokio::task::spawn_blocking(move || store_clone.store_bytes(&bytes).ok())
             .await
-            .ok()?;
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
 
     let title_for_db = cleaned_title.trim().to_string();
     let pages_for_db = page_count as i64;
     let chars_for_db = total_chars as i64;
-    if title_for_db.is_empty() && pages_for_db <= 0 && chars_for_db <= 0 {
+    if title_for_db.is_empty() && pages_for_db <= 0 && chars_for_db <= 0 && cover_sha.is_none() {
         return None;
     }
 
@@ -1276,27 +1383,199 @@ pub async fn maybe_backfill_unit_manga_metadata(
              SET title = CASE WHEN TRIM(title) = '' AND ?2 != '' THEN ?2 ELSE title END,
                  page_count = CASE WHEN page_count <= 0 AND ?3 > 0 THEN ?3 ELSE page_count END,
                  character_count = CASE WHEN character_count <= 0 AND ?4 > 0 THEN ?4 ELSE character_count END,
-                 updated_at = ?5,
-                 updated_by_device_id = ?6
+                 cover_blob_sha256 = CASE WHEN (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '') AND ?5 IS NOT NULL THEN ?5 ELSE cover_blob_sha256 END,
+                 updated_at = ?6,
+                 updated_by_device_id = ?7
              WHERE uid = ?1
                AND (
                     (TRIM(title) = '' AND ?2 != '')
                  OR (page_count <= 0 AND ?3 > 0)
                  OR (character_count <= 0 AND ?4 > 0)
+                 OR ((cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '') AND ?5 IS NOT NULL)
                )",
             params![
                 uid_write,
                 title_for_db,
                 pages_for_db,
                 chars_for_db,
+                cover_sha,
                 now,
                 device_id
             ],
         )?;
+        if let Some(ref csha) = cover_sha {
+            conn.execute(
+                "UPDATE works
+                 SET cover_blob_sha256 = ?2,
+                     updated_at = ?3,
+                     updated_by_device_id = ?4
+                 WHERE uid = ?1 AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                params![work_uid, csha, now, device_id],
+            )?;
+            conn.execute(
+                "UPDATE series
+                 SET cover_blob_sha256 = ?2,
+                     updated_at = ?3,
+                     updated_by_device_id = ?4
+                 WHERE uid = (SELECT series_uid FROM works WHERE uid = ?1)
+                   AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                params![work_uid, csha, now, device_id],
+            )?;
+        }
         get_unit_by_uid(conn, &uid_write)
     })
     .await
     .ok()
+}
+
+/// Scans active bound `Reading` units with missing `cover_blob_sha256`, extracts
+/// embedded EPUB/CBZ covers into `covers`, and backfills `units.cover_blob_sha256`
+/// (plus `works.cover_blob_sha256` and `series.cover_blob_sha256` when `NULL`).
+pub async fn backfill_missing_unit_covers(db: DbHandle, covers: CoverStore) -> usize {
+    let media_store = covers
+        .dir()
+        .parent()
+        .and_then(|parent| MediaAssetStore::new(parent.join("media")).ok());
+
+    let candidates = match db
+        .read(move |conn| {
+            let strip_opts = crate::epub::epub_strip_options_from_conn(conn);
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    u.id, u.uid, u.work_id, u.work_uid, u.unit_kind, u.sort_index,
+                    u.number_label, u.title, u.character_count, u.page_count,
+                    u.duration_seconds, u.cover_blob_sha256, u.tracking_status,
+                    u.media_asset_uri, u.media_asset_sha256, u.reader_progress_json,
+                    u.created_at, u.updated_at, u.updated_by_device_id
+                 FROM units u
+                 INNER JOIN works w ON w.id = u.work_id
+                 WHERE w.status = 'Active'
+                   AND w.category = ?1
+                   AND (u.cover_blob_sha256 IS NULL OR TRIM(u.cover_blob_sha256) = '')
+                   AND u.media_asset_uri IS NOT NULL
+                   AND TRIM(u.media_asset_uri) != ''
+                 ORDER BY u.id ASC",
+            )?;
+            let units = stmt
+                .query_map(params![MediaCategory::Reading.as_str()], unit_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((units, strip_opts))
+        })
+        .await
+    {
+        Ok(res) => res,
+        Err(_) => return 0,
+    };
+
+    let (units, strip_opts) = candidates;
+    let mut updated_count = 0usize;
+
+    for unit in units {
+        let backing_path = if let Some(ref ms) = media_store {
+            resolve_unit_backing_file(&unit, ms).ok().flatten()
+        } else {
+            unit.media_asset_uri
+                .as_deref()
+                .map(str::trim)
+                .filter(|uri| is_local_filesystem_uri(uri))
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+        };
+        let Some(path) = backing_path else {
+            continue;
+        };
+
+        let Some((kind, ext, _)) = infer_asset_kind_and_mime(&path.to_string_lossy()) else {
+            continue;
+        };
+
+        let cover_bytes = match kind {
+            MediaAssetKind::Epub => crate::epub::parse_epub_summary_with_cover_for_bind(
+                &path,
+                &unit.uid,
+                &strip_opts,
+                true,
+            )
+            .await
+            .ok()
+            .and_then(|(_, _, bytes)| bytes),
+            MediaAssetKind::Manga if matches!(ext, "cbz" | "zip" | "mokuro") => {
+                let mokuro_path = media_store
+                    .as_ref()
+                    .and_then(|ms| resolve_unit_mokuro_backing_file(&unit, ms).ok().flatten());
+                crate::manga::parse_manga_summary_with_cover_for_bind(
+                    &path,
+                    mokuro_path.as_deref(),
+                    &strip_opts,
+                    true,
+                )
+                .await
+                .ok()
+                .and_then(|(_, _, _, bytes)| bytes)
+            }
+            _ => None,
+        };
+
+        let Some(bytes) = cover_bytes else {
+            continue;
+        };
+
+        let covers_clone = covers.clone();
+        let cover_sha = tokio::task::spawn_blocking(move || covers_clone.store_bytes(&bytes).ok())
+            .await
+            .ok()
+            .flatten();
+
+        let Some(csha) = cover_sha else {
+            continue;
+        };
+
+        let unit_uid = unit.uid.clone();
+        let work_uid = unit.work_uid.clone();
+        let device_id = db.device_id().to_string();
+        let wrote = db
+            .write(DbPriority::Low, move |conn| {
+                let now = chrono::Utc::now().timestamp_millis();
+                let changed = conn.execute(
+                    "UPDATE units
+                     SET cover_blob_sha256 = ?2,
+                         updated_at = ?3,
+                         updated_by_device_id = ?4
+                     WHERE uid = ?1
+                       AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                    params![unit_uid, csha, now, device_id],
+                )?;
+                if changed > 0 {
+                    conn.execute(
+                        "UPDATE works
+                         SET cover_blob_sha256 = ?2,
+                             updated_at = ?3,
+                             updated_by_device_id = ?4
+                         WHERE uid = ?1
+                           AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                        params![work_uid, csha, now, device_id],
+                    )?;
+                    conn.execute(
+                        "UPDATE series
+                         SET cover_blob_sha256 = ?2,
+                             updated_at = ?3,
+                             updated_by_device_id = ?4
+                         WHERE uid = (SELECT series_uid FROM works WHERE uid = ?1)
+                           AND (cover_blob_sha256 IS NULL OR TRIM(cover_blob_sha256) = '')",
+                        params![work_uid, csha, now, device_id],
+                    )?;
+                }
+                Ok(changed > 0)
+            })
+            .await
+            .unwrap_or(false);
+
+        if wrote {
+            updated_count += 1;
+        }
+    }
+
+    updated_count
 }
 
 pub async fn bind_unit_stream_url(
@@ -1465,20 +1744,57 @@ pub async fn relink_work_assets_in_folder(
     work_uid: &str,
     folder_path: &str,
 ) -> Result<RelinkWorkAssetsResult, DbError> {
+    struct RelinkUnitTarget {
+        unit: Unit,
+        work_title: String,
+        series_label: String,
+    }
+
     let uid_owned = work_uid.to_string();
-    let units: Vec<Unit> = db
+    let targets: Vec<RelinkUnitTarget> = db
         .read(move |conn| {
-            let work_id: i64 = conn
+            let exists_work: bool = conn
                 .query_row(
-                    "SELECT id FROM works WHERE uid = ?1",
+                    "SELECT EXISTS(SELECT 1 FROM works WHERE uid = ?1)",
                     params![uid_owned],
                     |r| r.get(0),
                 )
-                .map_err(|_| DbError::NotFound(format!("Work {uid_owned} not found")))?;
+                .unwrap_or(false);
+            let exists_series: bool = if exists_work {
+                false
+            } else {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM series WHERE uid = ?1)",
+                    params![uid_owned],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false)
+            };
+            if !exists_work && !exists_series {
+                return Err(DbError::NotFound(format!("Work {uid_owned} not found")));
+            }
             let mut stmt = conn.prepare_cached(
-                "SELECT * FROM units WHERE work_id = ?1 ORDER BY sort_index ASC, id ASC",
+                "SELECT
+                    w.title AS relink_work_title,
+                    w.series_label AS relink_series_label,
+                    u.id, u.uid, u.work_id, u.work_uid, u.unit_kind, u.sort_index,
+                    u.number_label, u.title, u.character_count, u.page_count,
+                    u.duration_seconds, u.cover_blob_sha256, u.tracking_status,
+                    u.media_asset_uri, u.media_asset_sha256, u.reader_progress_json,
+                    u.created_at, u.updated_at, u.updated_by_device_id
+                 FROM units u
+                 INNER JOIN works w ON w.id = u.work_id
+                 WHERE w.uid = ?1 OR w.series_uid = ?1
+                 ORDER BY w.series_order ASC NULLS LAST, w.id ASC, u.sort_index ASC, u.id ASC",
             )?;
-            let rows = stmt.query_map(params![work_id], unit_from_row)?;
+            let rows = stmt.query_map(params![uid_owned], |row| {
+                let unit = unit_from_row(row)?;
+                Ok(RelinkUnitTarget {
+                    unit,
+                    work_title: row.get("relink_work_title")?,
+                    series_label: row.get("relink_series_label")?,
+                })
+            })?;
             let out = rows.collect::<Result<Vec<_>, _>>()?;
             Ok(out)
         })
@@ -1491,7 +1807,7 @@ pub async fn relink_work_assets_in_folder(
         ));
     }
 
-    let need_hashes = units.iter().any(|u| u.media_asset_sha256.is_some());
+    let need_hashes = targets.iter().any(|t| t.unit.media_asset_sha256.is_some());
     let (canonical_folder, mut candidates) = tokio::task::spawn_blocking(move || {
         let folder = PathBuf::from(&trimmed_folder);
         let canonical = std::fs::canonicalize(&folder).map_err(|e| {
@@ -1552,7 +1868,8 @@ pub async fn relink_work_assets_in_folder(
     let mut skipped_count = 0usize;
 
     // Pass 1: exact SHA-256 match
-    for unit in &units {
+    for target in &targets {
+        let unit = &target.unit;
         if let Some(existing_uri) = unit.media_asset_uri.as_deref() {
             if is_remote_stream_uri(existing_uri) || existing_uri.starts_with(MANAGED_URI_PREFIX) {
                 skipped_count += 1;
@@ -1574,7 +1891,8 @@ pub async fn relink_work_assets_in_folder(
         .collect();
 
     // Pass 2: basename / title / number heuristic for units still unmatched
-    for unit in &units {
+    for target in &targets {
+        let unit = &target.unit;
         if matched_in_pass1.contains(&unit.uid) {
             continue;
         }
@@ -1590,6 +1908,8 @@ pub async fn relink_work_assets_in_folder(
             .and_then(asset_file_name)
             .map(|s| s.to_ascii_lowercase());
         let unit_title_lower = unit.title.trim().to_ascii_lowercase();
+        let work_title_lower = target.work_title.trim().to_ascii_lowercase();
+        let series_label_trimmed = target.series_label.trim();
 
         let mut chosen: Option<(usize, &'static str)> = None;
 
@@ -1615,6 +1935,18 @@ pub async fn relink_work_assets_in_folder(
             }
         }
 
+        if chosen.is_none() && !work_title_lower.is_empty() {
+            let matching_indices: Vec<usize> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| !used_candidate_indices.contains(i) && c.stem_lower == work_title_lower)
+                .map(|(i, _)| i)
+                .collect();
+            if matching_indices.len() == 1 {
+                chosen = Some((matching_indices[0], "title"));
+            }
+        }
+
         if chosen.is_none() && !unit.number_label.trim().is_empty() {
             let matching_indices: Vec<usize> = candidates
                 .iter()
@@ -1627,6 +1959,36 @@ pub async fn relink_work_assets_in_folder(
                 .collect();
             if matching_indices.len() == 1 {
                 chosen = Some((matching_indices[0], "number_label"));
+            }
+        }
+
+        if chosen.is_none() && !series_label_trimmed.is_empty() {
+            let matching_indices: Vec<usize> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| {
+                    !used_candidate_indices.contains(i)
+                        && stem_matches_unit_number(&c.stem_lower, series_label_trimmed)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if matching_indices.len() == 1 {
+                chosen = Some((matching_indices[0], "series_label"));
+            }
+        }
+
+        if chosen.is_none() && !work_title_lower.is_empty() {
+            let matching_indices: Vec<usize> = candidates
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| {
+                    !used_candidate_indices.contains(i)
+                        && stem_matches_unit_number(&c.stem_lower, &work_title_lower)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if matching_indices.len() == 1 {
+                chosen = Some((matching_indices[0], "work_title"));
             }
         }
 
@@ -1693,6 +2055,15 @@ pub async fn relink_work_assets_in_folder(
 
     for (unit_uid, path) in background_hash_jobs {
         spawn_background_file_hash(db.clone(), unit_uid, path);
+    }
+
+    for (unit_uid, _, _, _, _) in &db_updates {
+        if maybe_backfill_unit_epub_metadata(db, store, unit_uid)
+            .await
+            .is_none()
+        {
+            let _ = maybe_backfill_unit_manga_metadata(db, store, unit_uid).await;
+        }
     }
 
     let matches: Vec<RelinkedUnitMatch> = db_updates
@@ -1942,13 +2313,19 @@ pub fn list_continue_immersion(
             .unwrap_or(0)
             .max(progress.updated_at)
             .max(unit.updated_at);
+        let work_cover_blob_sha256: Option<String> = row.get("work_cover_blob_sha256")?;
+        let cover_blob_sha256 = unit
+            .cover_blob_sha256
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or(work_cover_blob_sha256);
         Ok(ContinueImmersionEntry {
             work_uid: row.get("work_uid")?,
             work_title: row.get("work_title")?,
             work_variant: row.get("work_variant")?,
             category,
             subcategory: row.get("subcategory")?,
-            cover_blob_sha256: row.get("work_cover_blob_sha256")?,
+            cover_blob_sha256,
             unit,
             progress,
             last_activity_at,
@@ -2024,6 +2401,15 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
         work_cover_blob_sha256: Option<String>,
         work_extra_data_json: String,
         work_updated_at: i64,
+        work_series_uid: Option<String>,
+        work_series_order: Option<f64>,
+        work_series_label: String,
+        series_title: Option<String>,
+        series_variant: Option<String>,
+        series_description: Option<String>,
+        series_cover_blob_sha256: Option<String>,
+        series_updated_at: Option<i64>,
+        work_unit_count: i64,
         unit: Unit,
     }
 
@@ -2037,16 +2423,31 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
             w.cover_blob_sha256 AS work_cover_blob_sha256,
             w.extra_data AS work_extra_data_json,
             w.updated_at AS work_updated_at,
+            w.series_uid AS work_series_uid,
+            w.series_order AS work_series_order,
+            w.series_label AS work_series_label,
+            s.title AS series_title,
+            s.variant AS series_variant,
+            s.description AS series_description,
+            s.cover_blob_sha256 AS series_cover_blob_sha256,
+            s.updated_at AS series_updated_at,
+            (SELECT COUNT(*) FROM units u2 WHERE u2.work_id = w.id) AS work_unit_count,
             u.id, u.uid, u.work_id, u.work_uid, u.unit_kind, u.sort_index,
             u.number_label, u.title, u.character_count, u.page_count,
             u.duration_seconds, u.cover_blob_sha256, u.tracking_status,
             u.media_asset_uri, u.media_asset_sha256, u.reader_progress_json,
             u.created_at, u.updated_at, u.updated_by_device_id
          FROM works w
+         LEFT JOIN series s ON s.uid = w.series_uid
          INNER JOIN units u ON u.work_id = w.id
          WHERE w.status = 'Active'
            AND w.category = ?1
-         ORDER BY w.updated_at DESC, w.id DESC, u.sort_index ASC, u.id ASC",
+         ORDER BY
+           CASE WHEN w.series_uid IS NOT NULL THEN 0 ELSE 1 END ASC,
+           w.series_order ASC NULLS LAST,
+           w.id ASC,
+           u.sort_index ASC,
+           u.id ASC",
     )?;
 
     let raw_rows = stmt
@@ -2061,12 +2462,23 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
                 work_cover_blob_sha256: row.get("work_cover_blob_sha256")?,
                 work_extra_data_json: row.get("work_extra_data_json")?,
                 work_updated_at: row.get("work_updated_at")?,
+                work_series_uid: row.get("work_series_uid")?,
+                work_series_order: row.get("work_series_order")?,
+                work_series_label: row.get("work_series_label")?,
+                series_title: row.get("series_title")?,
+                series_variant: row.get("series_variant")?,
+                series_description: row.get("series_description")?,
+                series_cover_blob_sha256: row.get("series_cover_blob_sha256")?,
+                series_updated_at: row.get("series_updated_at")?,
+                work_unit_count: row.get("work_unit_count")?,
                 unit,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     struct WorkAcc {
+        kind: String,
+        series_uid: Option<String>,
         uid: String,
         title: String,
         variant: String,
@@ -2192,16 +2604,43 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
                 }
             });
         let recency = progress.last_opened_at.unwrap_or(0).max(progress.updated_at);
-        let short_label = format_bookshelf_unit_label(&raw.unit);
+
+        let is_series = raw.work_series_uid.is_some() && raw.series_title.is_some();
+        let short_label =
+            if is_series && raw.work_unit_count <= 1 && !raw.work_series_label.trim().is_empty() {
+                raw.work_series_label.trim().to_string()
+            } else {
+                format_bookshelf_unit_label(&raw.unit)
+            };
+
+        let work_cover_clean = raw
+            .work_cover_blob_sha256
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        let unit_cover_clean = raw
+            .unit
+            .cover_blob_sha256
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if is_series && raw.work_unit_count <= 1 {
+                    work_cover_clean.clone()
+                } else {
+                    None
+                }
+            });
 
         let bs_unit = BookshelfUnit {
             uid: raw.unit.uid,
             work_uid: raw.unit.work_uid,
+            work_title: raw.work_title.clone(),
+            series_order: raw.work_series_order,
+            series_label: raw.work_series_label.clone(),
             unit_kind: raw.unit.unit_kind,
             sort_index: raw.unit.sort_index,
             number_label: raw.unit.number_label,
             title: raw.unit.title,
-            cover_blob_sha256: raw.unit.cover_blob_sha256,
+            cover_blob_sha256: unit_cover_clean.clone(),
             media_asset_uri: trimmed_uri.map(ToString::to_string),
             media_asset_sha256: raw.unit.media_asset_sha256,
             surface,
@@ -2218,28 +2657,69 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
             connect_host_name: None,
         };
 
-        let entry = grouped.entry(raw.work_uid.clone()).or_insert_with(|| {
-            order.push(raw.work_uid.clone());
-            WorkAcc {
-                uid: raw.work_uid,
-                title: raw.work_title,
-                variant: raw.work_variant,
-                subcategory: raw.subcategory,
-                description: raw.description,
-                cover_blob_sha256: raw.work_cover_blob_sha256,
-                extra_data_json: raw.work_extra_data_json,
-                updated_at: raw.work_updated_at,
-                units: Vec::new(),
+        let group_key = if is_series {
+            raw.work_series_uid.clone().unwrap_or_else(|| raw.work_uid.clone())
+        } else {
+            raw.work_uid.clone()
+        };
+
+        let entry = grouped.entry(group_key.clone()).or_insert_with(|| {
+            order.push(group_key.clone());
+            if is_series {
+                let s_uid = raw.work_series_uid.clone().unwrap_or_else(|| group_key.clone());
+                let s_cover = raw
+                    .series_cover_blob_sha256
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| work_cover_clean.clone())
+                    .or_else(|| unit_cover_clean.clone());
+                WorkAcc {
+                    kind: "series".to_string(),
+                    series_uid: Some(s_uid.clone()),
+                    uid: s_uid,
+                    title: raw.series_title.unwrap_or(raw.work_title),
+                    variant: raw.series_variant.unwrap_or_default(),
+                    subcategory: raw.subcategory,
+                    description: raw.series_description.unwrap_or_default(),
+                    cover_blob_sha256: s_cover,
+                    extra_data_json: raw.work_extra_data_json,
+                    updated_at: raw
+                        .series_updated_at
+                        .unwrap_or(raw.work_updated_at)
+                        .max(raw.work_updated_at),
+                    units: Vec::new(),
+                }
+            } else {
+                WorkAcc {
+                    kind: "work".to_string(),
+                    series_uid: None,
+                    uid: raw.work_uid,
+                    title: raw.work_title,
+                    variant: raw.work_variant,
+                    subcategory: raw.subcategory,
+                    description: raw.description,
+                    cover_blob_sha256: work_cover_clean.clone().or_else(|| unit_cover_clean.clone()),
+                    extra_data_json: raw.work_extra_data_json,
+                    updated_at: raw.work_updated_at,
+                    units: Vec::new(),
+                }
             }
         });
+
+        if entry.cover_blob_sha256.is_none() {
+            entry.cover_blob_sha256 = work_cover_clean.or(unit_cover_clean);
+        }
+        if raw.work_updated_at > entry.updated_at {
+            entry.updated_at = raw.work_updated_at;
+        }
         entry
             .units
             .push((bs_unit, recency, short_label, is_synced_digital));
     }
 
     let mut result = Vec::new();
-    for work_uid in order {
-        let Some(acc) = grouped.remove(&work_uid) else {
+    for group_key in order {
+        let Some(acc) = grouped.remove(&group_key) else {
             continue;
         };
         let bound_indices: Vec<usize> = acc
@@ -2276,16 +2756,14 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
                     acc.units[a]
                         .1
                         .cmp(&acc.units[b].1)
-                        .then_with(|| acc.units[b].0.sort_index.cmp(&acc.units[a].0.sort_index))
+                        .then_with(|| b.cmp(&a))
                 })
                 .or_else(|| {
                     bound_indices
                         .iter()
                         .copied()
                         .max_by(|&a, &b| {
-                            acc.units[a].1.cmp(&acc.units[b].1).then_with(|| {
-                                acc.units[a].0.sort_index.cmp(&acc.units[b].0.sort_index)
-                            })
+                            acc.units[a].1.cmp(&acc.units[b].1).then_with(|| a.cmp(&b))
                         })
                 })
                 .unwrap_or(bound_indices[0])
@@ -2304,7 +2782,7 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
                                 .percent_complete
                                 .total_cmp(&acc.units[b].0.percent_complete)
                         })
-                        .then_with(|| acc.units[b].0.sort_index.cmp(&acc.units[a].0.sort_index))
+                        .then_with(|| b.cmp(&a))
                 })
                 .or_else(|| {
                     synced_indices
@@ -2320,9 +2798,7 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
                                         .percent_complete
                                         .total_cmp(&acc.units[b].0.percent_complete)
                                 })
-                                .then_with(|| {
-                                    acc.units[a].0.sort_index.cmp(&acc.units[b].0.sort_index)
-                                })
+                                .then_with(|| a.cmp(&b))
                         })
                 })
                 .unwrap_or(0)
@@ -2368,6 +2844,8 @@ pub fn list_reading_bookshelf(conn: &Connection) -> Result<Vec<BookshelfWork>, D
             .map(|s| s.trim() != "false");
 
         result.push(BookshelfWork {
+            kind: acc.kind,
+            series_uid: acc.series_uid,
             uid: acc.uid,
             title: acc.title,
             variant: acc.variant,
@@ -2510,6 +2988,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )
             .expect("create work");
@@ -2887,6 +3368,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             upsert_unit(
@@ -2925,6 +3409,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let anime_ep = upsert_unit(
@@ -2967,6 +3454,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let audio_unit = upsert_unit(
@@ -3009,6 +3499,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let manga_unit = upsert_unit(
@@ -3129,6 +3622,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let epub_single_u = upsert_unit(
@@ -3186,6 +3682,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let epub_unread_u = upsert_unit(
@@ -3242,6 +3741,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let s_v1 = upsert_unit(
@@ -3348,6 +3850,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let manga_single_u = upsert_unit(
@@ -3410,6 +3915,9 @@ mod tests {
                     unit_count_target: 0,
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                 },
             )?;
             let m_v1 = upsert_unit(
@@ -3590,6 +4098,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let synced_epub_u = upsert_unit(
@@ -3647,6 +4158,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 upsert_unit(
@@ -3685,6 +4199,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let ss_v1 = upsert_unit(
@@ -3764,6 +4281,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: BTreeMap::new(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let m_v1 = upsert_unit(
@@ -3883,5 +4403,150 @@ mod tests {
         assert!(!mixed.units[1].is_bound);
         assert_eq!(mixed.units[1].asset_badge.as_deref(), Some("Bind file"));
         assert_eq!(mixed.units[1].progress_label, "50%");
+    }
+
+    #[tokio::test]
+    async fn list_reading_bookshelf_groups_series_and_relinks_by_series_uid() {
+        let dir = tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let store = MediaAssetStore::new(dir.path().join("media")).expect("store");
+        let folder = dir.path().join("books");
+        std::fs::create_dir_all(&folder).expect("mkdir books");
+        std::fs::write(folder.join("mushoku_v01.epub"), b"dummy-epub-1").expect("write v1");
+        std::fs::write(folder.join("mushoku_v02.epub"), b"dummy-epub-2").expect("write v2");
+
+        let (series_uid, u1_uid, u2_uid) = db
+            .write(DbPriority::High, |conn| {
+                let series = crate::db::library::create_series_conn(
+                    conn,
+                    "dev",
+                    crate::db::models::CreateSeriesInput {
+                        title: "無職転生".to_string(),
+                        variant: String::new(),
+                        description: "Series desc".to_string(),
+                        cover_blob_sha256: None,
+                        unit_count_target: 0,
+                        extra_data: BTreeMap::new(),
+                    },
+                )?;
+                let w2 = create_work(
+                    conn,
+                    "dev",
+                    CreateWorkInput {
+                        title: "無職転生 2".to_string(),
+                        variant: String::new(),
+                        category: MediaCategory::Reading,
+                        subcategory: "Light Novel".to_string(),
+                        status: WorkStatus::Active,
+                        tracking_status: TrackingStatus::Ongoing,
+                        language: "Japanese".to_string(),
+                        description: String::new(),
+                        cover_blob_sha256: Some("2".repeat(64)),
+                        character_count_target: 0,
+                        unit_count_target: 0,
+                        extra_data: BTreeMap::new(),
+                        tag_uids: Vec::new(),
+                        series_uid: Some(series.uid.clone()),
+                        series_order: Some(2.0),
+                        series_label: "Vol. 2".to_string(),
+                    },
+                )?;
+                let w1 = create_work(
+                    conn,
+                    "dev",
+                    CreateWorkInput {
+                        title: "無職転生 1".to_string(),
+                        variant: String::new(),
+                        category: MediaCategory::Reading,
+                        subcategory: "Light Novel".to_string(),
+                        status: WorkStatus::Active,
+                        tracking_status: TrackingStatus::Ongoing,
+                        language: "Japanese".to_string(),
+                        description: String::new(),
+                        cover_blob_sha256: Some("1".repeat(64)),
+                        character_count_target: 0,
+                        unit_count_target: 0,
+                        extra_data: BTreeMap::new(),
+                        tag_uids: Vec::new(),
+                        series_uid: Some(series.uid.clone()),
+                        series_order: Some(1.0),
+                        series_label: "Vol. 1".to_string(),
+                    },
+                )?;
+                let u2 = upsert_unit(
+                    conn,
+                    "dev",
+                    UpsertUnitInput {
+                        uid: None,
+                        work_uid: w2.work.uid,
+                        unit_kind: UnitKind::Volume,
+                        sort_index: 1,
+                        number_label: String::new(),
+                        title: String::new(),
+                        character_count: 100_000,
+                        page_count: 0,
+                        duration_seconds: 0,
+                        cover_blob_sha256: None,
+                        tracking_status: TrackingStatus::Ongoing,
+                    },
+                )?;
+                let u1 = upsert_unit(
+                    conn,
+                    "dev",
+                    UpsertUnitInput {
+                        uid: None,
+                        work_uid: w1.work.uid,
+                        unit_kind: UnitKind::Volume,
+                        sort_index: 1,
+                        number_label: String::new(),
+                        title: String::new(),
+                        character_count: 100_000,
+                        page_count: 0,
+                        duration_seconds: 0,
+                        cover_blob_sha256: None,
+                        tracking_status: TrackingStatus::Ongoing,
+                    },
+                )?;
+                Ok((series.uid, u1.uid, u2.uid))
+            })
+            .await
+            .expect("seed series");
+
+        let relink = relink_work_assets_in_folder(
+            &db,
+            &store,
+            &series_uid,
+            &folder.to_string_lossy(),
+        )
+        .await
+        .expect("relink by series uid");
+        assert_eq!(relink.matched_count, 2);
+        assert!(relink.unmatched_unit_uids.is_empty());
+
+        let shelf = db.read(list_reading_bookshelf).await.expect("bookshelf");
+        assert_eq!(shelf.len(), 1);
+        let item = &shelf[0];
+        assert_eq!(item.kind, "series");
+        assert_eq!(item.uid, series_uid);
+        assert_eq!(item.series_uid.as_deref(), Some(series_uid.as_str()));
+        assert_eq!(item.title, "無職転生");
+        assert_eq!(item.cover_blob_sha256.as_deref(), Some("1".repeat(64).as_str()));
+        assert_eq!(item.units.len(), 2);
+        assert_eq!(item.units[0].uid, u1_uid);
+        assert_eq!(item.units[0].work_title, "無職転生 1");
+        assert_eq!(item.units[0].series_order, Some(1.0));
+        assert_eq!(item.units[0].series_label, "Vol. 1");
+        assert_eq!(
+            item.units[0].cover_blob_sha256.as_deref(),
+            Some("1".repeat(64).as_str())
+        );
+        assert_eq!(item.units[1].uid, u2_uid);
+        assert_eq!(item.units[1].work_title, "無職転生 2");
+        assert_eq!(item.units[1].series_order, Some(2.0));
+        assert_eq!(item.units[1].series_label, "Vol. 2");
+        assert_eq!(
+            item.units[1].cover_blob_sha256.as_deref(),
+            Some("2".repeat(64).as_str())
+        );
     }
 }

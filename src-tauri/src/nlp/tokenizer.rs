@@ -659,6 +659,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )
             })

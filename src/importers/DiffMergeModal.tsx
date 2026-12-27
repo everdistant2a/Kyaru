@@ -6,7 +6,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { ArrowRight, Check, Download, ExternalLink, Loader2, Search, X } from "lucide-react";
+import { ArrowRight, Check, Download, ExternalLink, Layers, Loader2, Search, X } from "lucide-react";
 import { CoverImage } from "../library/CoverImage";
 import { groupByTagNamespace } from "../library/tagGroups";
 import type { AppServices, WorkDetail } from "../services/types";
@@ -261,8 +261,46 @@ export function DiffMergeModal({
         mainCoverSha,
         unitCoverShaBySortIndex,
       );
-      const updated = await services.applyMetadataImport(payload);
-      onApplied(updated);
+      let finalDetail = await services.applyMetadataImport(payload);
+      if (diffPlan?.seriesProposal && selection.linkToSeries) {
+        const proposal = diffPlan.seriesProposal;
+        try {
+          const allSeries = await services.listSeries();
+          const matchedSeries = allSeries.find(
+            (s) =>
+              s.title.trim().toLowerCase() ===
+              proposal.seriesTitle.trim().toLowerCase(),
+          );
+          await services.assignWorksToSeries(
+            matchedSeries
+              ? {
+                  seriesUid: matchedSeries.uid,
+                  members: [
+                    {
+                      workUid: finalDetail.work.uid,
+                      seriesOrder: proposal.suggestedOrder,
+                      seriesLabel: proposal.suggestedLabel,
+                    },
+                  ],
+                }
+              : {
+                  newSeriesTitle: proposal.seriesTitle,
+                  newSeriesCoverBlobSha256: finalDetail.work.coverBlobSha256,
+                  members: [
+                    {
+                      workUid: finalDetail.work.uid,
+                      seriesOrder: proposal.suggestedOrder,
+                      seriesLabel: proposal.suggestedLabel,
+                    },
+                  ],
+                },
+          );
+          finalDetail = await services.getWorkDetail(finalDetail.work.uid);
+        } catch {
+          // Best-effort series link; metadata import already succeeded
+        }
+      }
+      onApplied(finalDetail);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -659,6 +697,38 @@ export function DiffMergeModal({
                       </label>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Optional Link to Series Proposal */}
+              {diffPlan.seriesProposal && (
+                <div className="rounded-xl border border-[var(--m3-primary)]/35 bg-[var(--m3-primary-container)]/25 p-3.5">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={selection.linkToSeries}
+                      onChange={(e) =>
+                        setSelection((prev) =>
+                          prev ? { ...prev, linkToSeries: e.target.checked } : prev,
+                        )
+                      }
+                      className="mt-0.5 accent-[var(--accent)]"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                        <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                        <span>
+                          Link to Series: &ldquo;{diffPlan.seriesProposal.seriesTitle}&rdquo;
+                          {diffPlan.seriesProposal.suggestedLabel
+                            ? ` (${diffPlan.seriesProposal.suggestedLabel})`
+                            : ""}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Non-destructive: links this entry into the series while keeping its own Media card and stats.
+                      </p>
+                    </div>
+                  </label>
                 </div>
               )}
             </div>

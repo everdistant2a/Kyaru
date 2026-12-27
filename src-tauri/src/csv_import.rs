@@ -9,7 +9,7 @@ use crate::db::library::normalize_and_serialize_extra_data;
 use crate::db::models::{MediaCategory, TagNamespace, TrackingStatus, WorkStatus};
 use crate::db::DbError;
 
-const CSV_HEADERS: [&str; 12] = [
+const CSV_HEADERS: [&str; 16] = [
     "title",
     "variant",
     "category",
@@ -22,6 +22,10 @@ const CSV_HEADERS: [&str; 12] = [
     "unit_count_target",
     "tags",
     "extra_data",
+    "series",
+    "series_variant",
+    "series_order",
+    "series_label",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -33,7 +37,7 @@ pub struct CsvExportResponse {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaCsvWorkFields {
     pub category: MediaCategory,
@@ -46,6 +50,14 @@ pub struct MediaCsvWorkFields {
     pub unit_count_target: i64,
     pub tags: Vec<String>,
     pub extra_data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub series: String,
+    #[serde(default)]
+    pub series_variant: String,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +139,7 @@ struct ExistingWorkSnapshot {
     id: i64,
     title: String,
     variant: String,
+    series_uid: Option<String>,
     fields: MediaCsvWorkFields,
     updated_at: i64,
 }
@@ -475,6 +488,42 @@ fn parse_media_csv(csv_content: &str) -> Result<Vec<ParsedCsvRow>, DbError> {
         ))?;
         let tags = merge_canonical_tags(explicit_tags, json_tags);
 
+        let series = get_first_cell(&col_idx, &rec, &["series", "series_title", "series title"])
+            .trim()
+            .to_string();
+        let series_variant = if series.is_empty() {
+            String::new()
+        } else {
+            get_first_cell(&col_idx, &rec, &["series_variant", "series variant"])
+                .trim()
+                .to_string()
+        };
+        let series_order_raw = get_first_cell(&col_idx, &rec, &["series_order", "series order"])
+            .trim()
+            .to_string();
+        let series_order = if series.is_empty() || series_order_raw.is_empty() {
+            None
+        } else {
+            let v: f64 = series_order_raw.parse().map_err(|_| {
+                DbError::Validation(format!(
+                    "Row {row_index}: invalid series_order '{series_order_raw}'"
+                ))
+            })?;
+            if !v.is_finite() {
+                return Err(DbError::Validation(format!(
+                    "Row {row_index}: invalid non-finite series_order '{series_order_raw}'"
+                )));
+            }
+            Some(v)
+        };
+        let series_label = if series.is_empty() {
+            String::new()
+        } else {
+            get_first_cell(&col_idx, &rec, &["series_label", "series label"])
+                .trim()
+                .to_string()
+        };
+
         rows.push(ParsedCsvRow {
             row_index,
             title,
@@ -490,6 +539,10 @@ fn parse_media_csv(csv_content: &str) -> Result<Vec<ParsedCsvRow>, DbError> {
                 unit_count_target,
                 tags,
                 extra_data,
+                series,
+                series_variant,
+                series_order,
+                series_label,
             },
         });
     }
@@ -522,10 +575,12 @@ fn load_all_works_snapshot_map(
     }
 
     let mut stmt = conn.prepare(
-        "SELECT id, title, variant, category, subcategory, status, tracking_status,
-                language, description, character_count_target, unit_count_target, extra_data, updated_at
-         FROM works
-         ORDER BY title COLLATE NOCASE ASC, variant COLLATE NOCASE ASC",
+        "SELECT w.id, w.title, w.variant, w.category, w.subcategory, w.status, w.tracking_status,
+                w.language, w.description, w.character_count_target, w.unit_count_target, w.extra_data, w.updated_at,
+                w.series_uid, COALESCE(s.title, ''), COALESCE(s.variant, ''), w.series_order, w.series_label
+         FROM works w
+         LEFT JOIN series s ON s.uid = w.series_uid
+         ORDER BY w.title COLLATE NOCASE ASC, w.variant COLLATE NOCASE ASC",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -542,6 +597,11 @@ fn load_all_works_snapshot_map(
             r.get::<_, i64>(10)?,
             r.get::<_, String>(11)?,
             r.get::<_, i64>(12)?,
+            r.get::<_, Option<String>>(13)?,
+            r.get::<_, String>(14)?,
+            r.get::<_, String>(15)?,
+            r.get::<_, Option<f64>>(16)?,
+            r.get::<_, String>(17)?,
         ))
     })?;
 
@@ -561,6 +621,11 @@ fn load_all_works_snapshot_map(
             unit_count_target,
             extra_raw,
             updated_at,
+            series_uid,
+            series,
+            series_variant,
+            series_order,
+            series_label,
         ) = r?;
         let extra_data: BTreeMap<String, String> =
             serde_json::from_str(&extra_raw).unwrap_or_default();
@@ -572,6 +637,7 @@ fn load_all_works_snapshot_map(
                 id,
                 title,
                 variant,
+                series_uid,
                 fields: MediaCsvWorkFields {
                     category: MediaCategory::from_db(&cat_s).map_err(DbError::Validation)?,
                     subcategory,
@@ -584,6 +650,10 @@ fn load_all_works_snapshot_map(
                     unit_count_target,
                     tags,
                     extra_data,
+                    series,
+                    series_variant,
+                    series_order,
+                    series_label,
                 },
                 updated_at,
             },
@@ -620,6 +690,14 @@ fn compute_review_token(
     hex::encode(hasher.finalize())
 }
 
+fn option_f64_ne(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() > 1e-9,
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 fn diff_fields(existing: &MediaCsvWorkFields, incoming: &MediaCsvWorkFields) -> Vec<String> {
     let mut diffs = Vec::new();
     if existing.category != incoming.category {
@@ -652,6 +730,18 @@ fn diff_fields(existing: &MediaCsvWorkFields, incoming: &MediaCsvWorkFields) -> 
     if existing.extra_data != incoming.extra_data {
         diffs.push("extraData".to_string());
     }
+    if existing.series != incoming.series {
+        diffs.push("series".to_string());
+    }
+    if existing.series_variant != incoming.series_variant {
+        diffs.push("seriesVariant".to_string());
+    }
+    if option_f64_ne(existing.series_order, incoming.series_order) {
+        diffs.push("seriesOrder".to_string());
+    }
+    if existing.series_label != incoming.series_label {
+        diffs.push("seriesLabel".to_string());
+    }
     diffs
 }
 
@@ -674,6 +764,7 @@ pub fn export_media_csv(conn: &Connection) -> Result<CsvExportResponse, DbError>
         let f = &snap.fields;
         let tags_joined = f.tags.join(";");
         let extra_json = serde_json::to_string(&f.extra_data).unwrap_or_else(|_| "{}".into());
+        let series_order_str = f.series_order.map(|v| v.to_string()).unwrap_or_default();
         wtr.write_record([
             snap.title.as_str(),
             snap.variant.as_str(),
@@ -687,6 +778,10 @@ pub fn export_media_csv(conn: &Connection) -> Result<CsvExportResponse, DbError>
             &f.unit_count_target.to_string(),
             tags_joined.as_str(),
             extra_json.as_str(),
+            f.series.as_str(),
+            f.series_variant.as_str(),
+            series_order_str.as_str(),
+            f.series_label.as_str(),
         ])
         .map_err(|e| DbError::Validation(format!("CSV row write error: {e}")))?;
     }
@@ -800,6 +895,41 @@ fn ensure_and_resolve_tags(
     Ok(ids)
 }
 
+fn ensure_and_resolve_series(
+    tx: &Connection,
+    device_id: &str,
+    series_title: &str,
+    series_variant: &str,
+    now: i64,
+) -> Result<Option<String>, DbError> {
+    let title = series_title.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+    let variant = series_variant.trim();
+    let existing_uid: Option<String> = tx
+        .query_row(
+            "SELECT uid FROM series
+             WHERE title = ?1 COLLATE NOCASE AND variant = ?2 COLLATE NOCASE
+             LIMIT 1",
+            params![title, variant],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(uid) = existing_uid {
+        return Ok(Some(uid));
+    }
+    let uid = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO series (
+            uid, title, variant, description, cover_blob_sha256,
+            unit_count_target, extra_data, created_at, updated_at, updated_by_device_id
+        ) VALUES (?1, ?2, ?3, '', NULL, 0, '{}', ?4, ?4, ?5)",
+        params![uid, title, variant, now, device_id],
+    )?;
+    Ok(Some(uid))
+}
+
 fn has_key_ci(map: &BTreeMap<String, String>, target: &str) -> bool {
     map.keys().any(|k| k.eq_ignore_ascii_case(target))
 }
@@ -870,13 +1000,21 @@ pub fn apply_media_csv(
                 let uid = Uuid::new_v4().to_string();
                 let f = &csv_row.fields;
                 let extra_json = normalize_and_serialize_extra_data(&f.extra_data)?;
+                let series_uid =
+                    ensure_and_resolve_series(&tx, device_id, &f.series, &f.series_variant, now)?;
+                let (series_order, series_label) = if series_uid.is_some() {
+                    (f.series_order, f.series_label.as_str())
+                } else {
+                    (None, "")
+                };
                 tx.execute(
                     "INSERT INTO works (
                         uid, title, variant, category, subcategory, status, tracking_status,
                         language, description, cover_blob_sha256,
-                        character_count_target, unit_count_target, extra_data,
-                        created_at, updated_at, updated_by_device_id
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15)",
+                        character_count_target, unit_count_target,
+                        series_uid, series_order, series_label,
+                        extra_data, created_at, updated_at, updated_by_device_id
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                     params![
                         uid,
                         csv_row.title,
@@ -889,6 +1027,9 @@ pub fn apply_media_csv(
                         f.description,
                         f.character_count_target,
                         f.unit_count_target,
+                        series_uid,
+                        series_order,
+                        series_label,
                         extra_json,
                         now,
                         now,
@@ -920,6 +1061,13 @@ pub fn apply_media_csv(
                     }
                 }
                 let extra_json = normalize_and_serialize_extra_data(&next_extra)?;
+                let series_uid =
+                    ensure_and_resolve_series(&tx, device_id, &f.series, &f.series_variant, now)?;
+                let (series_order, series_label) = if series_uid.is_some() {
+                    (f.series_order, f.series_label.as_str())
+                } else {
+                    (None, "")
+                };
 
                 tx.execute(
                     "UPDATE works SET
@@ -931,9 +1079,12 @@ pub fn apply_media_csv(
                         description = ?7,
                         character_count_target = ?8,
                         unit_count_target = ?9,
-                        extra_data = ?10,
-                        updated_at = ?11,
-                        updated_by_device_id = ?12
+                        series_uid = ?10,
+                        series_order = ?11,
+                        series_label = ?12,
+                        extra_data = ?13,
+                        updated_at = ?14,
+                        updated_by_device_id = ?15
                      WHERE id = ?1",
                     params![
                         existing.id,
@@ -945,6 +1096,9 @@ pub fn apply_media_csv(
                         f.description,
                         f.character_count_target,
                         f.unit_count_target,
+                        series_uid,
+                        series_order,
+                        series_label,
                         extra_json,
                         now,
                         device_id,
@@ -1011,6 +1165,36 @@ pub fn apply_media_csv(
                         cur.unit_count_target
                     };
 
+                let (next_series_uid, next_series_order, next_series_label) =
+                    if existing.series_uid.is_none() && !inc.series.trim().is_empty() {
+                        let s_uid = ensure_and_resolve_series(
+                            &tx,
+                            device_id,
+                            &inc.series,
+                            &inc.series_variant,
+                            now,
+                        )?;
+                        if s_uid.is_some() {
+                            (s_uid, inc.series_order, inc.series_label.clone())
+                        } else {
+                            (None, None, String::new())
+                        }
+                    } else {
+                        let next_order = if cur.series_order.is_none() {
+                            inc.series_order
+                        } else {
+                            cur.series_order
+                        };
+                        let next_label = if cur.series_label.trim().is_empty()
+                            && !inc.series_label.trim().is_empty()
+                        {
+                            inc.series_label.clone()
+                        } else {
+                            cur.series_label.clone()
+                        };
+                        (existing.series_uid.clone(), next_order, next_label)
+                    };
+
                 let mut merged_extra = cur.extra_data.clone();
                 for (k, v) in &inc.extra_data {
                     if let Some(existing_key) = merged_extra
@@ -1041,9 +1225,12 @@ pub fn apply_media_csv(
                         description = ?7,
                         character_count_target = ?8,
                         unit_count_target = ?9,
-                        extra_data = ?10,
-                        updated_at = ?11,
-                        updated_by_device_id = ?12
+                        series_uid = ?10,
+                        series_order = ?11,
+                        series_label = ?12,
+                        extra_data = ?13,
+                        updated_at = ?14,
+                        updated_by_device_id = ?15
                      WHERE id = ?1",
                     params![
                         existing.id,
@@ -1055,6 +1242,9 @@ pub fn apply_media_csv(
                         next_description,
                         next_char_target,
                         next_unit_target,
+                        next_series_uid,
+                        next_series_order,
+                        next_series_label,
                         extra_json,
                         now,
                         device_id,
@@ -1547,6 +1737,9 @@ mod tests {
                     cover_blob_sha256: None,
                     character_count_target: 95_000,
                     unit_count_target: 1,
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                     extra_data: BTreeMap::from([
                         ("Author".into(), "Yonezawa".into()),
                         ("gsm_sync".into(), "hyouka-id".into()),
@@ -1561,7 +1754,7 @@ mod tests {
 
         let exported = db.read(export_media_csv).await.unwrap();
         let header_line = exported.content.lines().next().unwrap();
-        assert!(!header_line.split(',').any(|col| col == "id" || col == "uid"));
+        assert!(!header_line.split(',').any(|col| col == "id" || col == "uid" || col == "series_uid"));
         assert!(!exported.content.contains("work_id"));
 
         let analysis = db
@@ -1599,6 +1792,9 @@ mod tests {
                         cover_blob_sha256: None,
                         character_count_target: 50_000,
                         unit_count_target: 1,
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                         extra_data: BTreeMap::from([("gsm_sync".into(), "keep-me".into())]),
                         tag_uids: vec![],
                     },
@@ -1642,6 +1838,9 @@ Brand New Work,,Watching,Anime,Active,Ongoing,Japanese,Fresh anime,0,12,genre:Ac
                         cover_blob_sha256: work.cover_blob_sha256,
                         character_count_target: work.character_count_target,
                         unit_count_target: work.unit_count_target,
+                        series_uid: None,
+                        series_order: None,
+                        series_label: None,
                         extra_data: work.extra_data,
                         tag_uids: None,
                         expected_updated_at: None,
@@ -1754,6 +1953,9 @@ Brand New Work,,Watching,Anime,Active,Ongoing,Japanese,Fresh anime,0,12,genre:Ac
                     cover_blob_sha256: None,
                     character_count_target: 500_000,
                     unit_count_target: 1,
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
                     extra_data: BTreeMap::new(),
                     tag_uids: Vec::new(),
                 },
@@ -1794,7 +1996,7 @@ Brand New Work,,Watching,Anime,Active,Ongoing,Japanese,Fresh anime,0,12,genre:Ac
         assert_eq!(rollups_before, 1);
 
         let ci_csv = format!(
-            "{}\nsteins;gate,vn,Playing,Visual Novel,Active,Complete,Japanese,Updated CI,500000,1,,\"{{}}\"\n",
+            "{}\nsteins;gate,vn,Playing,Visual Novel,Active,Complete,Japanese,Updated CI,500000,1,,\"{{}}\",,,,\n",
             CSV_HEADERS.join(",")
         );
         let analysis = db
@@ -1809,7 +2011,7 @@ Brand New Work,,Watching,Anime,Active,Ongoing,Japanese,Fresh anime,0,12,genre:Ac
         assert_eq!(analysis.conflicts[0].title, "steins;gate");
 
         let dup_csv = format!(
-            "{}\nSteins;Gate,VN,Playing,Visual Novel,Active,Ongoing,Japanese,A,1,1,,\"{{}}\"\nsteins;gate,vn,Playing,Visual Novel,Active,Ongoing,Japanese,B,1,1,,\"{{}}\"\n",
+            "{}\nSteins;Gate,VN,Playing,Visual Novel,Active,Ongoing,Japanese,A,1,1,,\"{{}}\",,,,\nsteins;gate,vn,Playing,Visual Novel,Active,Ongoing,Japanese,B,1,1,,\"{{}}\",,,,\n",
             CSV_HEADERS.join(",")
         );
         let dup_err = db
@@ -1986,5 +2188,135 @@ Brand New Work,,Watching,Anime,Active,Ongoing,Japanese,Fresh anime,0,12,genre:Ac
         assert_eq!(analysis.new_rows[0].incoming.category, MediaCategory::Playing);
         assert_eq!(analysis.new_rows[1].incoming.category, MediaCategory::Listening);
         assert_eq!(analysis.new_rows[2].incoming.category, MediaCategory::Reading);
+    }
+
+    #[tokio::test]
+    async fn csv_series_round_trip_omits_series_uid_and_auto_creates_series() {
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("csv_series.db")).unwrap();
+
+        let csv_in = concat!(
+            "title,variant,category,subcategory,status,tracking_status,language,description,character_count_target,unit_count_target,tags,extra_data,series,series_variant,series_order,series_label\n",
+            "Bookworm Vol 1,,Reading,Light Novel,Active,Complete,Japanese,First book,110000,1,,{},Ascendance of a Bookworm,LN,1,Part 1 Vol 1\n",
+            "Bookworm Vol 2,,Reading,Light Novel,Active,Ongoing,Japanese,Second book,115000,1,,{},Ascendance of a Bookworm,LN,2.5,Part 1 Vol 2\n",
+        );
+
+        let analysis = db
+            .read({
+                let c = csv_in.to_string();
+                move |conn| analyze_media_csv(conn, &c)
+            })
+            .await
+            .unwrap();
+        assert_eq!(analysis.new_rows.len(), 2);
+        assert_eq!(analysis.new_rows[0].incoming.series, "Ascendance of a Bookworm");
+        assert_eq!(analysis.new_rows[0].incoming.series_variant, "LN");
+        assert_eq!(analysis.new_rows[0].incoming.series_order, Some(1.0));
+        assert_eq!(analysis.new_rows[0].incoming.series_label, "Part 1 Vol 1");
+
+        let req = MediaCsvApplyRequest {
+            csv_content: csv_in.to_string(),
+            selections: analysis
+                .new_rows
+                .iter()
+                .map(|r| MediaCsvImportSelection {
+                    title: r.title.clone(),
+                    variant: r.variant.clone(),
+                    review_token: r.review_token.clone(),
+                    action: MediaCsvAction::Create,
+                })
+                .collect(),
+        };
+        let applied = db
+            .write(DbPriority::Normal, move |conn| {
+                apply_media_csv(conn, "dev", &req)
+            })
+            .await
+            .unwrap();
+        assert_eq!(applied.created_count, 2);
+
+        // Both works share the single auto-created series.
+        let snap = db
+            .read(|conn| get_library_snapshot(conn, &LibrarySnapshotRequest::default()))
+            .await
+            .unwrap();
+        assert_eq!(snap.series.len(), 1);
+        assert_eq!(snap.series[0].title, "Ascendance of a Bookworm");
+        assert_eq!(snap.series[0].variant, "LN");
+        let ser_uid = snap.series[0].uid.clone();
+        assert_eq!(snap.works.len(), 2);
+        assert!(snap
+            .works
+            .iter()
+            .all(|w| w.series_uid.as_deref() == Some(ser_uid.as_str())));
+
+        // Export -> verify no series_uid leaked -> re-analyze produces zero conflicts!
+        let exported = db.read(export_media_csv).await.unwrap();
+        let header_line = exported.content.lines().next().unwrap();
+        assert!(!header_line.contains("series_uid"));
+        assert!(!exported.content.contains(&ser_uid));
+        assert!(header_line.contains("series,series_variant,series_order,series_label"));
+
+        let round_trip = db
+            .read({
+                let c = exported.content.clone();
+                move |conn| analyze_media_csv(conn, &c)
+            })
+            .await
+            .unwrap();
+        assert_eq!(round_trip.total_rows, 2);
+        assert_eq!(round_trip.unchanged_count, 2);
+        assert!(round_trip.new_rows.is_empty());
+        assert!(round_trip.conflicts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn csv_legacy_12_column_import_remains_compatible() {
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("csv_legacy12.db")).unwrap();
+
+        let legacy_csv = concat!(
+            "title,variant,category,subcategory,status,tracking_status,language,description,character_count_target,unit_count_target,tags,extra_data\n",
+            "Legacy Novel,,Reading,Light Novel,Active,Ongoing,Japanese,Old export,80000,1,genre:Fantasy,{}\n",
+        );
+
+        let analysis = db
+            .read({
+                let c = legacy_csv.to_string();
+                move |conn| analyze_media_csv(conn, &c)
+            })
+            .await
+            .unwrap();
+        assert_eq!(analysis.new_rows.len(), 1);
+        assert_eq!(analysis.new_rows[0].incoming.series, "");
+        assert_eq!(analysis.new_rows[0].incoming.series_order, None);
+
+        let req = MediaCsvApplyRequest {
+            csv_content: legacy_csv.to_string(),
+            selections: vec![MediaCsvImportSelection {
+                title: analysis.new_rows[0].title.clone(),
+                variant: analysis.new_rows[0].variant.clone(),
+                review_token: analysis.new_rows[0].review_token.clone(),
+                action: MediaCsvAction::Create,
+            }],
+        };
+        let applied = db
+            .write(DbPriority::Normal, move |conn| {
+                apply_media_csv(conn, "dev", &req)
+            })
+            .await
+            .unwrap();
+        assert_eq!(applied.created_count, 1);
+
+        // Re-analyzing the same 12-column CSV reports unchanged.
+        let analysis2 = db
+            .read({
+                let c = legacy_csv.to_string();
+                move |conn| analyze_media_csv(conn, &c)
+            })
+            .await
+            .unwrap();
+        assert_eq!(analysis2.unchanged_count, 1);
+        assert!(analysis2.conflicts.is_empty());
     }
 }

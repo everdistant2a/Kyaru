@@ -721,6 +721,9 @@ mod tests {
                         unit_count_target: 0,
                         extra_data: Default::default(),
                         tag_uids: Vec::new(),
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let u = upsert_unit(

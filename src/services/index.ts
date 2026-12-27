@@ -70,6 +70,18 @@ export function createAutoWebServices(options?: {
       resolveBackend().then((s) => s.applyMetadataImport(input)),
     deleteWork: (workUid) => resolveBackend().then((s) => s.deleteWork(workUid)),
     mergeWorks: (input) => resolveBackend().then((s) => s.mergeWorks(input)),
+    listSeries: () => resolveBackend().then((s) => s.listSeries()),
+    getSeries: (seriesUid) => resolveBackend().then((s) => s.getSeries(seriesUid)),
+    createSeries: (input) => resolveBackend().then((s) => s.createSeries(input)),
+    updateSeries: (input) => resolveBackend().then((s) => s.updateSeries(input)),
+    deleteSeries: (seriesUid) =>
+      resolveBackend().then((s) => s.deleteSeries(seriesUid)),
+    assignWorksToSeries: (input) =>
+      resolveBackend().then((s) => s.assignWorksToSeries(input)),
+    unlinkWorksFromSeries: (input) =>
+      resolveBackend().then((s) => s.unlinkWorksFromSeries(input)),
+    splitWorkUnitsIntoSeries: (input) =>
+      resolveBackend().then((s) => s.splitWorkUnitsIntoSeries(input)),
     upsertUnit: (input) => resolveBackend().then((s) => s.upsertUnit(input)),
     deleteUnit: (unitUid) => resolveBackend().then((s) => s.deleteUnit(unitUid)),
     listTags: () => resolveBackend().then((s) => s.listTags()),

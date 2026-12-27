@@ -10,9 +10,9 @@ use crate::media_assets::{
 
 use super::snapshot::{
     allowed_sync_setting_keys, tombstone_key, AggregateSnapshot, EventChunkPayload, GoalSnapshot,
-    MediaBlobMeta, MilestoneSnapshot, SessionSnapshot, SettingSnapshot, SyncSettingsOptions,
-    TagSnapshot, TombstoneSnapshot, UnitSnapshot, WorkSnapshot, OPT_IN_JIMAKU_SETTING_KEY,
-    OPT_IN_MEDIA_SERVERS_SETTING_KEY, WHITELISTED_SYNC_SETTINGS,
+    MediaBlobMeta, MilestoneSnapshot, SeriesSnapshot, SessionSnapshot, SettingSnapshot,
+    SyncSettingsOptions, TagSnapshot, TombstoneSnapshot, UnitSnapshot, WorkSnapshot,
+    OPT_IN_JIMAKU_SETTING_KEY, OPT_IN_MEDIA_SERVERS_SETTING_KEY, WHITELISTED_SYNC_SETTINGS,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,6 +636,244 @@ fn merge_tags(
     (deduped, tag_uid_remap)
 }
 
+fn merge_extra_data_lww(
+    base: Option<&BTreeMap<String, String>>,
+    local: &BTreeMap<String, String>,
+    remote: &BTreeMap<String, String>,
+    lm: (i64, &str),
+    rm: (i64, &str),
+) -> BTreeMap<String, String> {
+    let mut extra_keys = BTreeSet::new();
+    if let Some(b) = base {
+        extra_keys.extend(b.keys().cloned());
+    }
+    extra_keys.extend(local.keys().cloned());
+    extra_keys.extend(remote.keys().cloned());
+
+    let mut extra_data = BTreeMap::new();
+    for k in extra_keys {
+        let bv = base.and_then(|b| b.get(&k)).cloned();
+        let lv = local.get(&k).cloned();
+        let rv = remote.get(&k).cloned();
+        let chosen = if lv == rv {
+            lv
+        } else if bv.is_some() && lv == bv {
+            rv
+        } else if bv.is_some() && rv == bv {
+            lv
+        } else if bv.is_none() && lv.is_none() {
+            rv
+        } else if bv.is_none() && rv.is_none() {
+            lv
+        } else {
+            let l_tie = lv
+                .as_ref()
+                .map(|s| format!("1:{s}"))
+                .unwrap_or_else(|| "0:".to_string());
+            let r_tie = rv
+                .as_ref()
+                .map(|s| format!("1:{s}"))
+                .unwrap_or_else(|| "0:".to_string());
+            if lww_meta_wins(lm.0, lm.1, &l_tie, rm.0, rm.1, &r_tie) {
+                lv
+            } else {
+                rv
+            }
+        };
+        if let Some(v) = chosen {
+            extra_data.insert(k, v);
+        }
+    }
+    extra_data
+}
+
+fn series_unchanged(a: &SeriesSnapshot, b: &SeriesSnapshot) -> bool {
+    a.title == b.title
+        && a.variant == b.variant
+        && a.description == b.description
+        && a.cover_blob_sha256 == b.cover_blob_sha256
+        && a.unit_count_target == b.unit_count_target
+        && a.extra_data == b.extra_data
+}
+
+fn merge_series(
+    base: Option<&AggregateSnapshot>,
+    local: &AggregateSnapshot,
+    remote: &AggregateSnapshot,
+    tombstones: &mut BTreeMap<String, TombstoneSnapshot>,
+) -> (BTreeMap<String, SeriesSnapshot>, HashMap<String, String>) {
+    let mut all_uids = BTreeSet::new();
+    all_uids.extend(local.series.keys().cloned());
+    all_uids.extend(remote.series.keys().cloned());
+
+    let mut raw_series = BTreeMap::new();
+    for uid in all_uids {
+        let b = base.and_then(|s| s.series.get(&uid));
+        let l = local.series.get(&uid);
+        let r = remote.series.get(&uid);
+        let t_key = tombstone_key("series", &uid);
+        let tomb = tombstones.get(&t_key).cloned();
+
+        match (l, r) {
+            (Some(ls), Some(rs)) => {
+                if let Some(tb) = &tomb {
+                    if tb.deleted_at >= ls.updated_at && tb.deleted_at >= rs.updated_at {
+                        continue;
+                    }
+                    tombstones.remove(&t_key);
+                }
+                let lm = (ls.updated_at, ls.updated_by_device_id.as_str());
+                let rm = (rs.updated_at, rs.updated_by_device_id.as_str());
+                let title = merge_field_lww(b.map(|x| &x.title), &ls.title, &rs.title, lm, rm);
+                let variant =
+                    merge_field_lww(b.map(|x| &x.variant), &ls.variant, &rs.variant, lm, rm);
+                let description = merge_field_lww(
+                    b.map(|x| &x.description),
+                    &ls.description,
+                    &rs.description,
+                    lm,
+                    rm,
+                );
+                let cover_blob_sha256 = merge_option_lww(
+                    b.map(|x| &x.cover_blob_sha256),
+                    &ls.cover_blob_sha256,
+                    &rs.cover_blob_sha256,
+                    lm,
+                    rm,
+                );
+                let unit_count_target = merge_field_lww(
+                    b.map(|x| &x.unit_count_target),
+                    &ls.unit_count_target,
+                    &rs.unit_count_target,
+                    lm,
+                    rm,
+                );
+                let extra_data = merge_extra_data_lww(
+                    b.map(|x| &x.extra_data),
+                    &ls.extra_data,
+                    &rs.extra_data,
+                    lm,
+                    rm,
+                );
+                let l_tie = serde_json::to_string(ls).unwrap_or_default();
+                let r_tie = serde_json::to_string(rs).unwrap_or_default();
+                let (updated_at, updated_by_device_id) =
+                    if lww_meta_wins(lm.0, lm.1, &l_tie, rm.0, rm.1, &r_tie) {
+                        (ls.updated_at.max(rs.updated_at), ls.updated_by_device_id.clone())
+                    } else {
+                        (ls.updated_at.max(rs.updated_at), rs.updated_by_device_id.clone())
+                    };
+                raw_series.insert(
+                    uid.clone(),
+                    SeriesSnapshot {
+                        uid,
+                        title,
+                        variant,
+                        description,
+                        cover_blob_sha256,
+                        unit_count_target,
+                        extra_data,
+                        created_at: ls.created_at.min(rs.created_at),
+                        updated_at,
+                        updated_by_device_id,
+                    },
+                );
+            }
+            (Some(ss), None) | (None, Some(ss)) => {
+                if let Some(tb) = &tomb {
+                    if tb.deleted_at >= ss.updated_at {
+                        continue;
+                    }
+                    tombstones.remove(&t_key);
+                    raw_series.insert(uid.clone(), ss.clone());
+                } else if let Some(bs) = b {
+                    if series_unchanged(ss, bs) {
+                        continue;
+                    }
+                    raw_series.insert(uid.clone(), ss.clone());
+                } else {
+                    raw_series.insert(uid.clone(), ss.clone());
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    // Deduplicate surviving series with identical (title, variant) so SQLite's UNIQUE(title, variant)
+    // is never violated on concurrent offline creation.
+    let mut groups: BTreeMap<(String, String), Vec<SeriesSnapshot>> = BTreeMap::new();
+    for s in raw_series.into_values() {
+        let key = (
+            s.title.trim().to_lowercase(),
+            s.variant.trim().to_lowercase(),
+        );
+        groups.entry(key).or_default().push(s);
+    }
+
+    let mut deduped = BTreeMap::new();
+    let mut series_uid_remap = HashMap::new();
+    for (_, mut list) in groups {
+        list.sort_by(|a, b| (a.created_at, a.uid.as_str()).cmp(&(b.created_at, b.uid.as_str())));
+        let mut winner = list.remove(0);
+        for loser in list {
+            let wm = (winner.updated_at, winner.updated_by_device_id.as_str());
+            let lm = (loser.updated_at, loser.updated_by_device_id.as_str());
+            if winner.description.trim().is_empty() && !loser.description.trim().is_empty() {
+                winner.description = loser.description.clone();
+            }
+            if winner.cover_blob_sha256.is_none() {
+                winner.cover_blob_sha256 = loser.cover_blob_sha256.clone();
+            }
+            if winner.unit_count_target == 0 {
+                winner.unit_count_target = loser.unit_count_target;
+            }
+            for (k, v) in &loser.extra_data {
+                match winner.extra_data.get(k) {
+                    None => {
+                        winner.extra_data.insert(k.clone(), v.clone());
+                    }
+                    Some(cur) if cur.is_empty() && !v.is_empty() => {
+                        winner.extra_data.insert(k.clone(), v.clone());
+                    }
+                    Some(cur)
+                        if !cur.is_empty()
+                            && !v.is_empty()
+                            && cur != v
+                            && !lww_meta_wins(wm.0, wm.1, cur, lm.0, lm.1, v) =>
+                    {
+                        winner.extra_data.insert(k.clone(), v.clone());
+                    }
+                    _ => {}
+                }
+            }
+            if !lww_meta_wins(
+                winner.updated_at,
+                &winner.updated_by_device_id,
+                &winner.uid,
+                loser.updated_at,
+                &loser.updated_by_device_id,
+                &loser.uid,
+            ) {
+                winner.updated_by_device_id = loser.updated_by_device_id.clone();
+            }
+            winner.updated_at = winner.updated_at.max(loser.updated_at);
+            series_uid_remap.insert(loser.uid.clone(), winner.uid.clone());
+            tombstones.insert(
+                tombstone_key("series", &loser.uid),
+                TombstoneSnapshot {
+                    entity_kind: "series".to_string(),
+                    entity_uid: loser.uid,
+                    deleted_at: winner.updated_at,
+                    deleted_by_device_id: winner.updated_by_device_id.clone(),
+                },
+            );
+        }
+        deduped.insert(winner.uid.clone(), winner);
+    }
+
+    (deduped, series_uid_remap)
+}
+
 fn goal_unchanged(a: &GoalSnapshot, b: &GoalSnapshot) -> bool {
     a.name == b.name
         && a.metric_type == b.metric_type
@@ -795,15 +1033,28 @@ fn merge_settings(
     out
 }
 
+fn option_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn work_unchanged(
     a: &WorkSnapshot,
     b: &WorkSnapshot,
     tag_uid_remap: &BTreeMap<String, String>,
+    series_uid_remap: &HashMap<String, String>,
 ) -> bool {
     let map_tags = |s: &BTreeSet<String>| -> BTreeSet<String> {
         s.iter()
             .map(|t| tag_uid_remap.get(t).cloned().unwrap_or_else(|| t.clone()))
             .collect()
+    };
+    let map_series = |s: &Option<String>| -> Option<String> {
+        s.as_ref()
+            .map(|u| series_uid_remap.get(u).cloned().unwrap_or_else(|| u.clone()))
     };
     a.title == b.title
         && a.variant == b.variant
@@ -816,6 +1067,9 @@ fn work_unchanged(
         && a.cover_blob_sha256 == b.cover_blob_sha256
         && a.character_count_target == b.character_count_target
         && a.unit_count_target == b.unit_count_target
+        && map_series(&a.series_uid) == map_series(&b.series_uid)
+        && option_f64_eq(a.series_order, b.series_order)
+        && a.series_label == b.series_label
         && a.extra_data == b.extra_data
         && map_tags(&a.tag_uids) == map_tags(&b.tag_uids)
         && a.units == b.units
@@ -1115,6 +1369,7 @@ fn merge_milestone_pair(l: &MilestoneSnapshot, r: &MilestoneSnapshot) -> Milesto
 struct WorkPairMergeCtx<'a> {
     surviving_tags: &'a BTreeMap<String, TagSnapshot>,
     tag_uid_remap: &'a BTreeMap<String, String>,
+    series_uid_remap: &'a HashMap<String, String>,
     tombstones: &'a mut BTreeMap<String, TombstoneSnapshot>,
     uid_remap: &'a mut EntityUidRemap,
 }
@@ -1127,6 +1382,7 @@ fn merge_work_pair(
 ) -> WorkSnapshot {
     let surviving_tags = ctx.surviving_tags;
     let tag_uid_remap = ctx.tag_uid_remap;
+    let series_uid_remap = ctx.series_uid_remap;
     let tombstones = &mut *ctx.tombstones;
     let uid_remap = &mut *ctx.uid_remap;
 
@@ -1180,49 +1436,43 @@ fn merge_work_pair(
         lm,
         rm,
     );
+    let map_series = |s: &Option<String>| -> Option<String> {
+        s.as_ref()
+            .map(|u| series_uid_remap.get(u).cloned().unwrap_or_else(|| u.clone()))
+    };
+    let b_series_uid = base.map(|x| map_series(&x.series_uid));
+    let l_series_uid = map_series(&lw.series_uid);
+    let r_series_uid = map_series(&rw.series_uid);
+    let series_uid = merge_option_lww(
+        b_series_uid.as_ref(),
+        &l_series_uid,
+        &r_series_uid,
+        lm,
+        rm,
+    );
+    let series_order = merge_option_lww(
+        base.map(|x| &x.series_order),
+        &lw.series_order,
+        &rw.series_order,
+        lm,
+        rm,
+    );
+    let series_label = merge_field_lww(
+        base.map(|x| &x.series_label),
+        &lw.series_label,
+        &rw.series_label,
+        lm,
+        rm,
+    );
 
     // Extra data key-by-key 3-way deterministic LWW merge
-    let mut extra_keys = BTreeSet::new();
-    if let Some(b) = base {
-        extra_keys.extend(b.extra_data.keys().cloned());
-    }
-    extra_keys.extend(lw.extra_data.keys().cloned());
-    extra_keys.extend(rw.extra_data.keys().cloned());
-
-    let mut extra_data = BTreeMap::new();
-    for k in extra_keys {
-        let bv = base.and_then(|b| b.extra_data.get(&k)).cloned();
-        let lv = lw.extra_data.get(&k).cloned();
-        let rv = rw.extra_data.get(&k).cloned();
-        let chosen = if lv == rv {
-            lv
-        } else if bv.is_some() && lv == bv {
-            rv
-        } else if bv.is_some() && rv == bv {
-            lv
-        } else if bv.is_none() && lv.is_none() {
-            rv
-        } else if bv.is_none() && rv.is_none() {
-            lv
-        } else {
-            let l_tie = lv
-                .as_ref()
-                .map(|s| format!("1:{s}"))
-                .unwrap_or_else(|| "0:".to_string());
-            let r_tie = rv
-                .as_ref()
-                .map(|s| format!("1:{s}"))
-                .unwrap_or_else(|| "0:".to_string());
-            if lww_meta_wins(lm.0, lm.1, &l_tie, rm.0, rm.1, &r_tie) {
-                lv
-            } else {
-                rv
-            }
-        };
-        if let Some(v) = chosen {
-            extra_data.insert(k, v);
-        }
-    }
+    let extra_data = merge_extra_data_lww(
+        base.map(|b| &b.extra_data),
+        &lw.extra_data,
+        &rw.extra_data,
+        lm,
+        rm,
+    );
 
     // Tags 3-way set merge normalized to surviving deduplicated tag UIDs
     let map_tag_set = |tags: &BTreeSet<String>| -> BTreeSet<String> {
@@ -1430,6 +1680,9 @@ fn merge_work_pair(
         cover_blob_sha256,
         character_count_target,
         unit_count_target,
+        series_uid,
+        series_order,
+        series_label,
         extra_data,
         tag_uids,
         units,
@@ -1443,6 +1696,13 @@ fn merge_work_pair(
 
 pub fn recompute_cover_blobs(snapshot: &mut AggregateSnapshot) {
     let mut covers = BTreeSet::new();
+    for s in snapshot.series.values() {
+        if let Some(ref hash) = s.cover_blob_sha256 {
+            if !hash.is_empty() {
+                covers.insert(hash.clone());
+            }
+        }
+    }
     for work in snapshot.works.values() {
         if let Some(ref hash) = work.cover_blob_sha256 {
             if !hash.is_empty() {
@@ -1505,6 +1765,18 @@ fn merge_two_works_into_canonical(
     }
     if canonical.subcategory == "Unknown" && retired.subcategory != "Unknown" {
         canonical.subcategory = retired.subcategory;
+    }
+    if canonical.series_uid.is_none() && retired.series_uid.is_some() {
+        canonical.series_uid = retired.series_uid;
+        canonical.series_order = retired.series_order;
+        canonical.series_label = retired.series_label;
+    } else if canonical.series_uid.is_some() && retired.series_uid.is_some() {
+        canonical.series_uid =
+            merge_option_lww(None, &canonical.series_uid, &retired.series_uid, cm, rm);
+        canonical.series_order =
+            merge_option_lww(None, &canonical.series_order, &retired.series_order, cm, rm);
+        canonical.series_label =
+            merge_field_lww(None, &canonical.series_label, &retired.series_label, cm, rm);
     }
     for t in retired.tag_uids {
         canonical.tag_uids.insert(t);
@@ -1701,6 +1973,7 @@ pub fn three_way_merge_with_options(
     }
 
     let (tags, tag_uid_remap) = merge_tags(base, local, remote, &mut tombstones);
+    let (series, series_uid_remap) = merge_series(base, local, remote, &mut tombstones);
     let goals = merge_goals(base, local, remote, &mut tombstones);
     let settings = merge_settings(local, remote, settings_opts);
 
@@ -1733,6 +2006,7 @@ pub fn three_way_merge_with_options(
                     &mut WorkPairMergeCtx {
                         surviving_tags: &tags,
                         tag_uid_remap: &tag_uid_remap,
+                        series_uid_remap: &series_uid_remap,
                         tombstones: &mut tombstones,
                         uid_remap: &mut uid_remap,
                     },
@@ -1748,7 +2022,7 @@ pub fn three_way_merge_with_options(
                         true
                     }
                 } else if let Some(b_w) = bw {
-                    !work_unchanged(sw, b_w, &tag_uid_remap)
+                    !work_unchanged(sw, b_w, &tag_uid_remap, &series_uid_remap)
                 } else {
                     true
                 };
@@ -1798,8 +2072,26 @@ pub fn three_way_merge_with_options(
         }
     }
 
-    let (works, auto_merged_duplicates) =
+    let (mut works, auto_merged_duplicates) =
         auto_unify_duplicate_works(raw_works, &mut tombstones, &mut uid_remap);
+
+    // Remap every surviving work's series_uid through series_uid_remap, and clear any
+    // dangling series_uid not present in surviving merged.series so SQLite FK checks never fail.
+    for work in works.values_mut() {
+        if let Some(ref s_uid) = work.series_uid {
+            let mapped = series_uid_remap
+                .get(s_uid)
+                .cloned()
+                .unwrap_or_else(|| s_uid.clone());
+            if series.contains_key(&mapped) {
+                work.series_uid = Some(mapped);
+            } else {
+                work.series_uid = None;
+                work.series_order = None;
+                work.series_label.clear();
+            }
+        }
+    }
 
     let mut event_chunk_index = BTreeMap::new();
     for (k, v) in local
@@ -1826,6 +2118,7 @@ pub fn three_way_merge_with_options(
     let mut merged = AggregateSnapshot {
         protocol_version: super::snapshot::SYNC_PROTOCOL_VERSION,
         db_schema_version: crate::db::schema::CURRENT_SCHEMA_VERSION,
+        series,
         works,
         tags,
         goals,
@@ -1934,11 +2227,36 @@ mod tests {
             cover_blob_sha256: None,
             character_count_target: 100_000,
             unit_count_target: 1,
+            series_uid: None,
+            series_order: None,
+            series_label: String::new(),
             extra_data: BTreeMap::new(),
             tag_uids: BTreeSet::new(),
             units: BTreeMap::new(),
             sessions: BTreeMap::new(),
             milestones: BTreeMap::new(),
+            created_at,
+            updated_at,
+            updated_by_device_id: device_id.to_string(),
+        }
+    }
+
+    fn sample_series(
+        uid: &str,
+        title: &str,
+        variant: &str,
+        created_at: i64,
+        updated_at: i64,
+        device_id: &str,
+    ) -> SeriesSnapshot {
+        SeriesSnapshot {
+            uid: uid.to_string(),
+            title: title.to_string(),
+            variant: variant.to_string(),
+            description: String::new(),
+            cover_blob_sha256: None,
+            unit_count_target: 0,
+            extra_data: BTreeMap::new(),
             created_at,
             updated_at,
             updated_by_device_id: device_id.to_string(),
@@ -2397,5 +2715,165 @@ mod tests {
             let idem = three_way_merge(Some(&base), &ab.merged, &ab.merged);
             prop_assert_eq!(&idem.merged, &ab.merged);
         }
+    }
+
+    #[test]
+    fn concurrent_offline_series_creation_unifies_and_remaps_work_series_uid() {
+        let mut local = empty_snap();
+        let mut ls = sample_series("ser_local", "Ascendance of a Bookworm", "", 200, 250, "devA");
+        ls.description = "Local desc".into();
+        ls.cover_blob_sha256 = Some("c".repeat(64));
+        local.series.insert("ser_local".into(), ls);
+        let mut lw = sample_work("w_local", "Bookworm Vol 1", "", 210, 260, "devA");
+        lw.series_uid = Some("ser_local".into());
+        lw.series_order = Some(1.0);
+        lw.series_label = "Vol 1".into();
+        local.works.insert("w_local".into(), lw);
+
+        let mut remote = empty_snap();
+        // Created earlier (100 < 200) -> ser_remote becomes canonical winner.
+        let mut rs = sample_series("ser_remote", "Ascendance of a Bookworm", "", 100, 220, "devB");
+        rs.unit_count_target = 33;
+        remote.series.insert("ser_remote".into(), rs);
+        let mut rw = sample_work("w_remote", "Bookworm Vol 2", "", 110, 230, "devB");
+        rw.series_uid = Some("ser_remote".into());
+        rw.series_order = Some(2.0);
+        rw.series_label = "Vol 2".into();
+        remote.works.insert("w_remote".into(), rw);
+
+        let ab = three_way_merge(None, &local, &remote);
+        let ba = three_way_merge(None, &remote, &local);
+        assert_eq!(ab.merged, ba.merged);
+        assert_eq!(ab.merged.series.len(), 1);
+        let canonical_s = ab.merged.series.get("ser_remote").expect("ser_remote wins");
+        assert_eq!(canonical_s.description, "Local desc");
+        assert_eq!(canonical_s.unit_count_target, 33);
+        assert!(ab.merged.cover_blobs.contains(&"c".repeat(64)));
+        assert!(ab.merged.sync_tombstones.contains_key("series:ser_local"));
+
+        // Both works now point to canonical ser_remote!
+        assert_eq!(
+            ab.merged.works["w_local"].series_uid.as_deref(),
+            Some("ser_remote")
+        );
+        assert_eq!(
+            ab.merged.works["w_remote"].series_uid.as_deref(),
+            Some("ser_remote")
+        );
+
+        // Materialize into real SQLite DB and verify PRAGMA foreign_key_check is clean.
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        crate::db::schema::initialize_or_migrate(&mut conn).unwrap();
+        crate::sync::snapshot::materialize_snapshot_to_db_conn_with_options(
+            &mut conn,
+            &ab.merged,
+            &EventChunkPayload::default(),
+            None,
+            true,
+            SyncSettingsOptions::default(),
+        )
+        .unwrap();
+        let fk_violations: usize = conn
+            .prepare("PRAGMA foreign_key_check;")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_violations, 0);
+    }
+
+    #[test]
+    fn concurrent_delete_series_vs_edit_work_clears_series_uid_and_materializes_fk_clean() {
+        let mut base = empty_snap();
+        let bs = sample_series("ser_1", "Monogatari", "", 100, 100, "devA");
+        base.series.insert("ser_1".into(), bs);
+        let mut bw = sample_work("w1", "Bakemonogatari", "", 100, 100, "devA");
+        bw.series_uid = Some("ser_1".into());
+        bw.series_order = Some(1.0);
+        bw.series_label = "1".into();
+        base.works.insert("w1".into(), bw);
+
+        // Device A deletes the series at ts=300 (and unlinks work at ts=300).
+        let mut dev_a = base.clone();
+        dev_a.series.remove("ser_1");
+        dev_a.sync_tombstones.insert(
+            "series:ser_1".into(),
+            TombstoneSnapshot {
+                entity_kind: "series".into(),
+                entity_uid: "ser_1".into(),
+                deleted_at: 300,
+                deleted_by_device_id: "devA".into(),
+            },
+        );
+        let aw = dev_a.works.get_mut("w1").unwrap();
+        aw.series_uid = None;
+        aw.series_order = None;
+        aw.series_label.clear();
+        aw.updated_at = 300;
+        aw.updated_by_device_id = "devA".into();
+
+        // Device B concurrently edits the work at ts=400 while still referencing ser_1.
+        let mut dev_b = base.clone();
+        let bw_mut = dev_b.works.get_mut("w1").unwrap();
+        bw_mut.description = "Edited on devB".into();
+        bw_mut.updated_at = 400;
+        bw_mut.updated_by_device_id = "devB".into();
+
+        let ab = three_way_merge(Some(&base), &dev_a, &dev_b);
+        let ba = three_way_merge(Some(&base), &dev_b, &dev_a);
+        assert_eq!(ab.merged, ba.merged);
+        assert!(ab.merged.series.is_empty());
+        assert_eq!(ab.merged.works["w1"].description, "Edited on devB");
+        assert_eq!(ab.merged.works["w1"].series_uid, None);
+        assert_eq!(ab.merged.works["w1"].series_order, None);
+        assert_eq!(ab.merged.works["w1"].series_label, "");
+
+        // Materialize into a SQLite DB that previously had ser_1 + w1, verify FK check passes.
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        crate::db::schema::initialize_or_migrate(&mut conn).unwrap();
+        crate::sync::snapshot::materialize_snapshot_to_db_conn_with_options(
+            &mut conn,
+            &base,
+            &EventChunkPayload::default(),
+            None,
+            true,
+            SyncSettingsOptions::default(),
+        )
+        .unwrap();
+        crate::sync::snapshot::materialize_snapshot_to_db_conn_with_options(
+            &mut conn,
+            &ab.merged,
+            &EventChunkPayload::default(),
+            None,
+            true,
+            SyncSettingsOptions::default(),
+        )
+        .unwrap();
+        let fk_violations: usize = conn
+            .prepare("PRAGMA foreign_key_check;")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_violations, 0);
+
+        // Also verify defensive sanitization if a malformed snapshot has a dangling series_uid.
+        let mut malformed = ab.merged.clone();
+        malformed.works.get_mut("w1").unwrap().series_uid = Some("nonexistent_series".into());
+        crate::sync::snapshot::materialize_snapshot_to_db_conn_with_options(
+            &mut conn,
+            &malformed,
+            &EventChunkPayload::default(),
+            None,
+            true,
+            SyncSettingsOptions::default(),
+        )
+        .unwrap();
+        let stored_series: Option<String> = conn
+            .query_row("SELECT series_uid FROM works WHERE uid = 'w1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored_series, None);
     }
 }

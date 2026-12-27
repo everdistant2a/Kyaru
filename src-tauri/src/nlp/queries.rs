@@ -12,6 +12,8 @@ pub struct LinguisticsQueryRequest {
     #[serde(default)]
     pub work_uid: Option<String>,
     #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
     pub min_lookups: Option<i64>,
     #[serde(default)]
     pub kanji_sort: Option<String>,
@@ -27,6 +29,13 @@ pub struct LinguisticsQueryRequest {
     pub include_anki: Option<bool>,
     #[serde(default)]
     pub include_lookup_density: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LinguisticsScope<'a> {
+    All,
+    Work(i64),
+    Series(&'a str),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,6 +220,19 @@ pub fn get_linguistics_snapshot(
         None
     };
 
+    let scope = if let Some(wid) = work_filter_id {
+        LinguisticsScope::Work(wid)
+    } else if let Some(suid) = req
+        .series_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        LinguisticsScope::Series(suid)
+    } else {
+        LinguisticsScope::All
+    };
+
     let min_lookups = req.min_lookups.unwrap_or(1).max(1);
     let kanji_sort = req.kanji_sort.as_deref().unwrap_or("frequency");
     let bucket_size = match req.novelty_bucket_chars.unwrap_or(10_000) {
@@ -232,55 +254,107 @@ pub fn get_linguistics_snapshot(
         total_lookups,
         total_mined,
         untokenized_events_count,
-    ) = if let Some(wid) = work_filter_id {
-        let (uw, wia): (i64, i64) = conn
-            .prepare_cached(
-                "SELECT COUNT(DISTINCT wo.word_id),
-                        COUNT(DISTINCT CASE WHEN w.in_anki = 1 THEN wo.word_id END)
-                 FROM word_occurrences wo
-                 JOIN reading_events re ON re.uid = wo.reading_event_uid
-                 JOIN words w ON w.id = wo.word_id
-                 WHERE re.work_id = ?1",
-            )?
-            .query_row(params![wid], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let uk: i64 = conn
-            .prepare_cached(
-                "SELECT COUNT(DISTINCT ko.kanji_id)
-                 FROM kanji_occurrences ko
-                 JOIN reading_events re ON re.uid = ko.reading_event_uid
-                 WHERE re.work_id = ?1",
-            )?
-            .query_row(params![wid], |r| r.get(0))?;
-        let tl: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM lookup_events WHERE work_id = ?1")?
-            .query_row(params![wid], |r| r.get(0))?;
-        let tm: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM mining_events WHERE work_id = ?1")?
-            .query_row(params![wid], |r| r.get(0))?;
-        let ue: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM reading_events WHERE work_id = ?1 AND tokenized = 0")?
-            .query_row(params![wid], |r| r.get(0))?;
-        (uw, uk, wia, tl, tm, ue)
-    } else {
-        let uw: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM words")?
-            .query_row([], |r| r.get(0))?;
-        let uk: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM kanji")?
-            .query_row([], |r| r.get(0))?;
-        let wia: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM words WHERE in_anki = 1")?
-            .query_row([], |r| r.get(0))?;
-        let tl: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM lookup_events")?
-            .query_row([], |r| r.get(0))?;
-        let tm: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM mining_events")?
-            .query_row([], |r| r.get(0))?;
-        let ue: i64 = conn
-            .prepare_cached("SELECT COUNT(*) FROM reading_events WHERE tokenized = 0")?
-            .query_row([], |r| r.get(0))?;
-        (uw, uk, wia, tl, tm, ue)
+    ) = match scope {
+        LinguisticsScope::Work(wid) => {
+            let (uw, wia): (i64, i64) = conn
+                .prepare_cached(
+                    "SELECT COUNT(DISTINCT wo.word_id),
+                            COUNT(DISTINCT CASE WHEN w.in_anki = 1 THEN wo.word_id END)
+                     FROM word_occurrences wo
+                     JOIN reading_events re ON re.uid = wo.reading_event_uid
+                     JOIN words w ON w.id = wo.word_id
+                     WHERE re.work_id = ?1",
+                )?
+                .query_row(params![wid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let uk: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(DISTINCT ko.kanji_id)
+                     FROM kanji_occurrences ko
+                     JOIN reading_events re ON re.uid = ko.reading_event_uid
+                     WHERE re.work_id = ?1",
+                )?
+                .query_row(params![wid], |r| r.get(0))?;
+            let tl: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM lookup_events WHERE work_id = ?1")?
+                .query_row(params![wid], |r| r.get(0))?;
+            let tm: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM mining_events WHERE work_id = ?1")?
+                .query_row(params![wid], |r| r.get(0))?;
+            let ue: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM reading_events WHERE work_id = ?1 AND tokenized = 0",
+                )?
+                .query_row(params![wid], |r| r.get(0))?;
+            (uw, uk, wia, tl, tm, ue)
+        }
+        LinguisticsScope::Series(suid) => {
+            let (uw, wia): (i64, i64) = conn
+                .prepare_cached(
+                    "SELECT COUNT(DISTINCT wo.word_id),
+                            COUNT(DISTINCT CASE WHEN w.in_anki = 1 THEN wo.word_id END)
+                     FROM word_occurrences wo
+                     JOIN reading_events re ON re.uid = wo.reading_event_uid
+                     JOIN works wk ON wk.id = re.work_id
+                     JOIN words w ON w.id = wo.word_id
+                     WHERE wk.series_uid = ?1",
+                )?
+                .query_row(params![suid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let uk: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(DISTINCT ko.kanji_id)
+                     FROM kanji_occurrences ko
+                     JOIN reading_events re ON re.uid = ko.reading_event_uid
+                     JOIN works wk ON wk.id = re.work_id
+                     WHERE wk.series_uid = ?1",
+                )?
+                .query_row(params![suid], |r| r.get(0))?;
+            let tl: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(*)
+                     FROM lookup_events le
+                     JOIN works wk ON wk.id = le.work_id
+                     WHERE wk.series_uid = ?1",
+                )?
+                .query_row(params![suid], |r| r.get(0))?;
+            let tm: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(*)
+                     FROM mining_events me
+                     JOIN works wk ON wk.id = me.work_id
+                     WHERE wk.series_uid = ?1",
+                )?
+                .query_row(params![suid], |r| r.get(0))?;
+            let ue: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(*)
+                     FROM reading_events re
+                     JOIN works wk ON wk.id = re.work_id
+                     WHERE wk.series_uid = ?1 AND re.tokenized = 0",
+                )?
+                .query_row(params![suid], |r| r.get(0))?;
+            (uw, uk, wia, tl, tm, ue)
+        }
+        LinguisticsScope::All => {
+            let uw: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM words")?
+                .query_row([], |r| r.get(0))?;
+            let uk: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM kanji")?
+                .query_row([], |r| r.get(0))?;
+            let wia: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM words WHERE in_anki = 1")?
+                .query_row([], |r| r.get(0))?;
+            let tl: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM lookup_events")?
+                .query_row([], |r| r.get(0))?;
+            let tm: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM mining_events")?
+                .query_row([], |r| r.get(0))?;
+            let ue: i64 = conn
+                .prepare_cached("SELECT COUNT(*) FROM reading_events WHERE tokenized = 0")?
+                .query_row([], |r| r.get(0))?;
+            (uw, uk, wia, tl, tm, ue)
+        }
     };
     let anki_synced_notes_count: i64 = conn
         .prepare_cached("SELECT COUNT(*) FROM anki_notes")?
@@ -297,55 +371,84 @@ pub fn get_linguistics_snapshot(
     let (post_mining_relookups, mined_words_with_lookups): (i64, i64) =
         if total_lookups == 0 || (total_mined == 0 && anki_synced_notes_count == 0) {
             (0, 0)
-        } else if let Some(wid) = work_filter_id {
-            conn.prepare_cached(
-                "WITH first_mine AS (
-                    SELECT word_id, MIN(mined_at) AS mined_at FROM (
-                        SELECT word_id, MIN(timestamp_ms) AS mined_at
-                        FROM mining_events
-                        WHERE word_id IS NOT NULL
-                        GROUP BY word_id
-                        UNION ALL
-                        SELECT wal.word_id, MIN(an.note_id) AS mined_at
-                        FROM word_anki_links wal
-                        JOIN anki_notes an ON an.note_id = wal.note_id
-                        WHERE an.note_id >= 946684800000
-                        GROUP BY wal.word_id
-                    )
-                    GROUP BY word_id
-                 )
-                 SELECT
-                   COALESCE(SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END), 0),
-                   COUNT(*)
-                 FROM lookup_events le
-                 JOIN first_mine fm ON fm.word_id = le.word_id
-                 WHERE le.work_id = ?1",
-            )?
-            .query_row(params![wid], |r| Ok((r.get(0)?, r.get(1)?)))?
         } else {
-            conn.prepare_cached(
-                "WITH first_mine AS (
-                    SELECT word_id, MIN(mined_at) AS mined_at FROM (
-                        SELECT word_id, MIN(timestamp_ms) AS mined_at
-                        FROM mining_events
-                        WHERE word_id IS NOT NULL
-                        GROUP BY word_id
-                        UNION ALL
-                        SELECT wal.word_id, MIN(an.note_id) AS mined_at
-                        FROM word_anki_links wal
-                        JOIN anki_notes an ON an.note_id = wal.note_id
-                        WHERE an.note_id >= 946684800000
-                        GROUP BY wal.word_id
-                    )
-                    GROUP BY word_id
-                 )
-                 SELECT
-                   COALESCE(SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END), 0),
-                   COUNT(*)
-                 FROM lookup_events le
-                 JOIN first_mine fm ON fm.word_id = le.word_id",
-            )?
-            .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            match scope {
+                LinguisticsScope::Work(wid) => conn
+                    .prepare_cached(
+                        "WITH first_mine AS (
+                            SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                                SELECT word_id, MIN(timestamp_ms) AS mined_at
+                                FROM mining_events
+                                WHERE word_id IS NOT NULL
+                                GROUP BY word_id
+                                UNION ALL
+                                SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                                FROM word_anki_links wal
+                                JOIN anki_notes an ON an.note_id = wal.note_id
+                                WHERE an.note_id >= 946684800000
+                                GROUP BY wal.word_id
+                            )
+                            GROUP BY word_id
+                         )
+                         SELECT
+                           COALESCE(SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END), 0),
+                           COUNT(*)
+                         FROM lookup_events le
+                         JOIN first_mine fm ON fm.word_id = le.word_id
+                         WHERE le.work_id = ?1",
+                    )?
+                    .query_row(params![wid], |r| Ok((r.get(0)?, r.get(1)?)))?,
+                LinguisticsScope::Series(suid) => conn
+                    .prepare_cached(
+                        "WITH first_mine AS (
+                            SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                                SELECT word_id, MIN(timestamp_ms) AS mined_at
+                                FROM mining_events
+                                WHERE word_id IS NOT NULL
+                                GROUP BY word_id
+                                UNION ALL
+                                SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                                FROM word_anki_links wal
+                                JOIN anki_notes an ON an.note_id = wal.note_id
+                                WHERE an.note_id >= 946684800000
+                                GROUP BY wal.word_id
+                            )
+                            GROUP BY word_id
+                         )
+                         SELECT
+                           COALESCE(SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END), 0),
+                           COUNT(*)
+                         FROM lookup_events le
+                         JOIN works wk ON wk.id = le.work_id
+                         JOIN first_mine fm ON fm.word_id = le.word_id
+                         WHERE wk.series_uid = ?1",
+                    )?
+                    .query_row(params![suid], |r| Ok((r.get(0)?, r.get(1)?)))?,
+                LinguisticsScope::All => conn
+                    .prepare_cached(
+                        "WITH first_mine AS (
+                            SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                                SELECT word_id, MIN(timestamp_ms) AS mined_at
+                                FROM mining_events
+                                WHERE word_id IS NOT NULL
+                                GROUP BY word_id
+                                UNION ALL
+                                SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                                FROM word_anki_links wal
+                                JOIN anki_notes an ON an.note_id = wal.note_id
+                                WHERE an.note_id >= 946684800000
+                                GROUP BY wal.word_id
+                            )
+                            GROUP BY word_id
+                         )
+                         SELECT
+                           COALESCE(SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END), 0),
+                           COUNT(*)
+                         FROM lookup_events le
+                         JOIN first_mine fm ON fm.word_id = le.word_id",
+                    )?
+                    .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?,
+            }
         };
     let post_mining_relookup_rate_pct = if mined_words_with_lookups > 0 {
         (post_mining_relookups as f64 / mined_words_with_lookups as f64) * 100.0
@@ -354,35 +457,35 @@ pub fn get_linguistics_snapshot(
     };
 
     let mining_candidates = if include_mining {
-        query_mining_candidates(conn, work_filter_id, min_lookups)?
+        query_mining_candidates(conn, scope, min_lookups)?
     } else {
         Vec::new()
     };
     let relookup_leeches = if include_anki {
-        query_relookup_leeches(conn, work_filter_id)?
+        query_relookup_leeches(conn, scope)?
     } else {
         Vec::new()
     };
     let kanji_grid = if include_kanji {
-        query_kanji_grid(conn, work_filter_id, kanji_sort)?
+        query_kanji_grid(conn, scope, kanji_sort)?
     } else {
         Vec::new()
     };
     let novelty_curve = if include_novelty {
-        query_novelty_curve(conn, work_filter_id, bucket_size)?
+        query_novelty_curve(conn, scope, bucket_size)?
     } else {
         Vec::new()
     };
     let lookup_density = if include_lookup_density {
-        query_daily_lookup_density(conn, work_filter_id)?
+        query_daily_lookup_density(conn, scope)?
     } else {
         Vec::new()
     };
     let (anki_total_retention, anki_retention_by_work, anki_retention_by_tag) = if include_anki {
         (
-            query_anki_total_retention(conn)?,
-            query_anki_retention_by_work(conn)?,
-            query_anki_retention_by_tag(conn)?,
+            query_anki_total_retention(conn, scope)?,
+            query_anki_retention_by_work(conn, scope)?,
+            query_anki_retention_by_tag(conn, scope)?,
         )
     } else {
         (AnkiTotalRetention::default(), Vec::new(), Vec::new())
@@ -412,7 +515,7 @@ pub fn get_linguistics_snapshot(
 
 fn query_mining_candidates(
     conn: &Connection,
-    work_filter_id: Option<i64>,
+    scope: LinguisticsScope<'_>,
     min_lookups: i64,
 ) -> Result<Vec<MiningCandidateRow>, DbError> {
     struct CandidateSeed {
@@ -427,37 +530,61 @@ fn query_mining_candidates(
         latest_lookup_ms: i64,
     }
 
-    let sql = if work_filter_id.is_some() {
-        "WITH work_lookups AS (
-            SELECT word_id, COUNT(*) AS w_lookups, MAX(timestamp_ms) AS max_ts
-            FROM lookup_events
-            WHERE word_id IS NOT NULL AND work_id = ?1
-            GROUP BY word_id
-         )
-         SELECT w.id, w.headword, w.reading, w.pos,
-                wl.w_lookups,
-                COALESCE(wsc.occurrence_count, 0),
-                wsc.active_global_rank,
-                wl.max_ts
-         FROM work_lookups wl
-         JOIN words w ON w.id = wl.word_id
-         LEFT JOIN word_stats_cache wsc ON wsc.word_id = w.id
-         WHERE w.in_anki = 0 AND wl.w_lookups >= ?2
-         ORDER BY (wl.w_lookups * 10.0 + CASE WHEN COALESCE(wsc.active_global_rank, 0) > 0 THEN 10000.0 / (wsc.active_global_rank + 100.0) ELSE 0.0 END) DESC,
-                  COALESCE(wsc.occurrence_count, 0) DESC
-         LIMIT 500"
-    } else {
-        "SELECT w.id, w.headword, w.reading, w.pos,
-                wsc.lookup_count,
-                wsc.occurrence_count,
-                wsc.active_global_rank,
-                0
-         FROM word_stats_cache wsc
-         JOIN words w ON w.id = wsc.word_id
-         WHERE w.in_anki = 0 AND wsc.lookup_count >= ?1
-         ORDER BY (wsc.lookup_count * 10.0 + CASE WHEN COALESCE(wsc.active_global_rank, 0) > 0 THEN 10000.0 / (wsc.active_global_rank + 100.0) ELSE 0.0 END) DESC,
-                  wsc.occurrence_count DESC
-         LIMIT 500"
+    let sql = match scope {
+        LinguisticsScope::Work(_) => {
+            "WITH work_lookups AS (
+                SELECT word_id, COUNT(*) AS w_lookups, MAX(timestamp_ms) AS max_ts
+                FROM lookup_events
+                WHERE word_id IS NOT NULL AND work_id = ?1
+                GROUP BY word_id
+             )
+             SELECT w.id, w.headword, w.reading, w.pos,
+                    wl.w_lookups,
+                    COALESCE(wsc.occurrence_count, 0),
+                    wsc.active_global_rank,
+                    wl.max_ts
+             FROM work_lookups wl
+             JOIN words w ON w.id = wl.word_id
+             LEFT JOIN word_stats_cache wsc ON wsc.word_id = w.id
+             WHERE w.in_anki = 0 AND wl.w_lookups >= ?2
+             ORDER BY (wl.w_lookups * 10.0 + CASE WHEN COALESCE(wsc.active_global_rank, 0) > 0 THEN 10000.0 / (wsc.active_global_rank + 100.0) ELSE 0.0 END) DESC,
+                      COALESCE(wsc.occurrence_count, 0) DESC
+             LIMIT 500"
+        }
+        LinguisticsScope::Series(_) => {
+            "WITH series_lookups AS (
+                SELECT le.word_id, COUNT(*) AS w_lookups, MAX(le.timestamp_ms) AS max_ts
+                FROM lookup_events le
+                JOIN works wk ON wk.id = le.work_id
+                WHERE le.word_id IS NOT NULL AND wk.series_uid = ?1
+                GROUP BY le.word_id
+             )
+             SELECT w.id, w.headword, w.reading, w.pos,
+                    sl.w_lookups,
+                    COALESCE(wsc.occurrence_count, 0),
+                    wsc.active_global_rank,
+                    sl.max_ts
+             FROM series_lookups sl
+             JOIN words w ON w.id = sl.word_id
+             LEFT JOIN word_stats_cache wsc ON wsc.word_id = w.id
+             WHERE w.in_anki = 0 AND sl.w_lookups >= ?2
+             ORDER BY (sl.w_lookups * 10.0 + CASE WHEN COALESCE(wsc.active_global_rank, 0) > 0 THEN 10000.0 / (wsc.active_global_rank + 100.0) ELSE 0.0 END) DESC,
+                      COALESCE(wsc.occurrence_count, 0) DESC
+             LIMIT 500"
+        }
+        LinguisticsScope::All => {
+            "SELECT w.id, w.headword, w.reading, w.pos,
+                    wsc.lookup_count,
+                    wsc.occurrence_count,
+                    wsc.active_global_rank,
+                    0
+             FROM word_stats_cache wsc
+             JOIN words w ON w.id = wsc.word_id
+             WHERE w.in_anki = 0 AND wsc.lookup_count >= ?1
+             ORDER BY (wsc.lookup_count * 10.0 + CASE WHEN COALESCE(wsc.active_global_rank, 0) > 0 THEN 10000.0 / (wsc.active_global_rank + 100.0) ELSE 0.0 END) DESC,
+                      wsc.occurrence_count DESC
+             LIMIT 500"
+        }
     };
 
     let mut seeds = Vec::new();
@@ -485,15 +612,24 @@ fn query_mining_candidates(
         })
     };
 
-    if let Some(wid) = work_filter_id {
-        let rows = stmt.query_map(params![wid, min_lookups], &mut map_row)?;
-        for r in rows {
-            seeds.push(r?);
+    match scope {
+        LinguisticsScope::Work(wid) => {
+            let rows = stmt.query_map(params![wid, min_lookups], &mut map_row)?;
+            for r in rows {
+                seeds.push(r?);
+            }
         }
-    } else {
-        let rows = stmt.query_map(params![min_lookups], &mut map_row)?;
-        for r in rows {
-            seeds.push(r?);
+        LinguisticsScope::Series(suid) => {
+            let rows = stmt.query_map(params![suid, min_lookups], &mut map_row)?;
+            for r in rows {
+                seeds.push(r?);
+            }
+        }
+        LinguisticsScope::All => {
+            let rows = stmt.query_map(params![min_lookups], &mut map_row)?;
+            for r in rows {
+                seeds.push(r?);
+            }
         }
     }
 
@@ -505,69 +641,106 @@ fn query_mining_candidates(
     seeds.truncate(100);
 
     let mut out = Vec::with_capacity(seeds.len());
-    if let Some(wid) = work_filter_id {
-        let work_title: String = conn
-            .prepare_cached("SELECT title FROM works WHERE id = ?1")?
-            .query_row(params![wid], |r| r.get(0))
-            .optional()?
-            .unwrap_or_default();
-        let mut ctx_stmt = conn.prepare_cached(
-            "SELECT le.context_sentence
-             FROM lookup_events le
-             WHERE le.work_id = ?1 AND le.word_id = ?2
-             ORDER BY le.timestamp_ms DESC
-             LIMIT 1",
-        )?;
-        for s in seeds {
-            let context_sentence: String = ctx_stmt
-                .query_row(params![wid, s.word_id], |r| r.get(0))
+    match scope {
+        LinguisticsScope::Work(wid) => {
+            let work_title: String = conn
+                .prepare_cached("SELECT title FROM works WHERE id = ?1")?
+                .query_row(params![wid], |r| r.get(0))
                 .optional()?
                 .unwrap_or_default();
-            out.push(MiningCandidateRow {
-                headword: s.headword,
-                reading: s.reading,
-                pos: s.pos,
-                lookup_count: s.lookup_count,
-                occurrence_count: s.occurrence_count,
-                active_global_rank: s.active_global_rank,
-                composite_score: s.composite_score,
-                context_sentence,
-                latest_work_title: work_title.clone(),
-                latest_lookup_ms: s.latest_lookup_ms,
-            });
+            let mut ctx_stmt = conn.prepare_cached(
+                "SELECT le.context_sentence
+                 FROM lookup_events le
+                 WHERE le.work_id = ?1 AND le.word_id = ?2
+                 ORDER BY le.timestamp_ms DESC
+                 LIMIT 1",
+            )?;
+            for s in seeds {
+                let context_sentence: String = ctx_stmt
+                    .query_row(params![wid, s.word_id], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or_default();
+                out.push(MiningCandidateRow {
+                    headword: s.headword,
+                    reading: s.reading,
+                    pos: s.pos,
+                    lookup_count: s.lookup_count,
+                    occurrence_count: s.occurrence_count,
+                    active_global_rank: s.active_global_rank,
+                    composite_score: s.composite_score,
+                    context_sentence,
+                    latest_work_title: work_title.clone(),
+                    latest_lookup_ms: s.latest_lookup_ms,
+                });
+            }
         }
-    } else {
-        let mut latest_stmt = conn.prepare_cached(
-            "SELECT le.context_sentence, COALESCE(wk.title, ''), le.timestamp_ms
-             FROM lookup_events le
-             LEFT JOIN works wk ON wk.id = le.work_id
-             WHERE le.word_id = ?1
-             ORDER BY le.timestamp_ms DESC
-             LIMIT 1",
-        )?;
-        for s in seeds {
-            let (context_sentence, latest_work_title, latest_lookup_ms) = latest_stmt
-                .query_row(params![s.word_id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                })
-                .optional()?
-                .unwrap_or_else(|| (String::new(), String::new(), 0));
-            out.push(MiningCandidateRow {
-                headword: s.headword,
-                reading: s.reading,
-                pos: s.pos,
-                lookup_count: s.lookup_count,
-                occurrence_count: s.occurrence_count,
-                active_global_rank: s.active_global_rank,
-                composite_score: s.composite_score,
-                context_sentence,
-                latest_work_title,
-                latest_lookup_ms,
-            });
+        LinguisticsScope::Series(suid) => {
+            let mut latest_stmt = conn.prepare_cached(
+                "SELECT le.context_sentence, COALESCE(wk.title, ''), le.timestamp_ms
+                 FROM lookup_events le
+                 JOIN works wk ON wk.id = le.work_id
+                 WHERE wk.series_uid = ?1 AND le.word_id = ?2
+                 ORDER BY le.timestamp_ms DESC
+                 LIMIT 1",
+            )?;
+            for s in seeds {
+                let (context_sentence, latest_work_title, latest_lookup_ms) = latest_stmt
+                    .query_row(params![suid, s.word_id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .optional()?
+                    .unwrap_or_else(|| (String::new(), String::new(), s.latest_lookup_ms));
+                out.push(MiningCandidateRow {
+                    headword: s.headword,
+                    reading: s.reading,
+                    pos: s.pos,
+                    lookup_count: s.lookup_count,
+                    occurrence_count: s.occurrence_count,
+                    active_global_rank: s.active_global_rank,
+                    composite_score: s.composite_score,
+                    context_sentence,
+                    latest_work_title,
+                    latest_lookup_ms,
+                });
+            }
+        }
+        LinguisticsScope::All => {
+            let mut latest_stmt = conn.prepare_cached(
+                "SELECT le.context_sentence, COALESCE(wk.title, ''), le.timestamp_ms
+                 FROM lookup_events le
+                 LEFT JOIN works wk ON wk.id = le.work_id
+                 WHERE le.word_id = ?1
+                 ORDER BY le.timestamp_ms DESC
+                 LIMIT 1",
+            )?;
+            for s in seeds {
+                let (context_sentence, latest_work_title, latest_lookup_ms) = latest_stmt
+                    .query_row(params![s.word_id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .optional()?
+                    .unwrap_or_else(|| (String::new(), String::new(), 0));
+                out.push(MiningCandidateRow {
+                    headword: s.headword,
+                    reading: s.reading,
+                    pos: s.pos,
+                    lookup_count: s.lookup_count,
+                    occurrence_count: s.occurrence_count,
+                    active_global_rank: s.active_global_rank,
+                    composite_score: s.composite_score,
+                    context_sentence,
+                    latest_work_title,
+                    latest_lookup_ms,
+                });
+            }
         }
     }
 
@@ -576,78 +749,118 @@ fn query_mining_candidates(
 
 fn query_relookup_leeches(
     conn: &Connection,
-    work_filter_id: Option<i64>,
+    scope: LinguisticsScope<'_>,
 ) -> Result<Vec<AnkiRelookupLeech>, DbError> {
-    let sql = if work_filter_id.is_some() {
-        "WITH first_mine AS (
-            SELECT word_id, MIN(mined_at) AS mined_at FROM (
-                SELECT word_id, MIN(timestamp_ms) AS mined_at
-                FROM mining_events
-                WHERE word_id IS NOT NULL
+    let sql = match scope {
+        LinguisticsScope::Work(_) => {
+            "WITH first_mine AS (
+                SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                    SELECT word_id, MIN(timestamp_ms) AS mined_at
+                    FROM mining_events
+                    WHERE word_id IS NOT NULL
+                    GROUP BY word_id
+                    UNION ALL
+                    SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                    FROM word_anki_links wal
+                    JOIN anki_notes an ON an.note_id = wal.note_id
+                    WHERE an.note_id >= 946684800000
+                    GROUP BY wal.word_id
+                )
                 GROUP BY word_id
-                UNION ALL
-                SELECT wal.word_id, MIN(an.note_id) AS mined_at
-                FROM word_anki_links wal
-                JOIN anki_notes an ON an.note_id = wal.note_id
-                WHERE an.note_id >= 946684800000
-                GROUP BY wal.word_id
-            )
-            GROUP BY word_id
-         )
-         SELECT w.headword, w.reading,
-                SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END) AS relookups,
-                COUNT(*) AS total_lookups,
-                COALESCE((SELECT MAX(ac.interval_days) FROM word_anki_links wal
-                          JOIN anki_cards ac ON ac.note_id = wal.note_id
-                          WHERE wal.word_id = w.id), 0),
-                COALESCE((SELECT SUM(ac.lapses) FROM word_anki_links wal
-                          JOIN anki_cards ac ON ac.note_id = wal.note_id
-                          WHERE wal.word_id = w.id), 0),
-                COALESCE((SELECT le2.context_sentence FROM lookup_events le2
-                          WHERE le2.word_id = w.id ORDER BY le2.timestamp_ms DESC LIMIT 1), '')
-         FROM lookup_events le
-         JOIN first_mine fm ON fm.word_id = le.word_id
-         JOIN words w ON w.id = le.word_id
-         WHERE w.in_anki = 1 AND le.work_id = ?1
-         GROUP BY w.id
-         HAVING relookups > 0
-         ORDER BY relookups DESC, total_lookups DESC
-         LIMIT 50"
-    } else {
-        "WITH first_mine AS (
-            SELECT word_id, MIN(mined_at) AS mined_at FROM (
-                SELECT word_id, MIN(timestamp_ms) AS mined_at
-                FROM mining_events
-                WHERE word_id IS NOT NULL
+             )
+             SELECT w.headword, w.reading,
+                    SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END) AS relookups,
+                    COUNT(*) AS total_lookups,
+                    COALESCE((SELECT MAX(ac.interval_days) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT SUM(ac.lapses) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT le2.context_sentence FROM lookup_events le2
+                              WHERE le2.word_id = w.id ORDER BY le2.timestamp_ms DESC LIMIT 1), '')
+             FROM lookup_events le
+             JOIN first_mine fm ON fm.word_id = le.word_id
+             JOIN words w ON w.id = le.word_id
+             WHERE w.in_anki = 1 AND le.work_id = ?1
+             GROUP BY w.id
+             HAVING relookups > 0
+             ORDER BY relookups DESC, total_lookups DESC
+             LIMIT 50"
+        }
+        LinguisticsScope::Series(_) => {
+            "WITH first_mine AS (
+                SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                    SELECT word_id, MIN(timestamp_ms) AS mined_at
+                    FROM mining_events
+                    WHERE word_id IS NOT NULL
+                    GROUP BY word_id
+                    UNION ALL
+                    SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                    FROM word_anki_links wal
+                    JOIN anki_notes an ON an.note_id = wal.note_id
+                    WHERE an.note_id >= 946684800000
+                    GROUP BY wal.word_id
+                )
                 GROUP BY word_id
-                UNION ALL
-                SELECT wal.word_id, MIN(an.note_id) AS mined_at
-                FROM word_anki_links wal
-                JOIN anki_notes an ON an.note_id = wal.note_id
-                WHERE an.note_id >= 946684800000
-                GROUP BY wal.word_id
-            )
-            GROUP BY word_id
-         )
-         SELECT w.headword, w.reading,
-                SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END) AS relookups,
-                COUNT(*) AS total_lookups,
-                COALESCE((SELECT MAX(ac.interval_days) FROM word_anki_links wal
-                          JOIN anki_cards ac ON ac.note_id = wal.note_id
-                          WHERE wal.word_id = w.id), 0),
-                COALESCE((SELECT SUM(ac.lapses) FROM word_anki_links wal
-                          JOIN anki_cards ac ON ac.note_id = wal.note_id
-                          WHERE wal.word_id = w.id), 0),
-                COALESCE((SELECT le2.context_sentence FROM lookup_events le2
-                          WHERE le2.word_id = w.id ORDER BY le2.timestamp_ms DESC LIMIT 1), '')
-         FROM lookup_events le
-         JOIN first_mine fm ON fm.word_id = le.word_id
-         JOIN words w ON w.id = le.word_id
-         WHERE w.in_anki = 1
-         GROUP BY w.id
-         HAVING relookups > 0
-         ORDER BY relookups DESC, total_lookups DESC
-         LIMIT 50"
+             )
+             SELECT w.headword, w.reading,
+                    SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END) AS relookups,
+                    COUNT(*) AS total_lookups,
+                    COALESCE((SELECT MAX(ac.interval_days) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT SUM(ac.lapses) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT le2.context_sentence FROM lookup_events le2
+                              WHERE le2.word_id = w.id ORDER BY le2.timestamp_ms DESC LIMIT 1), '')
+             FROM lookup_events le
+             JOIN works wk ON wk.id = le.work_id
+             JOIN first_mine fm ON fm.word_id = le.word_id
+             JOIN words w ON w.id = le.word_id
+             WHERE w.in_anki = 1 AND wk.series_uid = ?1
+             GROUP BY w.id
+             HAVING relookups > 0
+             ORDER BY relookups DESC, total_lookups DESC
+             LIMIT 50"
+        }
+        LinguisticsScope::All => {
+            "WITH first_mine AS (
+                SELECT word_id, MIN(mined_at) AS mined_at FROM (
+                    SELECT word_id, MIN(timestamp_ms) AS mined_at
+                    FROM mining_events
+                    WHERE word_id IS NOT NULL
+                    GROUP BY word_id
+                    UNION ALL
+                    SELECT wal.word_id, MIN(an.note_id) AS mined_at
+                    FROM word_anki_links wal
+                    JOIN anki_notes an ON an.note_id = wal.note_id
+                    WHERE an.note_id >= 946684800000
+                    GROUP BY wal.word_id
+                )
+                GROUP BY word_id
+             )
+             SELECT w.headword, w.reading,
+                    SUM(CASE WHEN le.timestamp_ms > fm.mined_at THEN 1 ELSE 0 END) AS relookups,
+                    COUNT(*) AS total_lookups,
+                    COALESCE((SELECT MAX(ac.interval_days) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT SUM(ac.lapses) FROM word_anki_links wal
+                              JOIN anki_cards ac ON ac.note_id = wal.note_id
+                              WHERE wal.word_id = w.id), 0),
+                    COALESCE((SELECT le2.context_sentence FROM lookup_events le2
+                              WHERE le2.word_id = w.id ORDER BY le2.timestamp_ms DESC LIMIT 1), '')
+             FROM lookup_events le
+             JOIN first_mine fm ON fm.word_id = le.word_id
+             JOIN words w ON w.id = le.word_id
+             WHERE w.in_anki = 1
+             GROUP BY w.id
+             HAVING relookups > 0
+             ORDER BY relookups DESC, total_lookups DESC
+             LIMIT 50"
+        }
     };
 
     let mut stmt = conn.prepare_cached(sql)?;
@@ -664,15 +877,24 @@ fn query_relookup_leeches(
     };
 
     let mut out = Vec::new();
-    if let Some(wid) = work_filter_id {
-        let rows = stmt.query_map(params![wid], &mut map_row)?;
-        for r in rows {
-            out.push(r?);
+    match scope {
+        LinguisticsScope::Work(wid) => {
+            let rows = stmt.query_map(params![wid], &mut map_row)?;
+            for r in rows {
+                out.push(r?);
+            }
         }
-    } else {
-        let rows = stmt.query_map([], &mut map_row)?;
-        for r in rows {
-            out.push(r?);
+        LinguisticsScope::Series(suid) => {
+            let rows = stmt.query_map(params![suid], &mut map_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        LinguisticsScope::All => {
+            let rows = stmt.query_map([], &mut map_row)?;
+            for r in rows {
+                out.push(r?);
+            }
         }
     }
     Ok(out)
@@ -680,7 +902,7 @@ fn query_relookup_leeches(
 
 fn query_kanji_grid(
     conn: &Connection,
-    work_filter_id: Option<i64>,
+    scope: LinguisticsScope<'_>,
     sort_preset: &str,
 ) -> Result<Vec<KanjiGridCell>, DbError> {
     // Precompute kanji maturity from linked words in Anki.
@@ -708,18 +930,30 @@ fn query_kanji_grid(
         }
     }
 
-    let sql = if work_filter_id.is_some() {
-        "SELECT k.character, COALESCE(SUM(ko.occurrence_count), 0) AS freq
-         FROM kanji k
-         JOIN kanji_occurrences ko ON ko.kanji_id = k.id
-         JOIN reading_events re ON re.uid = ko.reading_event_uid
-         WHERE re.work_id = ?1
-         GROUP BY k.id"
-    } else {
-        "SELECT k.character, COALESCE(SUM(ko.occurrence_count), 0) AS freq
-         FROM kanji k
-         JOIN kanji_occurrences ko ON ko.kanji_id = k.id
-         GROUP BY k.id"
+    let sql = match scope {
+        LinguisticsScope::Work(_) => {
+            "SELECT k.character, COALESCE(SUM(ko.occurrence_count), 0) AS freq
+             FROM kanji k
+             JOIN kanji_occurrences ko ON ko.kanji_id = k.id
+             JOIN reading_events re ON re.uid = ko.reading_event_uid
+             WHERE re.work_id = ?1
+             GROUP BY k.id"
+        }
+        LinguisticsScope::Series(_) => {
+            "SELECT k.character, COALESCE(SUM(ko.occurrence_count), 0) AS freq
+             FROM kanji k
+             JOIN kanji_occurrences ko ON ko.kanji_id = k.id
+             JOIN reading_events re ON re.uid = ko.reading_event_uid
+             JOIN works wk ON wk.id = re.work_id
+             WHERE wk.series_uid = ?1
+             GROUP BY k.id"
+        }
+        LinguisticsScope::All => {
+            "SELECT k.character, COALESCE(SUM(ko.occurrence_count), 0) AS freq
+             FROM kanji k
+             JOIN kanji_occurrences ko ON ko.kanji_id = k.id
+             GROUP BY k.id"
+        }
     };
 
     let mut stmt = conn.prepare_cached(sql)?;
@@ -735,15 +969,24 @@ fn query_kanji_grid(
         Ok(())
     };
 
-    if let Some(wid) = work_filter_id {
-        let rows = stmt.query_map(params![wid], &mut push_row)?;
-        for r in rows {
-            r?;
+    match scope {
+        LinguisticsScope::Work(wid) => {
+            let rows = stmt.query_map(params![wid], &mut push_row)?;
+            for r in rows {
+                r?;
+            }
         }
-    } else {
-        let rows = stmt.query_map([], &mut push_row)?;
-        for r in rows {
-            r?;
+        LinguisticsScope::Series(suid) => {
+            let rows = stmt.query_map(params![suid], &mut push_row)?;
+            for r in rows {
+                r?;
+            }
+        }
+        LinguisticsScope::All => {
+            let rows = stmt.query_map([], &mut push_row)?;
+            for r in rows {
+                r?;
+            }
         }
     }
 
@@ -828,70 +1071,109 @@ fn query_kanji_grid(
 
 fn query_novelty_curve(
     conn: &Connection,
-    work_filter_id: Option<i64>,
+    scope: LinguisticsScope<'_>,
     bucket_size: i64,
 ) -> Result<Vec<NoveltyBucketPoint>, DbError> {
     // Compute each unique word's earliest (timestamp_ms, reading_events.id) directly in SQL
     // so only ~1 row per unique word crosses FFI instead of millions of word_occurrences rows.
-    let first_occ_sql = if work_filter_id.is_some() {
-        "SELECT re.timestamp_ms AS first_ts,
-                re.id AS first_re_id,
-                MIN(
-                    CASE WHEN re.timestamp_ms < 0
-                         THEN '0' || printf('%019d', re.timestamp_ms + 9223372036854775807)
-                         ELSE '1' || printf('%019d', re.timestamp_ms)
-                    END || ':' || printf('%019d', re.id)
-                ) AS _min_key
-         FROM reading_events re
-         JOIN word_occurrences wo ON wo.reading_event_uid = re.uid
-         WHERE re.work_id = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
-         GROUP BY wo.word_id"
-    } else {
-        "SELECT re.timestamp_ms AS first_ts,
-                re.id AS first_re_id,
-                MIN(
-                    CASE WHEN re.timestamp_ms < 0
-                         THEN '0' || printf('%019d', re.timestamp_ms + 9223372036854775807)
-                         ELSE '1' || printf('%019d', re.timestamp_ms)
-                    END || ':' || printf('%019d', re.id)
-                ) AS _min_key
-         FROM word_occurrences wo
-         JOIN reading_events re ON re.uid = wo.reading_event_uid
-         WHERE re.tokenized = 1 AND re.cleaned_char_count > 0
-         GROUP BY wo.word_id"
+    let first_occ_sql = match scope {
+        LinguisticsScope::Work(_) => {
+            "SELECT re.timestamp_ms AS first_ts,
+                    re.id AS first_re_id,
+                    MIN(
+                        CASE WHEN re.timestamp_ms < 0
+                             THEN '0' || printf('%019d', re.timestamp_ms + 9223372036854775807)
+                             ELSE '1' || printf('%019d', re.timestamp_ms)
+                        END || ':' || printf('%019d', re.id)
+                    ) AS _min_key
+             FROM reading_events re
+             JOIN word_occurrences wo ON wo.reading_event_uid = re.uid
+             WHERE re.work_id = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
+             GROUP BY wo.word_id"
+        }
+        LinguisticsScope::Series(_) => {
+            "SELECT re.timestamp_ms AS first_ts,
+                    re.id AS first_re_id,
+                    MIN(
+                        CASE WHEN re.timestamp_ms < 0
+                             THEN '0' || printf('%019d', re.timestamp_ms + 9223372036854775807)
+                             ELSE '1' || printf('%019d', re.timestamp_ms)
+                        END || ':' || printf('%019d', re.id)
+                    ) AS _min_key
+             FROM reading_events re
+             JOIN works wk ON wk.id = re.work_id
+             JOIN word_occurrences wo ON wo.reading_event_uid = re.uid
+             WHERE wk.series_uid = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
+             GROUP BY wo.word_id"
+        }
+        LinguisticsScope::All => {
+            "SELECT re.timestamp_ms AS first_ts,
+                    re.id AS first_re_id,
+                    MIN(
+                        CASE WHEN re.timestamp_ms < 0
+                             THEN '0' || printf('%019d', re.timestamp_ms + 9223372036854775807)
+                             ELSE '1' || printf('%019d', re.timestamp_ms)
+                        END || ':' || printf('%019d', re.id)
+                    ) AS _min_key
+             FROM word_occurrences wo
+             JOIN reading_events re ON re.uid = wo.reading_event_uid
+             WHERE re.tokenized = 1 AND re.cleaned_char_count > 0
+             GROUP BY wo.word_id"
+        }
     };
 
     let mut first_occurrences: Vec<(i64, i64)> = Vec::new();
     {
         let mut fo_stmt = conn.prepare_cached(first_occ_sql)?;
-        if let Some(wid) = work_filter_id {
-            let rows = fo_stmt.query_map(params![wid], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-            })?;
-            for r in rows {
-                first_occurrences.push(r?);
+        match scope {
+            LinguisticsScope::Work(wid) => {
+                let rows = fo_stmt.query_map(params![wid], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?;
+                for r in rows {
+                    first_occurrences.push(r?);
+                }
             }
-        } else {
-            let rows = fo_stmt.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-            })?;
-            for r in rows {
-                first_occurrences.push(r?);
+            LinguisticsScope::Series(suid) => {
+                let rows = fo_stmt.query_map(params![suid], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?;
+                for r in rows {
+                    first_occurrences.push(r?);
+                }
+            }
+            LinguisticsScope::All => {
+                let rows = fo_stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })?;
+                for r in rows {
+                    first_occurrences.push(r?);
+                }
             }
         }
     }
     first_occurrences.sort_unstable();
 
-    let ev_sql = if work_filter_id.is_some() {
-        "SELECT re.timestamp_ms, re.id, re.cleaned_char_count
-         FROM reading_events re
-         WHERE re.work_id = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
-         ORDER BY re.timestamp_ms ASC, re.id ASC"
-    } else {
-        "SELECT re.timestamp_ms, re.id, re.cleaned_char_count
-         FROM reading_events re
-         WHERE re.tokenized = 1 AND re.cleaned_char_count > 0
-         ORDER BY re.timestamp_ms ASC, re.id ASC"
+    let ev_sql = match scope {
+        LinguisticsScope::Work(_) => {
+            "SELECT re.timestamp_ms, re.id, re.cleaned_char_count
+             FROM reading_events re
+             WHERE re.work_id = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
+             ORDER BY re.timestamp_ms ASC, re.id ASC"
+        }
+        LinguisticsScope::Series(_) => {
+            "SELECT re.timestamp_ms, re.id, re.cleaned_char_count
+             FROM reading_events re
+             JOIN works wk ON wk.id = re.work_id
+             WHERE wk.series_uid = ?1 AND re.tokenized = 1 AND re.cleaned_char_count > 0
+             ORDER BY re.timestamp_ms ASC, re.id ASC"
+        }
+        LinguisticsScope::All => {
+            "SELECT re.timestamp_ms, re.id, re.cleaned_char_count
+             FROM reading_events re
+             WHERE re.tokenized = 1 AND re.cleaned_char_count > 0
+             ORDER BY re.timestamp_ms ASC, re.id ASC"
+        }
     };
 
     let mut bucket_new_words: Vec<i64> = Vec::new();
@@ -927,15 +1209,24 @@ fn query_novelty_curve(
             Ok(())
         };
 
-        if let Some(wid) = work_filter_id {
-            let rows = ev_stmt.query_map(params![wid], &mut process_event)?;
-            for r in rows {
-                r?;
+        match scope {
+            LinguisticsScope::Work(wid) => {
+                let rows = ev_stmt.query_map(params![wid], &mut process_event)?;
+                for r in rows {
+                    r?;
+                }
             }
-        } else {
-            let rows = ev_stmt.query_map([], &mut process_event)?;
-            for r in rows {
-                r?;
+            LinguisticsScope::Series(suid) => {
+                let rows = ev_stmt.query_map(params![suid], &mut process_event)?;
+                for r in rows {
+                    r?;
+                }
+            }
+            LinguisticsScope::All => {
+                let rows = ev_stmt.query_map([], &mut process_event)?;
+                for r in rows {
+                    r?;
+                }
             }
         }
     }
@@ -991,58 +1282,89 @@ fn query_novelty_curve(
 
 fn query_daily_lookup_density(
     conn: &Connection,
-    work_filter_id: Option<i64>,
+    scope: LinguisticsScope<'_>,
 ) -> Result<Vec<DailyLookupDensityPoint>, DbError> {
     // Cap to the 60 most recent active dates directly in SQL instead of scanning all-time history.
-    let cutoff_date: Option<String> = if let Some(wid) = work_filter_id {
-        let mut d_stmt = conn.prepare_cached(
-            "SELECT MIN(d) FROM (
-                SELECT d FROM (
+    let cutoff_date: Option<String> = match scope {
+        LinguisticsScope::Work(wid) => {
+            let mut d_stmt = conn.prepare_cached(
+                "SELECT MIN(d) FROM (
                     SELECT d FROM (
-                        SELECT DISTINCT logical_date AS d
-                        FROM lookup_events
-                        WHERE work_id = ?1
-                        ORDER BY logical_date DESC
-                        LIMIT 60
+                        SELECT d FROM (
+                            SELECT DISTINCT logical_date AS d
+                            FROM lookup_events
+                            WHERE work_id = ?1
+                            ORDER BY logical_date DESC
+                            LIMIT 60
+                        )
+                        UNION
+                        SELECT d FROM (
+                            SELECT DISTINCT anchor_date AS d
+                            FROM sessions
+                            WHERE date_precision = 'day' AND work_id = ?1
+                            ORDER BY anchor_date DESC
+                            LIMIT 60
+                        )
                     )
-                    UNION
+                    ORDER BY d DESC
+                    LIMIT 60
+                 )",
+            )?;
+            d_stmt.query_row(params![wid], |r| r.get(0))?
+        }
+        LinguisticsScope::Series(suid) => {
+            let mut d_stmt = conn.prepare_cached(
+                "SELECT MIN(d) FROM (
                     SELECT d FROM (
-                        SELECT DISTINCT anchor_date AS d
-                        FROM sessions
-                        WHERE date_precision = 'day' AND work_id = ?1
-                        ORDER BY anchor_date DESC
-                        LIMIT 60
+                        SELECT d FROM (
+                            SELECT DISTINCT le.logical_date AS d
+                            FROM lookup_events le
+                            JOIN works wk ON wk.id = le.work_id
+                            WHERE wk.series_uid = ?1
+                            ORDER BY le.logical_date DESC
+                            LIMIT 60
+                        )
+                        UNION
+                        SELECT d FROM (
+                            SELECT DISTINCT s.anchor_date AS d
+                            FROM sessions s
+                            JOIN works wk ON wk.id = s.work_id
+                            WHERE s.date_precision = 'day' AND wk.series_uid = ?1
+                            ORDER BY s.anchor_date DESC
+                            LIMIT 60
+                        )
                     )
-                )
-                ORDER BY d DESC
-                LIMIT 60
-             )",
-        )?;
-        d_stmt.query_row(params![wid], |r| r.get(0))?
-    } else {
-        let mut d_stmt = conn.prepare_cached(
-            "SELECT MIN(d) FROM (
-                SELECT d FROM (
+                    ORDER BY d DESC
+                    LIMIT 60
+                 )",
+            )?;
+            d_stmt.query_row(params![suid], |r| r.get(0))?
+        }
+        LinguisticsScope::All => {
+            let mut d_stmt = conn.prepare_cached(
+                "SELECT MIN(d) FROM (
                     SELECT d FROM (
-                        SELECT DISTINCT logical_date AS d
-                        FROM lookup_events
-                        ORDER BY logical_date DESC
-                        LIMIT 60
+                        SELECT d FROM (
+                            SELECT DISTINCT logical_date AS d
+                            FROM lookup_events
+                            ORDER BY logical_date DESC
+                            LIMIT 60
+                        )
+                        UNION
+                        SELECT d FROM (
+                            SELECT DISTINCT anchor_date AS d
+                            FROM sessions
+                            WHERE date_precision = 'day'
+                            ORDER BY anchor_date DESC
+                            LIMIT 60
+                        )
                     )
-                    UNION
-                    SELECT d FROM (
-                        SELECT DISTINCT anchor_date AS d
-                        FROM sessions
-                        WHERE date_precision = 'day'
-                        ORDER BY anchor_date DESC
-                        LIMIT 60
-                    )
-                )
-                ORDER BY d DESC
-                LIMIT 60
-             )",
-        )?;
-        d_stmt.query_row([], |r| r.get(0))?
+                    ORDER BY d DESC
+                    LIMIT 60
+                 )",
+            )?;
+            d_stmt.query_row([], |r| r.get(0))?
+        }
     };
 
     let Some(cutoff_date) = cutoff_date else {
@@ -1052,102 +1374,156 @@ fn query_daily_lookup_density(
     // (text_lookups, av_lookups, chars_prose_manga, av_seconds)
     let mut by_date: HashMap<String, (i64, i64, i64, f64)> = HashMap::new();
 
-    if let Some(wid) = work_filter_id {
-        let mut l_stmt = conn.prepare_cached(
-            "SELECT le.logical_date, COALESCE(s.category, wk.category), COUNT(*)
-             FROM lookup_events le
-             JOIN works wk ON wk.id = le.work_id
-             LEFT JOIN sessions s ON s.uid = le.session_uid
-             WHERE le.work_id = ?1 AND le.logical_date >= ?2
-             GROUP BY le.logical_date, COALESCE(s.category, wk.category)",
-        )?;
-        let l_rows = l_stmt.query_map(params![wid, cutoff_date], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-        })?;
-        for r in l_rows {
-            let (d, cat_str, cnt) = r?;
-            let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
-            if crate::db::models::MediaCategory::from_db(&cat_str)
-                .is_ok_and(|c| c.is_clock_paced())
-            {
-                entry.1 += cnt;
-            } else {
-                entry.0 += cnt;
+    match scope {
+        LinguisticsScope::Work(wid) => {
+            let mut l_stmt = conn.prepare_cached(
+                "SELECT le.logical_date, COALESCE(s.category, wk.category), COUNT(*)
+                 FROM lookup_events le
+                 JOIN works wk ON wk.id = le.work_id
+                 LEFT JOIN sessions s ON s.uid = le.session_uid
+                 WHERE le.work_id = ?1 AND le.logical_date >= ?2
+                 GROUP BY le.logical_date, COALESCE(s.category, wk.category)",
+            )?;
+            let l_rows = l_stmt.query_map(params![wid, cutoff_date], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for r in l_rows {
+                let (d, cat_str, cnt) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.1 += cnt;
+                } else {
+                    entry.0 += cnt;
+                }
             }
-        }
 
-        let mut s_stmt = conn.prepare_cached(
-            "SELECT anchor_date, category, COALESCE(SUM(characters_read), 0), COALESCE(SUM(active_reading_seconds), 0.0)
-             FROM sessions
-             WHERE date_precision = 'day' AND work_id = ?1 AND anchor_date >= ?2
-             GROUP BY anchor_date, category",
-        )?;
-        let s_rows = s_stmt.query_map(params![wid, cutoff_date], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, f64>(3)?,
-            ))
-        })?;
-        for r in s_rows {
-            let (d, cat_str, chars, act) = r?;
-            let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
-            if crate::db::models::MediaCategory::from_db(&cat_str)
-                .is_ok_and(|c| c.is_clock_paced())
-            {
-                entry.3 += act;
-            } else {
-                entry.2 += chars;
+            let mut s_stmt = conn.prepare_cached(
+                "SELECT anchor_date, category, COALESCE(SUM(characters_read), 0), COALESCE(SUM(active_reading_seconds), 0.0)
+                 FROM sessions
+                 WHERE date_precision = 'day' AND work_id = ?1 AND anchor_date >= ?2
+                 GROUP BY anchor_date, category",
+            )?;
+            let s_rows = s_stmt.query_map(params![wid, cutoff_date], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            })?;
+            for r in s_rows {
+                let (d, cat_str, chars, act) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.3 += act;
+                } else {
+                    entry.2 += chars;
+                }
             }
         }
-    } else {
-        let mut l_stmt = conn.prepare_cached(
-            "SELECT le.logical_date, COALESCE(s.category, wk.category), COUNT(*)
-             FROM lookup_events le
-             JOIN works wk ON wk.id = le.work_id
-             LEFT JOIN sessions s ON s.uid = le.session_uid
-             WHERE le.logical_date >= ?1
-             GROUP BY le.logical_date, COALESCE(s.category, wk.category)",
-        )?;
-        let l_rows = l_stmt.query_map(params![cutoff_date], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-        })?;
-        for r in l_rows {
-            let (d, cat_str, cnt) = r?;
-            let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
-            if crate::db::models::MediaCategory::from_db(&cat_str)
-                .is_ok_and(|c| c.is_clock_paced())
-            {
-                entry.1 += cnt;
-            } else {
-                entry.0 += cnt;
+        LinguisticsScope::Series(suid) => {
+            let mut l_stmt = conn.prepare_cached(
+                "SELECT le.logical_date, COALESCE(s.category, wk.category), COUNT(*)
+                 FROM lookup_events le
+                 JOIN works wk ON wk.id = le.work_id
+                 LEFT JOIN sessions s ON s.uid = le.session_uid
+                 WHERE wk.series_uid = ?1 AND le.logical_date >= ?2
+                 GROUP BY le.logical_date, COALESCE(s.category, wk.category)",
+            )?;
+            let l_rows = l_stmt.query_map(params![suid, cutoff_date], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for r in l_rows {
+                let (d, cat_str, cnt) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.1 += cnt;
+                } else {
+                    entry.0 += cnt;
+                }
             }
-        }
 
-        let mut s_stmt = conn.prepare_cached(
-            "SELECT anchor_date, category, COALESCE(SUM(characters_read), 0), COALESCE(SUM(active_reading_seconds), 0.0)
-             FROM sessions
-             WHERE date_precision = 'day' AND anchor_date >= ?1
-             GROUP BY anchor_date, category",
-        )?;
-        let s_rows = s_stmt.query_map(params![cutoff_date], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, f64>(3)?,
-            ))
-        })?;
-        for r in s_rows {
-            let (d, cat_str, chars, act) = r?;
-            let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
-            if crate::db::models::MediaCategory::from_db(&cat_str)
-                .is_ok_and(|c| c.is_clock_paced())
-            {
-                entry.3 += act;
-            } else {
-                entry.2 += chars;
+            let mut s_stmt = conn.prepare_cached(
+                "SELECT s.anchor_date, s.category, COALESCE(SUM(s.characters_read), 0), COALESCE(SUM(s.active_reading_seconds), 0.0)
+                 FROM sessions s
+                 JOIN works wk ON wk.id = s.work_id
+                 WHERE s.date_precision = 'day' AND wk.series_uid = ?1 AND s.anchor_date >= ?2
+                 GROUP BY s.anchor_date, s.category",
+            )?;
+            let s_rows = s_stmt.query_map(params![suid, cutoff_date], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            })?;
+            for r in s_rows {
+                let (d, cat_str, chars, act) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.3 += act;
+                } else {
+                    entry.2 += chars;
+                }
+            }
+        }
+        LinguisticsScope::All => {
+            let mut l_stmt = conn.prepare_cached(
+                "SELECT le.logical_date, COALESCE(s.category, wk.category), COUNT(*)
+                 FROM lookup_events le
+                 JOIN works wk ON wk.id = le.work_id
+                 LEFT JOIN sessions s ON s.uid = le.session_uid
+                 WHERE le.logical_date >= ?1
+                 GROUP BY le.logical_date, COALESCE(s.category, wk.category)",
+            )?;
+            let l_rows = l_stmt.query_map(params![cutoff_date], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })?;
+            for r in l_rows {
+                let (d, cat_str, cnt) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.1 += cnt;
+                } else {
+                    entry.0 += cnt;
+                }
+            }
+
+            let mut s_stmt = conn.prepare_cached(
+                "SELECT anchor_date, category, COALESCE(SUM(characters_read), 0), COALESCE(SUM(active_reading_seconds), 0.0)
+                 FROM sessions
+                 WHERE date_precision = 'day' AND anchor_date >= ?1
+                 GROUP BY anchor_date, category",
+            )?;
+            let s_rows = s_stmt.query_map(params![cutoff_date], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                ))
+            })?;
+            for r in s_rows {
+                let (d, cat_str, chars, act) = r?;
+                let entry = by_date.entry(d).or_insert((0, 0, 0, 0.0));
+                if crate::db::models::MediaCategory::from_db(&cat_str)
+                    .is_ok_and(|c| c.is_clock_paced())
+                {
+                    entry.3 += act;
+                } else {
+                    entry.2 += chars;
+                }
             }
         }
     }
@@ -1188,22 +1564,56 @@ fn query_daily_lookup_density(
     Ok(points)
 }
 
-fn query_anki_total_retention(conn: &Connection) -> Result<AnkiTotalRetention, DbError> {
+fn query_anki_total_retention(
+    conn: &Connection,
+    scope: LinguisticsScope<'_>,
+) -> Result<AnkiTotalRetention, DbError> {
     let (cards_count, mature_cards_count, young_cards_count, avg_interval_days): (
         i64,
         i64,
         i64,
         f64,
-    ) = conn.query_row(
-        "SELECT
-             COUNT(*),
-             COALESCE(SUM(CASE WHEN interval_days >= 21 THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN interval_days > 0 AND interval_days < 21 THEN 1 ELSE 0 END), 0),
-             COALESCE(AVG(interval_days), 0.0)
-         FROM anki_cards",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    ) = match scope {
+        LinguisticsScope::Series(suid) => conn.query_row(
+            "WITH series_notes AS (
+                SELECT DISTINCT me.anki_note_id AS note_id
+                FROM mining_events me
+                JOIN works wk ON wk.id = me.work_id
+                WHERE wk.series_uid = ?1 AND me.anki_note_id IS NOT NULL
+                UNION
+                SELECT DISTINCT wal.note_id
+                FROM mining_events me
+                JOIN works wk ON wk.id = me.work_id
+                JOIN word_anki_links wal ON wal.word_id = me.word_id
+                WHERE wk.series_uid = ?1
+                UNION
+                SELECT DISTINCT wal.note_id
+                FROM words w
+                JOIN works wk ON wk.id = w.first_seen_work_id
+                JOIN word_anki_links wal ON wal.word_id = w.id
+                WHERE wk.series_uid = ?1
+             )
+             SELECT
+                 COUNT(*),
+                 COALESCE(SUM(CASE WHEN ac.interval_days >= 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN ac.interval_days > 0 AND ac.interval_days < 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(AVG(ac.interval_days), 0.0)
+             FROM anki_cards ac
+             JOIN series_notes sn ON sn.note_id = ac.note_id",
+            params![suid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?,
+        _ => conn.query_row(
+            "SELECT
+                 COUNT(*),
+                 COALESCE(SUM(CASE WHEN interval_days >= 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN interval_days > 0 AND interval_days < 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(AVG(interval_days), 0.0)
+             FROM anki_cards",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?,
+    };
 
     let (
         reviews_count,
@@ -1212,27 +1622,69 @@ fn query_anki_total_retention(conn: &Connection) -> Result<AnkiTotalRetention, D
         mature_passed_reviews_count,
         young_reviews_count,
         young_passed_reviews_count,
-    ): (i64, i64, i64, i64, i64, i64) = conn.query_row(
-        "SELECT
-             COUNT(*),
-             COALESCE(SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN last_interval_days >= 21 THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN last_interval_days >= 21 AND ease >= 2 THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN last_interval_days < 21 THEN 1 ELSE 0 END), 0),
-             COALESCE(SUM(CASE WHEN last_interval_days < 21 AND ease >= 2 THEN 1 ELSE 0 END), 0)
-         FROM anki_reviews",
-        [],
-        |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        },
-    )?;
+    ): (i64, i64, i64, i64, i64, i64) = match scope {
+        LinguisticsScope::Series(suid) => conn.query_row(
+            "WITH series_notes AS (
+                SELECT DISTINCT me.anki_note_id AS note_id
+                FROM mining_events me
+                JOIN works wk ON wk.id = me.work_id
+                WHERE wk.series_uid = ?1 AND me.anki_note_id IS NOT NULL
+                UNION
+                SELECT DISTINCT wal.note_id
+                FROM mining_events me
+                JOIN works wk ON wk.id = me.work_id
+                JOIN word_anki_links wal ON wal.word_id = me.word_id
+                WHERE wk.series_uid = ?1
+                UNION
+                SELECT DISTINCT wal.note_id
+                FROM words w
+                JOIN works wk ON wk.id = w.first_seen_work_id
+                JOIN word_anki_links wal ON wal.word_id = w.id
+                WHERE wk.series_uid = ?1
+             )
+             SELECT
+                 COUNT(*),
+                 COALESCE(SUM(CASE WHEN ar.ease >= 2 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN ar.last_interval_days >= 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN ar.last_interval_days >= 21 AND ar.ease >= 2 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN ar.last_interval_days < 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN ar.last_interval_days < 21 AND ar.ease >= 2 THEN 1 ELSE 0 END), 0)
+             FROM anki_reviews ar
+             JOIN series_notes sn ON sn.note_id = ar.note_id",
+            params![suid],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?,
+        _ => conn.query_row(
+            "SELECT
+                 COUNT(*),
+                 COALESCE(SUM(CASE WHEN ease >= 2 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN last_interval_days >= 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN last_interval_days >= 21 AND ease >= 2 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN last_interval_days < 21 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN last_interval_days < 21 AND ease >= 2 THEN 1 ELSE 0 END), 0)
+             FROM anki_reviews",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?,
+    };
 
     let pct = |passed: i64, total: i64| {
         if total > 0 {
@@ -1259,8 +1711,67 @@ fn query_anki_total_retention(conn: &Connection) -> Result<AnkiTotalRetention, D
     })
 }
 
-fn query_anki_retention_by_work(conn: &Connection) -> Result<Vec<AnkiWorkRetention>, DbError> {
-    let mut stmt = conn.prepare_cached(
+fn query_anki_retention_by_work(
+    conn: &Connection,
+    scope: LinguisticsScope<'_>,
+) -> Result<Vec<AnkiWorkRetention>, DbError> {
+    let sql = if matches!(scope, LinguisticsScope::Series(_)) {
+        "WITH work_notes AS (
+            SELECT DISTINCT me.work_id, me.anki_note_id AS note_id
+            FROM mining_events me
+            WHERE me.anki_note_id IS NOT NULL
+            UNION
+            SELECT DISTINCT me.work_id, wal.note_id
+            FROM mining_events me
+            JOIN word_anki_links wal ON wal.word_id = me.word_id
+            UNION
+            SELECT DISTINCT w.first_seen_work_id AS work_id, wal.note_id
+            FROM words w
+            JOIN word_anki_links wal ON wal.word_id = w.id
+            WHERE w.first_seen_work_id IS NOT NULL
+         ),
+         first_mine AS (
+            SELECT work_id, word_id, MIN(mined_at) AS mined_at FROM (
+                SELECT work_id, word_id, MIN(timestamp_ms) AS mined_at
+                FROM mining_events
+                WHERE word_id IS NOT NULL
+                GROUP BY work_id, word_id
+                UNION ALL
+                SELECT w.first_seen_work_id AS work_id, wal.word_id, MIN(an.note_id) AS mined_at
+                FROM word_anki_links wal
+                JOIN words w ON w.id = wal.word_id
+                JOIN anki_notes an ON an.note_id = wal.note_id
+                WHERE w.first_seen_work_id IS NOT NULL AND an.note_id >= 946684800000
+                GROUP BY w.first_seen_work_id, wal.word_id
+            )
+            GROUP BY work_id, word_id
+         ),
+         work_relookups AS (
+            SELECT fm.work_id, COUNT(*) AS cnt
+            FROM lookup_events le
+            JOIN first_mine fm ON fm.work_id = le.work_id AND fm.word_id = le.word_id
+            WHERE le.timestamp_ms > fm.mined_at
+            GROUP BY fm.work_id
+         )
+         SELECT wk.uid, wk.title,
+                COUNT(DISTINCT ac.card_id) AS cards_cnt,
+                COALESCE(SUM(CASE WHEN ac.interval_days >= 21 THEN 1 ELSE 0 END), 0) AS mature_cnt,
+                COALESCE(AVG(ac.interval_days), 0.0) AS avg_iv,
+                COALESCE((SELECT COUNT(*) FROM anki_reviews ar
+                          JOIN work_notes wn2 ON wn2.note_id = ar.note_id
+                          WHERE wn2.work_id = wk.id), 0) AS reviews_cnt,
+                COALESCE((SELECT COUNT(*) FROM anki_reviews ar
+                          JOIN work_notes wn2 ON wn2.note_id = ar.note_id
+                          WHERE wn2.work_id = wk.id AND ar.ease >= 2), 0) AS passed_cnt,
+                COALESCE(wr.cnt, 0) AS relookups
+         FROM works wk
+         JOIN work_notes wn ON wn.work_id = wk.id
+         LEFT JOIN anki_cards ac ON ac.note_id = wn.note_id
+         LEFT JOIN work_relookups wr ON wr.work_id = wk.id
+         WHERE wk.series_uid = ?1
+         GROUP BY wk.id
+         ORDER BY cards_cnt DESC, wk.title ASC"
+    } else {
         "WITH work_notes AS (
             SELECT DISTINCT me.work_id, me.anki_note_id AS note_id
             FROM mining_events me
@@ -1314,10 +1825,11 @@ fn query_anki_retention_by_work(conn: &Connection) -> Result<Vec<AnkiWorkRetenti
          LEFT JOIN anki_cards ac ON ac.note_id = wn.note_id
          LEFT JOIN work_relookups wr ON wr.work_id = wk.id
          GROUP BY wk.id
-         ORDER BY cards_cnt DESC, wk.title ASC",
-    )?;
+         ORDER BY cards_cnt DESC, wk.title ASC"
+    };
 
-    let rows = stmt.query_map([], |r| {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AnkiWorkRetention> {
         let reviews_count: i64 = r.get(5)?;
         let passed_reviews_count: i64 = r.get(6)?;
         let retention_pct = if reviews_count > 0 {
@@ -1336,17 +1848,94 @@ fn query_anki_retention_by_work(conn: &Connection) -> Result<Vec<AnkiWorkRetenti
             retention_pct,
             post_mining_relookups: r.get(7)?,
         })
-    })?;
+    };
 
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r?);
+    if let LinguisticsScope::Series(suid) = scope {
+        let rows = stmt.query_map(params![suid], &mut map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let rows = stmt.query_map([], &mut map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
     }
     Ok(out)
 }
 
-fn query_anki_retention_by_tag(conn: &Connection) -> Result<Vec<AnkiTagRetention>, DbError> {
-    let mut stmt = conn.prepare_cached(
+fn query_anki_retention_by_tag(
+    conn: &Connection,
+    scope: LinguisticsScope<'_>,
+) -> Result<Vec<AnkiTagRetention>, DbError> {
+    let sql = if matches!(scope, LinguisticsScope::Series(_)) {
+        "WITH work_notes AS (
+            SELECT DISTINCT me.work_id, me.anki_note_id AS note_id
+            FROM mining_events me
+            JOIN works wk ON wk.id = me.work_id
+            WHERE wk.series_uid = ?1 AND me.anki_note_id IS NOT NULL
+            UNION
+            SELECT DISTINCT me.work_id, wal.note_id
+            FROM mining_events me
+            JOIN works wk ON wk.id = me.work_id
+            JOIN word_anki_links wal ON wal.word_id = me.word_id
+            WHERE wk.series_uid = ?1
+            UNION
+            SELECT DISTINCT w.first_seen_work_id AS work_id, wal.note_id
+            FROM words w
+            JOIN works wk ON wk.id = w.first_seen_work_id
+            JOIN word_anki_links wal ON wal.word_id = w.id
+            WHERE wk.series_uid = ?1
+         ),
+         tag_notes AS (
+            SELECT DISTINCT wt.tag_id, wn.note_id
+            FROM work_tags wt
+            JOIN work_notes wn ON wn.work_id = wt.work_id
+         ),
+         first_mine AS (
+            SELECT work_id, word_id, MIN(mined_at) AS mined_at FROM (
+                SELECT work_id, word_id, MIN(timestamp_ms) AS mined_at
+                FROM mining_events
+                WHERE word_id IS NOT NULL
+                GROUP BY work_id, word_id
+                UNION ALL
+                SELECT w.first_seen_work_id AS work_id, wal.word_id, MIN(an.note_id) AS mined_at
+                FROM word_anki_links wal
+                JOIN words w ON w.id = wal.word_id
+                JOIN anki_notes an ON an.note_id = wal.note_id
+                WHERE w.first_seen_work_id IS NOT NULL AND an.note_id >= 946684800000
+                GROUP BY w.first_seen_work_id, wal.word_id
+            )
+            GROUP BY work_id, word_id
+         ),
+         tag_relookups AS (
+            SELECT wt.tag_id, COUNT(*) AS cnt
+            FROM lookup_events le
+            JOIN works wk ON wk.id = le.work_id
+            JOIN first_mine fm ON fm.work_id = le.work_id AND fm.word_id = le.word_id
+            JOIN work_tags wt ON wt.work_id = le.work_id
+            WHERE wk.series_uid = ?1 AND le.timestamp_ms > fm.mined_at
+            GROUP BY wt.tag_id
+         )
+         SELECT t.uid, t.namespace || ':' || t.name,
+                COUNT(DISTINCT ac.card_id) AS cards_cnt,
+                COALESCE(SUM(CASE WHEN ac.interval_days >= 21 THEN 1 ELSE 0 END), 0) AS mature_cnt,
+                COALESCE(AVG(ac.interval_days), 0.0) AS avg_iv,
+                COALESCE((SELECT COUNT(*) FROM anki_reviews ar
+                          JOIN tag_notes tn2 ON tn2.note_id = ar.note_id
+                          WHERE tn2.tag_id = t.id), 0) AS reviews_cnt,
+                COALESCE((SELECT COUNT(*) FROM anki_reviews ar
+                          JOIN tag_notes tn2 ON tn2.note_id = ar.note_id
+                          WHERE tn2.tag_id = t.id AND ar.ease >= 2), 0) AS passed_cnt,
+                COALESCE(tr.cnt, 0) AS relookups
+         FROM tags t
+         JOIN tag_notes tn ON tn.tag_id = t.id
+         LEFT JOIN anki_cards ac ON ac.note_id = tn.note_id
+         LEFT JOIN tag_relookups tr ON tr.tag_id = t.id
+         GROUP BY t.id
+         ORDER BY cards_cnt DESC, t.name ASC"
+    } else {
         "WITH work_notes AS (
             SELECT DISTINCT me.work_id, me.anki_note_id AS note_id
             FROM mining_events me
@@ -1406,10 +1995,11 @@ fn query_anki_retention_by_tag(conn: &Connection) -> Result<Vec<AnkiTagRetention
          LEFT JOIN anki_cards ac ON ac.note_id = tn.note_id
          LEFT JOIN tag_relookups tr ON tr.tag_id = t.id
          GROUP BY t.id
-         ORDER BY cards_cnt DESC, t.name ASC",
-    )?;
+         ORDER BY cards_cnt DESC, t.name ASC"
+    };
 
-    let rows = stmt.query_map([], |r| {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AnkiTagRetention> {
         let reviews_count: i64 = r.get(5)?;
         let passed_reviews_count: i64 = r.get(6)?;
         let retention_pct = if reviews_count > 0 {
@@ -1428,11 +2018,19 @@ fn query_anki_retention_by_tag(conn: &Connection) -> Result<Vec<AnkiTagRetention
             retention_pct,
             post_mining_relookups: r.get(7)?,
         })
-    })?;
+    };
 
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r?);
+    if let LinguisticsScope::Series(suid) = scope {
+        let rows = stmt.query_map(params![suid], &mut map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let rows = stmt.query_map([], &mut map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
     }
     Ok(out)
 }
@@ -1635,6 +2233,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )
             })
@@ -1750,6 +2351,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 let a = create_work(
@@ -1769,6 +2373,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )?;
                 Ok((n, a))
@@ -1790,7 +2397,7 @@ mod tests {
                         ('l3', 'sa', ?2, '音', 1200, '2026-12-12', 500)",
                 params![novel.work.id, anime.work.id],
             )?;
-            let pts = query_daily_lookup_density(conn, None)?;
+            let pts = query_daily_lookup_density(conn, LinguisticsScope::All)?;
             assert_eq!(pts.len(), 1);
             assert_eq!(pts[0].text_lookups_count, 1);
             assert_eq!(pts[0].av_lookups_count, 2);
@@ -1810,7 +2417,7 @@ mod tests {
         let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
 
         db.write_internal(DbPriority::Low, |conn| {
-            let empty = query_anki_total_retention(conn)?;
+            let empty = query_anki_total_retention(conn, LinguisticsScope::All)?;
             assert_eq!(empty.cards_count, 0);
             assert_eq!(empty.reviews_count, 0);
             assert!((empty.retention_pct - 0.0).abs() < 1e-6);
@@ -1838,7 +2445,7 @@ mod tests {
                 [],
             )?;
 
-            let total = query_anki_total_retention(conn)?;
+            let total = query_anki_total_retention(conn, LinguisticsScope::All)?;
             assert_eq!(total.cards_count, 3);
             assert_eq!(total.mature_cards_count, 1);
             assert_eq!(total.young_cards_count, 1);
@@ -1885,6 +2492,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )
             })
@@ -1996,6 +2606,9 @@ mod tests {
                         cover_blob_sha256: None,
                         extra_data: BTreeMap::new(),
                         tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
                     },
                 )
             })
@@ -2034,7 +2647,7 @@ mod tests {
                 [],
             )?;
 
-            let curve = query_novelty_curve(conn, None, 10_000)?;
+            let curve = query_novelty_curve(conn, LinguisticsScope::All, 10_000)?;
             // Trailing stub (1000 < 2000) merges into bucket 1 -> 2 buckets total
             assert_eq!(curve.len(), 2);
             // Bucket 0 has w1, w2, w3 = 3 new words across 10,000 chars
@@ -2045,10 +2658,160 @@ mod tests {
             assert_eq!(curve[1].char_end, 21_000);
             assert!((curve[1].new_words_per_10k_chars - (2.0 * 10_000.0 / 11_000.0)).abs() < 1e-6);
 
-            let work_curve = query_novelty_curve(conn, Some(work.work.id), 10_000)?;
+            let work_curve = query_novelty_curve(conn, LinguisticsScope::Work(work.work.id), 10_000)?;
             assert_eq!(work_curve.len(), 2);
             assert_eq!(work_curve[0].new_words_count, 3);
             assert_eq!(work_curve[1].new_words_count, 2);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn linguistics_snapshot_filters_by_series_uid() {
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
+
+        db.write_internal(DbPriority::Low, |conn| {
+            let series = crate::db::library::create_series_conn(
+                conn,
+                "dev",
+                crate::db::models::CreateSeriesInput {
+                    title: "無職転生".into(),
+                    variant: String::new(),
+                    description: String::new(),
+                    cover_blob_sha256: None,
+                    unit_count_target: 0,
+                    extra_data: BTreeMap::new(),
+                },
+            )?;
+            let vol1 = create_work(
+                conn,
+                "dev",
+                CreateWorkInput {
+                    title: "無職転生 1".into(),
+                    variant: String::new(),
+                    category: MediaCategory::Reading,
+                    subcategory: "Light Novel".into(),
+                    status: WorkStatus::Active,
+                    tracking_status: TrackingStatus::Ongoing,
+                    language: "Japanese".into(),
+                    description: String::new(),
+                    cover_blob_sha256: None,
+                    character_count_target: 0,
+                    unit_count_target: 0,
+                    extra_data: BTreeMap::new(),
+                    tag_uids: vec![],
+                    series_uid: Some(series.uid.clone()),
+                    series_order: Some(1.0),
+                    series_label: "Vol. 1".into(),
+                },
+            )?;
+            let vol2 = create_work(
+                conn,
+                "dev",
+                CreateWorkInput {
+                    title: "無職転生 2".into(),
+                    variant: String::new(),
+                    category: MediaCategory::Reading,
+                    subcategory: "Light Novel".into(),
+                    status: WorkStatus::Active,
+                    tracking_status: TrackingStatus::Ongoing,
+                    language: "Japanese".into(),
+                    description: String::new(),
+                    cover_blob_sha256: None,
+                    character_count_target: 0,
+                    unit_count_target: 0,
+                    extra_data: BTreeMap::new(),
+                    tag_uids: vec![],
+                    series_uid: Some(series.uid.clone()),
+                    series_order: Some(2.0),
+                    series_label: "Vol. 2".into(),
+                },
+            )?;
+            let other = create_work(
+                conn,
+                "dev",
+                CreateWorkInput {
+                    title: "Other Book".into(),
+                    variant: String::new(),
+                    category: MediaCategory::Reading,
+                    subcategory: "Light Novel".into(),
+                    status: WorkStatus::Active,
+                    tracking_status: TrackingStatus::Ongoing,
+                    language: "Japanese".into(),
+                    description: String::new(),
+                    cover_blob_sha256: None,
+                    character_count_target: 0,
+                    unit_count_target: 0,
+                    extra_data: BTreeMap::new(),
+                    tag_uids: vec![],
+                    series_uid: None,
+                    series_order: None,
+                    series_label: String::new(),
+                },
+            )?;
+
+            conn.execute(
+                "INSERT INTO words (id, headword, reading, pos, in_anki)
+                 VALUES (1, '魔法', 'まほう', '名詞', 0),
+                        (2, '冒険', 'ぼうけん', '名詞', 0),
+                        (3, '宇宙', 'うちゅう', '名詞', 0)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO kanji (id, character) VALUES (1, '魔'), (2, '冒'), (3, '宇')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO sessions (uid, work_id, work_uid, source, category, anchor_date, date_precision, characters_read, active_reading_seconds, is_event_backed, updated_at, updated_by_device_id)
+                 VALUES ('s1', ?1, ?2, 'manual', 'Reading', '2026-12-12', 'day', 5000, 600, 1, 1000, 'dev'),
+                        ('s2', ?3, ?4, 'manual', 'Reading', '2026-12-12', 'day', 5000, 600, 1, 2000, 'dev'),
+                        ('s3', ?5, ?6, 'manual', 'Reading', '2026-12-12', 'day', 5000, 600, 1, 3000, 'dev')",
+                params![vol1.work.id, vol1.work.uid, vol2.work.id, vol2.work.uid, other.work.id, other.work.uid],
+            )?;
+            conn.execute(
+                "INSERT INTO reading_events (uid, session_uid, work_id, raw_text, cleaned_char_count, timestamp_ms, logical_date, tokenized)
+                 VALUES ('e1', 's1', ?1, '魔法', 5000, 1000, '2026-12-12', 1),
+                        ('e2', 's2', ?2, '冒険', 5000, 2000, '2026-12-12', 1),
+                        ('e3', 's3', ?3, '宇宙', 5000, 3000, '2026-12-12', 1)",
+                params![vol1.work.id, vol2.work.id, other.work.id],
+            )?;
+            conn.execute(
+                "INSERT INTO word_occurrences (word_id, reading_event_uid, occurrence_count)
+                 VALUES (1, 'e1', 1), (2, 'e2', 1), (3, 'e3', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO kanji_occurrences (kanji_id, reading_event_uid, occurrence_count)
+                 VALUES (1, 'e1', 1), (2, 'e2', 1), (3, 'e3', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO lookup_events (uid, session_uid, work_id, word_id, headword, timestamp_ms, logical_date, dwell_ms)
+                 VALUES ('l1', 's1', ?1, 1, '魔法', 1100, '2026-12-12', 500),
+                        ('l2', 's2', ?2, 2, '冒険', 2100, '2026-12-12', 500),
+                        ('l3', 's3', ?3, 3, '宇宙', 3100, '2026-12-12', 500)",
+                params![vol1.work.id, vol2.work.id, other.work.id],
+            )?;
+
+            let snap = get_linguistics_snapshot(
+                conn,
+                &LinguisticsQueryRequest {
+                    series_uid: Some(series.uid.clone()),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(snap.total_unique_words, 2);
+            assert_eq!(snap.total_unique_kanji, 2);
+            assert_eq!(snap.total_lookups, 2);
+            assert_eq!(snap.mining_candidates.len(), 2);
+            assert_eq!(snap.kanji_grid.len(), 2);
+            assert_eq!(snap.novelty_curve.len(), 1);
+            assert_eq!(snap.novelty_curve[0].new_words_count, 2);
+            assert_eq!(snap.lookup_density.len(), 1);
+            assert_eq!(snap.lookup_density[0].lookups_count, 2);
             Ok(())
         })
         .await

@@ -270,6 +270,14 @@ impl TagNamespace {
     }
 }
 
+fn deserialize_optional_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Work {
@@ -288,6 +296,14 @@ pub struct Work {
     pub character_count_target: i64,
     pub unit_count_target: i64,
     pub extra_data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_title: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub updated_by_device_id: String,
@@ -309,6 +325,14 @@ pub struct WorkSummary {
     pub character_count_target: i64,
     pub unit_count_target: i64,
     pub extra_data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_title: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub updated_by_device_id: String,
@@ -350,6 +374,12 @@ pub struct CreateWorkInput {
     pub extra_data: BTreeMap<String, String>,
     #[serde(default)]
     pub tag_uids: Vec<String>,
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
 }
 
 fn default_subcategory() -> String {
@@ -394,6 +424,12 @@ pub struct UpdateWorkInput {
     pub tag_uids: Option<Vec<String>>,
     #[serde(default)]
     pub expected_updated_at: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub series_uid: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub series_order: Option<Option<f64>>,
+    #[serde(default)]
+    pub series_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -539,6 +575,143 @@ fn default_tag_ns() -> TagNamespace {
     TagNamespace::Tag
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Series {
+    #[serde(skip)]
+    #[allow(dead_code)]
+    pub(crate) id: i64,
+    pub uid: String,
+    pub title: String,
+    pub variant: String,
+    pub description: String,
+    pub cover_blob_sha256: Option<String>,
+    pub unit_count_target: i64,
+    pub extra_data: BTreeMap<String, String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub updated_by_device_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesSummary {
+    pub uid: String,
+    pub title: String,
+    pub variant: String,
+    pub description: String,
+    pub cover_blob_sha256: Option<String>,
+    pub unit_count_target: i64,
+    pub extra_data: BTreeMap<String, String>,
+    pub work_count: i64,
+    pub completed_work_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSeriesInput {
+    pub title: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover_blob_sha256: Option<String>,
+    #[serde(default)]
+    pub unit_count_target: i64,
+    #[serde(default)]
+    pub extra_data: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSeriesInput {
+    pub uid: String,
+    pub title: String,
+    #[serde(default)]
+    pub variant: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub cover_blob_sha256: Option<String>,
+    #[serde(default)]
+    pub unit_count_target: i64,
+    #[serde(default)]
+    pub extra_data: BTreeMap<String, String>,
+    #[serde(default)]
+    pub expected_updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesMemberAssignment {
+    pub work_uid: String,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignWorksToSeriesInput {
+    #[serde(default)]
+    pub series_uid: Option<String>,
+    #[serde(default)]
+    pub new_series_title: Option<String>,
+    #[serde(default)]
+    pub new_series_variant: Option<String>,
+    #[serde(default)]
+    pub new_series_cover_blob_sha256: Option<String>,
+    #[serde(default)]
+    pub members: Vec<SeriesMemberAssignment>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkWorksFromSeriesInput {
+    #[serde(default)]
+    pub work_uids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitWorkUnitsIntoSeriesInput {
+    pub work_uid: String,
+    #[serde(default)]
+    pub unit_uids: Option<Vec<String>>,
+    #[serde(default)]
+    pub series_title: Option<String>,
+    #[serde(default)]
+    pub series_variant: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitWorkUnitsIntoSeriesResult {
+    pub series: Series,
+    pub created_works: Vec<WorkDetail>,
+    pub source_work_deleted: bool,
+    pub moved_sessions: usize,
+    pub moved_events: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesSiblingUnit {
+    pub work_uid: String,
+    pub work_title: String,
+    #[serde(default)]
+    pub series_order: Option<f64>,
+    #[serde(default)]
+    pub series_label: String,
+    #[serde(default)]
+    pub work_cover_blob_sha256: Option<String>,
+    pub unit: Unit,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshotRequest {
@@ -551,6 +724,8 @@ pub struct LibrarySnapshotRequest {
 pub struct LibrarySnapshot {
     pub works: Vec<WorkSummary>,
     pub tags: Vec<Tag>,
+    #[serde(default)]
+    pub series: Vec<SeriesSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,6 +734,8 @@ pub struct WorkDetail {
     pub work: Work,
     pub tags: Vec<Tag>,
     pub units: Vec<Unit>,
+    #[serde(default)]
+    pub series_units: Vec<SeriesSiblingUnit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -200,6 +200,14 @@ export function parseJitenDetailResponse(
     fieldSources["extra:Release Date"] = "entireSeries";
   }
 
+  if (mainDeck.parentDeckId && parentDeck) {
+    const parentTitle = pickTitle(parentDeck).trim();
+    if (parentTitle) {
+      extraData["Series"] = parentTitle;
+      fieldSources["extra:Series"] = "entireSeries";
+    }
+  }
+
   const units: ProposedUnit[] = children.map((child, index) => {
     const num = String(index + 1);
     const childDiff = child.difficulty ?? child.difficultyAlgorithmic;

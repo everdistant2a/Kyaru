@@ -24,6 +24,10 @@ export interface Work {
   characterCountTarget: number;
   unitCountTarget: number;
   extraData: Record<string, string>;
+  seriesUid?: string | null;
+  seriesTitle?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
   createdAt: number;
   updatedAt: number;
   updatedByDeviceId: string;
@@ -95,6 +99,9 @@ export interface CreateWorkInput {
   unitCountTarget: number;
   extraData: Record<string, string>;
   tagUids: string[];
+  seriesUid?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
 }
 
 export interface UpdateWorkInput {
@@ -113,6 +120,9 @@ export interface UpdateWorkInput {
   extraData: Record<string, string>;
   tagUids?: string[];
   expectedUpdatedAt?: number;
+  seriesUid?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
 }
 
 export interface Unit {
@@ -192,6 +202,95 @@ export interface CreateTagInput {
   color: string;
 }
 
+export interface Series {
+  uid: string;
+  title: string;
+  variant: string;
+  description: string;
+  coverBlobSha256: string | null;
+  unitCountTarget: number;
+  extraData: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+  updatedByDeviceId: string;
+}
+
+export interface SeriesSummary {
+  uid: string;
+  title: string;
+  variant: string;
+  description: string;
+  coverBlobSha256: string | null;
+  unitCountTarget: number;
+  extraData: Record<string, string>;
+  workCount: number;
+  completedWorkCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateSeriesInput {
+  title: string;
+  variant?: string;
+  description?: string;
+  coverBlobSha256?: string | null;
+  unitCountTarget?: number;
+  extraData?: Record<string, string>;
+}
+
+export interface UpdateSeriesInput {
+  uid: string;
+  title: string;
+  variant?: string;
+  description?: string;
+  coverBlobSha256?: string | null;
+  unitCountTarget?: number;
+  extraData?: Record<string, string>;
+  expectedUpdatedAt?: number | null;
+}
+
+export interface SeriesMemberAssignment {
+  workUid: string;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
+}
+
+export interface AssignWorksToSeriesInput {
+  seriesUid?: string | null;
+  newSeriesTitle?: string | null;
+  newSeriesVariant?: string | null;
+  newSeriesCoverBlobSha256?: string | null;
+  members: SeriesMemberAssignment[];
+}
+
+export interface UnlinkWorksFromSeriesInput {
+  workUids: string[];
+}
+
+export interface SplitWorkUnitsIntoSeriesInput {
+  workUid: string;
+  unitUids?: string[] | null;
+  seriesTitle?: string | null;
+  seriesVariant?: string | null;
+}
+
+export interface SplitWorkUnitsIntoSeriesResult {
+  series: Series;
+  createdWorks: WorkDetail[];
+  sourceWorkDeleted: boolean;
+  movedSessions: number;
+  movedEvents: number;
+}
+
+export interface SeriesSiblingUnit {
+  workUid: string;
+  workTitle: string;
+  seriesOrder: number | null;
+  seriesLabel: string;
+  workCoverBlobSha256: string | null;
+  unit: Unit;
+}
+
 export interface LibrarySnapshotRequest {
   includeArchived?: boolean;
 }
@@ -199,12 +298,14 @@ export interface LibrarySnapshotRequest {
 export interface LibrarySnapshot {
   works: WorkSummary[];
   tags: Tag[];
+  series: SeriesSummary[];
 }
 
 export interface WorkDetail {
   work: Work;
   tags: Tag[];
   units: Unit[];
+  seriesUnits: SeriesSiblingUnit[];
 }
 
 export interface MergeWorksInput {
@@ -472,6 +573,16 @@ export interface AppServices {
   applyMetadataImport(input: ApplyMetadataImportInput): Promise<WorkDetail>;
   deleteWork(workUid: string): Promise<void>;
   mergeWorks(input: MergeWorksInput): Promise<MergeWorksResult>;
+  listSeries(): Promise<SeriesSummary[]>;
+  getSeries(seriesUid: string): Promise<Series>;
+  createSeries(input: CreateSeriesInput): Promise<Series>;
+  updateSeries(input: UpdateSeriesInput): Promise<Series>;
+  deleteSeries(seriesUid: string): Promise<void>;
+  assignWorksToSeries(input: AssignWorksToSeriesInput): Promise<Series>;
+  unlinkWorksFromSeries(input: UnlinkWorksFromSeriesInput): Promise<number>;
+  splitWorkUnitsIntoSeries(
+    input: SplitWorkUnitsIntoSeriesInput,
+  ): Promise<SplitWorkUnitsIntoSeriesResult>;
   upsertUnit(input: UpsertUnitInput): Promise<Unit>;
   deleteUnit(unitUid: string): Promise<void>;
   listTags(): Promise<Tag[]>;
@@ -1031,6 +1142,9 @@ export interface ImportEpubTargetInput {
   numberLabel?: string | null;
   unitTitle?: string | null;
   sortIndex?: number | null;
+  seriesUid?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
 }
 
 export interface ImportedEpubResult {
@@ -1160,6 +1274,9 @@ export interface ImportMangaTargetInput {
   numberLabel?: string | null;
   unitTitle?: string | null;
   sortIndex?: number | null;
+  seriesUid?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
 }
 
 export interface ImportedMangaResult {
@@ -1344,6 +1461,7 @@ export type KanjiSortPreset =
 
 export interface LinguisticsQueryRequest {
   workUid?: string | null;
+  seriesUid?: string | null;
   minLookups?: number;
   kanjiSort?: KanjiSortPreset;
   noveltyBucketChars?: 10000 | 25000 | 50000 | 100000;
@@ -2079,6 +2197,9 @@ export type BookshelfSurface = "epub" | "manga";
 export interface BookshelfUnit {
   uid: string;
   workUid: string;
+  workTitle: string;
+  seriesOrder: number | null;
+  seriesLabel: string;
   unitKind: UnitKind;
   sortIndex: number;
   numberLabel: string;
@@ -2101,6 +2222,8 @@ export interface BookshelfUnit {
 }
 
 export interface BookshelfWork {
+  kind: "series" | "work";
+  seriesUid: string | null;
   uid: string;
   title: string;
   variant: string;
@@ -2202,6 +2325,9 @@ export interface ImportMokuroCatalogVolumeInput {
   unitTitle?: string | null;
   anilistId?: number | null;
   malId?: number | null;
+  seriesUid?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string;
 }
 
 export type DictionaryTriggerMode =

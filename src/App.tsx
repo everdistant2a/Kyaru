@@ -393,9 +393,9 @@ function AppShell({ services }: { services: AppServices }) {
           services={services}
           workUid={activeReaderTarget.workUid}
           unitUid={activeReaderTarget.unitUid}
-          onSelectUnit={(nextUnitUid) =>
+          onSelectUnit={(nextUnitUid, nextWorkUid) =>
             setActiveReaderTarget({
-              workUid: activeReaderTarget.workUid,
+              workUid: nextWorkUid ?? activeReaderTarget.workUid,
               unitUid: nextUnitUid,
               returnTab: activeReaderTarget.returnTab,
             })

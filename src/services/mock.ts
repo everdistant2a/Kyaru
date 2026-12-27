@@ -11,6 +11,7 @@ import type {
   AnkiSyncResult,
   AppServices,
   ApplyMetadataImportInput,
+  AssignWorksToSeriesInput,
   BookshelfSurface,
   BookshelfUnit,
   BookshelfWork,
@@ -19,6 +20,7 @@ import type {
   ComprehensionQueryRequest,
   ComprehensionSummary,
   ContinueImmersionEntry,
+  CreateSeriesInput,
   CreateTagInput,
   CreateWorkInput,
   DailyLookupDensityPoint,
@@ -69,7 +71,12 @@ import type {
   SentenceRecord,
   SentenceSearchRequest,
   SentenceSearchResponse,
+  Series,
+  SeriesSiblingUnit,
+  SeriesSummary,
   SessionSummary,
+  SplitWorkUnitsIntoSeriesInput,
+  SplitWorkUnitsIntoSeriesResult,
   StreakSummary,
   SyncTransferProgress,
   SystemThemePalette,
@@ -79,6 +86,8 @@ import type {
   TodaySummary,
   Unit,
   UnitReaderProgress,
+  UnlinkWorksFromSeriesInput,
+  UpdateSeriesInput,
   UpdateWorkInput,
   UpsertUnitInput,
   WeekdayRhythmBin,
@@ -394,6 +403,8 @@ export function createMockServices(): AppServices {
       },
     ],
   ]);
+
+  const seriesMap = new Map<string, Series>();
 
   const works = new Map<string, Work>([
     [
@@ -1282,7 +1293,42 @@ export function createMockServices(): AppServices {
     return normalizeMockLibraryPrefs(null);
   })();
 
+  const hydrateWork = (w: Work): Work => {
+    const seriesUid = w.seriesUid?.trim() || null;
+    const series = seriesUid ? seriesMap.get(seriesUid) ?? null : null;
+    return {
+      ...w,
+      seriesUid: series ? series.uid : seriesUid,
+      seriesTitle: series ? series.title : null,
+      seriesOrder: w.seriesOrder ?? null,
+      seriesLabel: w.seriesLabel ?? "",
+    };
+  };
+
+  const buildSeriesSummary = (s: Series): SeriesSummary => {
+    const memberWorks = Array.from(works.values()).filter(
+      (w) => w.seriesUid === s.uid,
+    );
+    const completedWorkCount = memberWorks.filter(
+      (w) => w.trackingStatus === "Complete",
+    ).length;
+    return {
+      uid: s.uid,
+      title: s.title,
+      variant: s.variant,
+      description: s.description,
+      coverBlobSha256: s.coverBlobSha256,
+      unitCountTarget: s.unitCountTarget,
+      extraData: { ...s.extraData },
+      workCount: memberWorks.length,
+      completedWorkCount,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+    };
+  };
+
   const buildWorkSummary = (w: Work): WorkSummary => {
+    const hydrated = hydrateWork(w);
     const wUnits = Array.from(units.values()).filter((u) => u.workUid === w.uid);
     const totalUnitChars = wUnits.reduce((acc, u) => acc + u.characterCount, 0);
     const completedUnitCount = wUnits.filter(
@@ -1309,21 +1355,25 @@ export function createMockServices(): AppServices {
     }
 
     return {
-      uid: w.uid,
-      title: w.title,
-      variant: w.variant,
-      category: w.category,
-      subcategory: w.subcategory,
-      status: w.status,
-      trackingStatus: w.trackingStatus,
-      language: w.language,
-      coverBlobSha256: w.coverBlobSha256,
-      characterCountTarget: w.characterCountTarget,
-      unitCountTarget: w.unitCountTarget,
-      extraData: w.extraData,
-      createdAt: w.createdAt,
-      updatedAt: w.updatedAt,
-      updatedByDeviceId: w.updatedByDeviceId,
+      uid: hydrated.uid,
+      title: hydrated.title,
+      variant: hydrated.variant,
+      category: hydrated.category,
+      subcategory: hydrated.subcategory,
+      status: hydrated.status,
+      trackingStatus: hydrated.trackingStatus,
+      language: hydrated.language,
+      coverBlobSha256: hydrated.coverBlobSha256,
+      characterCountTarget: hydrated.characterCountTarget,
+      unitCountTarget: hydrated.unitCountTarget,
+      extraData: hydrated.extraData,
+      seriesUid: hydrated.seriesUid ?? null,
+      seriesTitle: hydrated.seriesTitle ?? null,
+      seriesOrder: hydrated.seriesOrder ?? null,
+      seriesLabel: hydrated.seriesLabel ?? "",
+      createdAt: hydrated.createdAt,
+      updatedAt: hydrated.updatedAt,
+      updatedByDeviceId: hydrated.updatedByDeviceId,
       tagUids: [...(workTags.get(w.uid) ?? [])],
       unitCount: wUnits.length,
       completedUnitCount,
@@ -1341,13 +1391,42 @@ export function createMockServices(): AppServices {
     if (!work) {
       throw new Error(`Work not found: ${workUid}`);
     }
+    const hydrated = hydrateWork(work);
     const tagList = (workTags.get(workUid) ?? [])
       .map((tUid) => tags.get(tUid))
       .filter((t): t is Tag => Boolean(t));
     const unitList = Array.from(units.values())
       .filter((u) => u.workUid === workUid)
       .sort((a, b) => a.sortIndex - b.sortIndex);
-    return { work: { ...work }, tags: tagList, units: unitList };
+
+    const seriesUnits: SeriesSiblingUnit[] = [];
+    if (hydrated.seriesUid) {
+      const siblingWorks = Array.from(works.values())
+        .filter((w) => w.seriesUid === hydrated.seriesUid)
+        .sort((a, b) => {
+          const oa = a.seriesOrder ?? Number.POSITIVE_INFINITY;
+          const ob = b.seriesOrder ?? Number.POSITIVE_INFINITY;
+          if (oa !== ob) return oa - ob;
+          return a.createdAt - b.createdAt || a.uid.localeCompare(b.uid);
+        });
+      for (const sw of siblingWorks) {
+        const swUnits = Array.from(units.values())
+          .filter((u) => u.workUid === sw.uid)
+          .sort((a, b) => a.sortIndex - b.sortIndex || a.uid.localeCompare(b.uid));
+        for (const u of swUnits) {
+          seriesUnits.push({
+            workUid: sw.uid,
+            workTitle: sw.title,
+            seriesOrder: sw.seriesOrder ?? null,
+            seriesLabel: sw.seriesLabel ?? "",
+            workCoverBlobSha256: sw.coverBlobSha256,
+            unit: { ...u },
+          });
+        }
+      }
+    }
+
+    return { work: hydrated, tags: tagList, units: unitList, seriesUnits };
   };
 
   const buildLiveStats = (): LiveStatsSnapshot => {
@@ -2171,9 +2250,13 @@ export function createMockServices(): AppServices {
         .filter((w) => includeArchived || w.status !== "Archived")
         .sort((a, b) => a.title.localeCompare(b.title) || a.variant.localeCompare(b.variant))
         .map(buildWorkSummary);
+      const seriesList = Array.from(seriesMap.values())
+        .sort((a, b) => a.title.localeCompare(b.title) || a.variant.localeCompare(b.variant))
+        .map(buildSeriesSummary);
       return {
         works: list,
         tags: Array.from(tags.values()).sort((a, b) => a.name.localeCompare(b.name)),
+        series: seriesList,
       };
     },
 
@@ -2205,6 +2288,10 @@ export function createMockServices(): AppServices {
     async createWork(input: CreateWorkInput): Promise<WorkDetail> {
       const uid = nextUid("work");
       const ts = Date.now();
+      const seriesUid = input.seriesUid?.trim() || null;
+      if (seriesUid && !seriesMap.has(seriesUid)) {
+        throw new Error(`Series not found: ${seriesUid}`);
+      }
       const work: Work = {
         uid,
         title: input.title.trim(),
@@ -2219,6 +2306,9 @@ export function createMockServices(): AppServices {
         characterCountTarget: input.characterCountTarget,
         unitCountTarget: input.unitCountTarget,
         extraData: { ...input.extraData },
+        seriesUid,
+        seriesOrder: input.seriesOrder ?? null,
+        seriesLabel: input.seriesLabel?.trim() ?? "",
         createdAt: ts,
         updatedAt: ts,
         updatedByDeviceId: "mock-device",
@@ -2233,6 +2323,23 @@ export function createMockServices(): AppServices {
       if (!existing) {
         throw new Error(`Work not found: ${input.uid}`);
       }
+      let nextSeriesUid = existing.seriesUid ?? null;
+      if (input.seriesUid !== undefined) {
+        const trimmed = input.seriesUid?.trim() || null;
+        if (trimmed && !seriesMap.has(trimmed)) {
+          throw new Error(`Series not found: ${trimmed}`);
+        }
+        nextSeriesUid = trimmed;
+      }
+      const nextSeriesOrder =
+        input.seriesOrder !== undefined
+          ? input.seriesOrder
+          : (existing.seriesOrder ?? null);
+      const nextSeriesLabel =
+        input.seriesLabel !== undefined
+          ? input.seriesLabel.trim()
+          : (existing.seriesLabel ?? "");
+
       const updated: Work = {
         ...existing,
         title: input.title.trim(),
@@ -2250,6 +2357,9 @@ export function createMockServices(): AppServices {
         characterCountTarget: input.characterCountTarget,
         unitCountTarget: input.unitCountTarget,
         extraData: { ...input.extraData },
+        seriesUid: nextSeriesUid,
+        seriesOrder: nextSeriesUid ? nextSeriesOrder : null,
+        seriesLabel: nextSeriesUid ? nextSeriesLabel : "",
         updatedAt: Date.now(),
       };
       works.set(input.uid, updated);
@@ -2676,6 +2786,325 @@ export function createMockServices(): AppServices {
         movedMilestones: 0,
         movedEvents,
         addedTags,
+      };
+    },
+
+    async listSeries(): Promise<SeriesSummary[]> {
+      return Array.from(seriesMap.values())
+        .sort((a, b) => a.title.localeCompare(b.title) || a.variant.localeCompare(b.variant))
+        .map(buildSeriesSummary);
+    },
+
+    async getSeries(seriesUid: string): Promise<Series> {
+      const s = seriesMap.get(seriesUid);
+      if (!s) {
+        throw new Error(`Series not found: ${seriesUid}`);
+      }
+      return { ...s, extraData: { ...s.extraData } };
+    },
+
+    async createSeries(input: CreateSeriesInput): Promise<Series> {
+      const title = input.title.trim();
+      if (!title) {
+        throw new Error("Series title cannot be empty.");
+      }
+      const variant = (input.variant ?? "").trim();
+      for (const existing of seriesMap.values()) {
+        if (existing.title === title && existing.variant === variant) {
+          throw new Error(`Series already exists: ${title}${variant ? ` (${variant})` : ""}`);
+        }
+      }
+      const ts = Date.now();
+      const s: Series = {
+        uid: nextUid("series"),
+        title,
+        variant,
+        description: input.description ?? "",
+        coverBlobSha256: input.coverBlobSha256 ?? null,
+        unitCountTarget: input.unitCountTarget ?? 0,
+        extraData: { ...(input.extraData ?? {}) },
+        createdAt: ts,
+        updatedAt: ts,
+        updatedByDeviceId: "mock-device",
+      };
+      seriesMap.set(s.uid, s);
+      return { ...s, extraData: { ...s.extraData } };
+    },
+
+    async updateSeries(input: UpdateSeriesInput): Promise<Series> {
+      const existing = seriesMap.get(input.uid);
+      if (!existing) {
+        throw new Error(`Series not found: ${input.uid}`);
+      }
+      const title = input.title.trim();
+      if (!title) {
+        throw new Error("Series title cannot be empty.");
+      }
+      const variant =
+        input.variant !== undefined ? input.variant.trim() : existing.variant;
+      for (const other of seriesMap.values()) {
+        if (other.uid !== existing.uid && other.title === title && other.variant === variant) {
+          throw new Error(`Series already exists: ${title}${variant ? ` (${variant})` : ""}`);
+        }
+      }
+      const updated: Series = {
+        ...existing,
+        title,
+        variant,
+        description:
+          input.description !== undefined ? input.description : existing.description,
+        coverBlobSha256:
+          input.coverBlobSha256 !== undefined
+            ? input.coverBlobSha256
+            : existing.coverBlobSha256,
+        unitCountTarget:
+          input.unitCountTarget !== undefined
+            ? input.unitCountTarget
+            : existing.unitCountTarget,
+        extraData:
+          input.extraData !== undefined
+            ? { ...input.extraData }
+            : { ...existing.extraData },
+        updatedAt: Date.now(),
+      };
+      seriesMap.set(updated.uid, updated);
+      return { ...updated, extraData: { ...updated.extraData } };
+    },
+
+    async deleteSeries(seriesUid: string): Promise<void> {
+      if (!seriesMap.has(seriesUid)) {
+        throw new Error(`Series not found: ${seriesUid}`);
+      }
+      const ts = Date.now();
+      for (const [wUid, w] of works.entries()) {
+        if (w.seriesUid === seriesUid) {
+          works.set(wUid, {
+            ...w,
+            seriesUid: null,
+            seriesOrder: null,
+            seriesLabel: "",
+            updatedAt: ts,
+          });
+        }
+      }
+      seriesMap.delete(seriesUid);
+    },
+
+    async assignWorksToSeries(input: AssignWorksToSeriesInput): Promise<Series> {
+      const ts = Date.now();
+      let series: Series | undefined;
+      if (input.seriesUid?.trim()) {
+        series = seriesMap.get(input.seriesUid.trim());
+        if (!series) {
+          throw new Error(`Series not found: ${input.seriesUid}`);
+        }
+      } else if (input.newSeriesTitle?.trim()) {
+        const created = await this.createSeries({
+          title: input.newSeriesTitle.trim(),
+          variant: input.newSeriesVariant ?? "",
+          coverBlobSha256: input.newSeriesCoverBlobSha256 ?? null,
+        });
+        series = seriesMap.get(created.uid);
+      } else {
+        throw new Error("Either seriesUid or newSeriesTitle is required.");
+      }
+      if (!series) {
+        throw new Error("Failed to resolve target series.");
+      }
+
+      let fallbackCover = series.coverBlobSha256;
+      for (const member of input.members) {
+        const w = works.get(member.workUid);
+        if (!w) {
+          throw new Error(`Work not found: ${member.workUid}`);
+        }
+        if (!fallbackCover && w.coverBlobSha256) {
+          fallbackCover = w.coverBlobSha256;
+        }
+        works.set(w.uid, {
+          ...w,
+          seriesUid: series.uid,
+          seriesOrder: member.seriesOrder ?? null,
+          seriesLabel: member.seriesLabel?.trim() ?? "",
+          updatedAt: ts,
+        });
+      }
+
+      if (!series.coverBlobSha256 && fallbackCover) {
+        series = { ...series, coverBlobSha256: fallbackCover, updatedAt: ts };
+        seriesMap.set(series.uid, series);
+      }
+
+      return { ...series, extraData: { ...series.extraData } };
+    },
+
+    async unlinkWorksFromSeries(
+      input: UnlinkWorksFromSeriesInput,
+    ): Promise<number> {
+      const ts = Date.now();
+      let count = 0;
+      for (const wUid of input.workUids) {
+        const w = works.get(wUid);
+        if (w && w.seriesUid) {
+          works.set(wUid, {
+            ...w,
+            seriesUid: null,
+            seriesOrder: null,
+            seriesLabel: "",
+            updatedAt: ts,
+          });
+          count += 1;
+        }
+      }
+      return count;
+    },
+
+    async splitWorkUnitsIntoSeries(
+      input: SplitWorkUnitsIntoSeriesInput,
+    ): Promise<SplitWorkUnitsIntoSeriesResult> {
+      const source = works.get(input.workUid);
+      if (!source) {
+        throw new Error(`Work not found: ${input.workUid}`);
+      }
+      const allSourceUnits = Array.from(units.values())
+        .filter((u) => u.workUid === source.uid)
+        .sort((a, b) => a.sortIndex - b.sortIndex || a.uid.localeCompare(b.uid));
+      const requestedSet =
+        input.unitUids && input.unitUids.length > 0
+          ? new Set(input.unitUids)
+          : null;
+      const selectedUnits = requestedSet
+        ? allSourceUnits.filter((u) => requestedSet.has(u.uid))
+        : allSourceUnits;
+      if (selectedUnits.length === 0) {
+        throw new Error("No units selected to split into a series.");
+      }
+
+      const ts = Date.now();
+      let series: Series | undefined;
+      if (!input.seriesTitle?.trim() && source.seriesUid) {
+        series = seriesMap.get(source.seriesUid);
+      }
+      if (!series) {
+        const title = input.seriesTitle?.trim() || source.title;
+        const variant =
+          input.seriesVariant != null
+            ? input.seriesVariant.trim()
+            : source.variant;
+        series = Array.from(seriesMap.values()).find(
+          (s) => s.title === title && s.variant === variant,
+        );
+        if (!series) {
+          const created = await this.createSeries({
+            title,
+            variant,
+            description: source.description,
+            coverBlobSha256: source.coverBlobSha256,
+            unitCountTarget: selectedUnits.length,
+            extraData: { ...source.extraData },
+          });
+          series = seriesMap.get(created.uid)!;
+        }
+      }
+
+      const sourceTags = [...(workTags.get(source.uid) ?? [])];
+      const createdWorkUids: string[] = [];
+      let movedSessions = 0;
+      let movedEvents = 0;
+
+      for (let i = 0; i < selectedUnits.length; i += 1) {
+        const u = selectedUnits[i];
+        const parsedOrder = Number.parseFloat(u.numberLabel.trim());
+        const seriesOrder = Number.isFinite(parsedOrder) ? parsedOrder : i + 1;
+        const seriesLabel = u.numberLabel.trim() || String(i + 1);
+        const unitDisplayTitle = u.title.trim();
+        const newTitle = unitDisplayTitle
+          ? unitDisplayTitle
+          : `${source.title} ${seriesLabel}`.trim();
+
+        const newWorkUid = nextUid("work");
+        const newWork: Work = {
+          uid: newWorkUid,
+          title: newTitle,
+          variant: source.variant,
+          category: source.category,
+          subcategory: source.subcategory,
+          status: source.status,
+          trackingStatus: u.trackingStatus,
+          language: source.language,
+          description: "",
+          coverBlobSha256: u.coverBlobSha256 ?? source.coverBlobSha256,
+          characterCountTarget: u.characterCount,
+          unitCountTarget: 1,
+          extraData: { ...source.extraData },
+          seriesUid: series.uid,
+          seriesOrder,
+          seriesLabel,
+          createdAt: ts,
+          updatedAt: ts,
+          updatedByDeviceId: "mock-device",
+        };
+        works.set(newWorkUid, newWork);
+        workTags.set(newWorkUid, [...sourceTags]);
+        createdWorkUids.push(newWorkUid);
+
+        units.set(u.uid, {
+          ...u,
+          workUid: newWorkUid,
+          sortIndex: 1,
+          updatedAt: ts,
+        });
+
+        for (const s of sessions) {
+          if (s.workUid === source.uid && s.unitUid === u.uid) {
+            s.workUid = newWorkUid;
+            s.workTitle = newWork.title;
+            s.workVariant = newWork.variant;
+            movedSessions += 1;
+          }
+        }
+        for (const sent of mockSentences) {
+          if (sent.workUid === source.uid && sent.unitUid === u.uid) {
+            sent.workUid = newWorkUid;
+            sent.workTitle = newWork.title;
+            movedEvents += 1;
+          }
+        }
+      }
+
+      const remainingUnits = Array.from(units.values()).filter(
+        (u) => u.workUid === source.uid,
+      );
+      let sourceWorkDeleted = false;
+      if (remainingUnits.length === 0 && createdWorkUids.length > 0) {
+        const firstWorkUid = createdWorkUids[0];
+        const firstWork = works.get(firstWorkUid)!;
+        for (const s of sessions) {
+          if (s.workUid === source.uid) {
+            s.workUid = firstWorkUid;
+            s.workTitle = firstWork.title;
+            s.workVariant = firstWork.variant;
+            movedSessions += 1;
+          }
+        }
+        for (const sent of mockSentences) {
+          if (sent.workUid === source.uid) {
+            sent.workUid = firstWorkUid;
+            sent.workTitle = firstWork.title;
+            movedEvents += 1;
+          }
+        }
+        works.delete(source.uid);
+        workTags.delete(source.uid);
+        sourceWorkDeleted = true;
+      }
+
+      return {
+        series: { ...series, extraData: { ...series.extraData } },
+        createdWorks: createdWorkUids.map((uid) => buildWorkDetail(uid)),
+        sourceWorkDeleted,
+        movedSessions,
+        movedEvents,
       };
     },
 
@@ -3282,6 +3711,14 @@ export function createMockServices(): AppServices {
       const kanjiSort: KanjiSortPreset = req?.kanjiSort ?? "frequency";
       const bucketChars = req?.noveltyBucketChars ?? 25000;
       const workFilter = req?.workUid ? works.get(req.workUid) ?? null : null;
+      const seriesFilterTitles =
+        !workFilter && req?.seriesUid
+          ? new Set(
+              Array.from(works.values())
+                .filter((w) => w.seriesUid === req.seriesUid)
+                .map((w) => w.title),
+            )
+          : null;
       const includeKanji = req?.includeKanji ?? true;
       const includeNovelty = req?.includeNovelty ?? true;
       const includeMining = req?.includeMining ?? true;
@@ -3363,7 +3800,8 @@ export function createMockServices(): AppServices {
           ].filter(
             (c) =>
               c.lookupCount >= minLookups &&
-              (!workFilter || c.latestWorkTitle === workFilter.title),
+              (!workFilter || c.latestWorkTitle === workFilter.title) &&
+              (!seriesFilterTitles || seriesFilterTitles.has(c.latestWorkTitle)),
           )
         : [];
 
@@ -4911,31 +5349,38 @@ export function createMockServices(): AppServices {
       workUid: string,
       folderPath: string,
     ): Promise<RelinkWorkAssetsResult> {
-      const work = works.get(workUid);
-      if (!work) {
-        throw new Error(`Work not found: ${workUid}`);
+      const directWork = works.get(workUid);
+      const targetWorks = directWork
+        ? [directWork]
+        : Array.from(works.values())
+            .filter((w) => w.seriesUid === workUid)
+            .sort((a, b) => (a.seriesOrder ?? Infinity) - (b.seriesOrder ?? Infinity));
+      if (targetWorks.length === 0) {
+        throw new Error(`Work or series not found: ${workUid}`);
       }
       const cleanFolder = folderPath.trim().replace(/[\\/]+$/, "");
       if (!cleanFolder) {
         throw new Error("Folder path cannot be empty");
       }
+      const targetWorkUids = new Set(targetWorks.map((w) => w.uid));
       const workUnits = Array.from(units.values())
-        .filter((u) => u.workUid === workUid)
+        .filter((u) => targetWorkUids.has(u.workUid))
         .sort((a, b) => a.sortIndex - b.sortIndex);
-      const ext =
-        work.category === "Watching"
-          ? "mkv"
-          : work.category === "Listening"
-            ? "mp3"
-            : work.subcategory.toLowerCase().includes("manga")
-              ? "cbz"
-              : "epub";
 
       const matches: RelinkWorkAssetsResult["matches"] = [];
       const unmatchedUnitUids: string[] = [];
       let skippedCount = 0;
 
       for (const u of workUnits) {
+        const unitWork = works.get(u.workUid) ?? targetWorks[0];
+        const ext =
+          unitWork.category === "Watching"
+            ? "mkv"
+            : unitWork.category === "Listening"
+              ? "mp3"
+              : unitWork.subcategory.toLowerCase().includes("manga")
+                ? "cbz"
+                : "epub";
         if (
           u.mediaAssetUri &&
           (u.mediaAssetUri.startsWith("managed://") ||
@@ -4945,7 +5390,7 @@ export function createMockServices(): AppServices {
           continue;
         }
         const label = u.numberLabel || String(u.sortIndex);
-        const fileName = `${work.title}_${label}.${ext}`;
+        const fileName = `${unitWork.title}_${label}.${ext}`;
         const fullPath = `${cleanFolder}/${fileName}`;
         const sha =
           u.mediaAssetSha256 ??
@@ -5089,7 +5534,7 @@ export function createMockServices(): AppServices {
           workVariant: work.variant,
           category: work.category,
           subcategory: work.subcategory,
-          coverBlobSha256: work.coverBlobSha256,
+          coverBlobSha256: u.coverBlobSha256 ?? work.coverBlobSha256,
           unit: { ...u },
           progress,
           lastActivityAt,
@@ -5102,7 +5547,13 @@ export function createMockServices(): AppServices {
     async getReadingBookshelf(): Promise<BookshelfWork[]> {
       const avExtRe = /\.(mp4|m4v|mkv|webm|avi|mov|mp3|m4a|m4b|flac|ogg|opus|wav|aac)(?:[?#]|$)/i;
       const mangaExtRe = /\.(cbz|cbr|zip|pdf|mokuro)(?:[?#]|$)/i;
-      const formatUnitLabel = (u: Unit): string => {
+      const formatUnitLabel = (u: Unit, w: Work, isSeriesGroup: boolean): string => {
+        if (isSeriesGroup) {
+          const sl = (w.seriesLabel ?? "").trim();
+          if (sl) return sl;
+          const wt = w.title.trim();
+          if (wt) return wt;
+        }
         const prefixMap: Record<Unit["unitKind"], string> = {
           volume: "Vol.",
           chapter: "Ch.",
@@ -5132,134 +5583,181 @@ export function createMockServices(): AppServices {
         return `${fmt} · ${src}`;
       };
 
-      const result: BookshelfWork[] = [];
+      // Group active Reading works by seriesUid (when present in seriesMap) or work.uid
+      const groups = new Map<
+        string,
+        {
+          kind: "series" | "work";
+          series: Series | null;
+          memberWorks: Work[];
+        }
+      >();
       for (const work of works.values()) {
         if (work.status !== "Active" || work.category !== "Reading") continue;
-        const wUnits = Array.from(units.values())
-          .filter((u) => u.workUid === work.uid)
-          .sort((a, b) => a.sortIndex - b.sortIndex || a.uid.localeCompare(b.uid));
+        const sUid = work.seriesUid?.trim() || null;
+        const series = sUid ? seriesMap.get(sUid) ?? null : null;
+        const groupKey = series ? `series:${series.uid}` : `work:${work.uid}`;
+        let group = groups.get(groupKey);
+        if (!group) {
+          group = {
+            kind: series ? "series" : "work",
+            series,
+            memberWorks: [],
+          };
+          groups.set(groupKey, group);
+        }
+        group.memberWorks.push(work);
+      }
+
+      const result: BookshelfWork[] = [];
+      for (const group of groups.values()) {
+        const isSeriesGroup = group.kind === "series" && group.series !== null;
+        group.memberWorks.sort((a, b) => {
+          const oa = a.seriesOrder ?? Number.POSITIVE_INFINITY;
+          const ob = b.seriesOrder ?? Number.POSITIVE_INFINITY;
+          if (oa !== ob) return oa - ob;
+          return a.createdAt - b.createdAt || a.uid.localeCompare(b.uid);
+        });
 
         const acc: Array<{
           unit: BookshelfUnit;
           recency: number;
           shortLabel: string;
           isSyncedUnbound: boolean;
+          orderIdx: number;
         }> = [];
-        for (const u of wUnits) {
-          const trimmedUri = u.mediaAssetUri?.trim() || null;
-          if (trimmedUri && avExtRe.test(trimmedUri)) {
-            continue;
-          }
-          const isBound = Boolean(trimmedUri);
-          let progress: UnitReaderProgress = {
-            schemaVersion: 1,
-            percentComplete: 0,
-            updatedAt: 0,
-            lastOpenedAt: null,
-          };
-          const trimmedJson = (u.readerProgressJson || "").trim();
-          if (trimmedJson && trimmedJson !== "{}") {
-            try {
-              progress = {
-                ...progress,
-                ...(JSON.parse(trimmedJson) as Partial<UnitReaderProgress>),
-              };
-            } catch {
-              // ignore malformed progress JSON
+        let orderIdx = 0;
+
+        for (const work of group.memberWorks) {
+          const wUnits = Array.from(units.values())
+            .filter((u) => u.workUid === work.uid)
+            .sort((a, b) => a.sortIndex - b.sortIndex || a.uid.localeCompare(b.uid));
+          const isSoleUnit = wUnits.length === 1;
+
+          for (const u of wUnits) {
+            const trimmedUri = u.mediaAssetUri?.trim() || null;
+            if (trimmedUri && avExtRe.test(trimmedUri)) {
+              continue;
             }
-          }
-
-          const hasSyncedSha = Boolean(u.mediaAssetSha256?.trim());
-          const cloudEntry = mockCloudMedia.get(u.uid);
-          const cloudAvailable = !isBound && (Boolean(cloudEntry) || hasSyncedSha);
-          const hasReaderProgress = Boolean(
-            progress.epub ||
-              progress.manga ||
-              progress.activeSurface === "epub" ||
-              progress.activeSurface === "manga",
-          );
-          const isSyncedUnbound =
-            !isBound && (cloudAvailable || hasSyncedSha || hasReaderProgress);
-
-          const surface: BookshelfSurface =
-            (trimmedUri && mangaExtRe.test(trimmedUri)) ||
-            progress.activeSurface === "manga" ||
-            Boolean(progress.manga) ||
-            isMangaSubcategory(work.subcategory)
-              ? "manga"
-              : "epub";
-
-          const cloudSizeBytes = cloudAvailable
-            ? (cloudEntry?.sizeBytes ?? (surface === "manga" ? 4_400_000 : 1_250_000))
-            : null;
-          const cloudMokuroSha256 = cloudAvailable
-            ? (cloudEntry?.mokuroSha256 ??
-                (surface === "manga"
-                  ? `mokuro-${(u.mediaAssetSha256 ?? u.uid).slice(0, 16)}`
-                  : null))
-            : null;
-
-          let pct = progress.percentComplete ?? 0;
-          if (pct <= 0) {
-            if (progress.epub?.bookmark) {
-              pct = Math.max(0, Math.min(100, progress.epub.bookmark.progress * 100));
-            } else if (
-              progress.manga &&
-              progress.manga.totalPages > 0 &&
-              progress.manga.currentPage > 0
-            ) {
-              pct = Math.max(
-                0,
-                Math.min(100, (progress.manga.currentPage / progress.manga.totalPages) * 100),
-              );
+            const isBound = Boolean(trimmedUri);
+            let progress: UnitReaderProgress = {
+              schemaVersion: 1,
+              percentComplete: 0,
+              updatedAt: 0,
+              lastOpenedAt: null,
+            };
+            const trimmedJson = (u.readerProgressJson || "").trim();
+            if (trimmedJson && trimmedJson !== "{}") {
+              try {
+                progress = {
+                  ...progress,
+                  ...(JSON.parse(trimmedJson) as Partial<UnitReaderProgress>),
+                };
+              } catch {
+                // ignore malformed progress JSON
+              }
             }
-          }
-          const isFinished = u.trackingStatus === "Complete" || pct >= 99.9;
-          const percentComplete = isFinished ? 100 : Math.max(0, Math.min(100, pct));
-          const roundedPct = Math.round(percentComplete);
 
-          let progressLabel: string;
-          if (isFinished) {
-            progressLabel = "Finished";
-          } else if (!isBound && !cloudAvailable && percentComplete <= 0) {
-            progressLabel = "No file";
-          } else if (percentComplete > 0 || roundedPct > 0) {
-            progressLabel = `${roundedPct}%`;
-          } else {
-            progressLabel = "Unread";
-          }
+            const hasSyncedSha = Boolean(u.mediaAssetSha256?.trim());
+            const cloudEntry = mockCloudMedia.get(u.uid);
+            const cloudAvailable = !isBound && (Boolean(cloudEntry) || hasSyncedSha);
+            const hasReaderProgress = Boolean(
+              progress.epub ||
+                progress.manga ||
+                progress.activeSurface === "epub" ||
+                progress.activeSurface === "manga",
+            );
+            const isSyncedUnbound =
+              !isBound && (cloudAvailable || hasSyncedSha || hasReaderProgress);
 
-          const recency = Math.max(progress.lastOpenedAt ?? 0, progress.updatedAt ?? 0);
-          acc.push({
-            unit: {
-              uid: u.uid,
-              workUid: u.workUid,
-              unitKind: u.unitKind,
-              sortIndex: u.sortIndex,
-              numberLabel: u.numberLabel,
-              title: u.title,
-              coverBlobSha256: u.coverBlobSha256,
-              mediaAssetUri: trimmedUri,
-              mediaAssetSha256: u.mediaAssetSha256,
-              surface,
-              assetBadge: trimmedUri
-                ? formatAssetBadge(trimmedUri, surface)
-                : isSyncedUnbound && !cloudAvailable
-                  ? "Bind file"
-                  : null,
-              percentComplete,
-              progressLabel,
-              lastOpenedAt: progress.lastOpenedAt ?? null,
-              isBound,
-              isFinished,
-              cloudAvailable,
-              cloudSizeBytes,
-              cloudMokuroSha256,
-            },
-            recency,
-            shortLabel: formatUnitLabel(u),
-            isSyncedUnbound,
-          });
+            const surface: BookshelfSurface =
+              (trimmedUri && mangaExtRe.test(trimmedUri)) ||
+              progress.activeSurface === "manga" ||
+              Boolean(progress.manga) ||
+              isMangaSubcategory(work.subcategory)
+                ? "manga"
+                : "epub";
+
+            const cloudSizeBytes = cloudAvailable
+              ? (cloudEntry?.sizeBytes ?? (surface === "manga" ? 4_400_000 : 1_250_000))
+              : null;
+            const cloudMokuroSha256 = cloudAvailable
+              ? (cloudEntry?.mokuroSha256 ??
+                  (surface === "manga"
+                    ? `mokuro-${(u.mediaAssetSha256 ?? u.uid).slice(0, 16)}`
+                    : null))
+              : null;
+
+            let pct = progress.percentComplete ?? 0;
+            if (pct <= 0) {
+              if (progress.epub?.bookmark) {
+                pct = Math.max(0, Math.min(100, progress.epub.bookmark.progress * 100));
+              } else if (
+                progress.manga &&
+                progress.manga.totalPages > 0 &&
+                progress.manga.currentPage > 0
+              ) {
+                pct = Math.max(
+                  0,
+                  Math.min(100, (progress.manga.currentPage / progress.manga.totalPages) * 100),
+                );
+              }
+            }
+            const isFinished = u.trackingStatus === "Complete" || pct >= 99.9;
+            const percentComplete = isFinished ? 100 : Math.max(0, Math.min(100, pct));
+            const roundedPct = Math.round(percentComplete);
+
+            let progressLabel: string;
+            if (isFinished) {
+              progressLabel = "Finished";
+            } else if (!isBound && !cloudAvailable && percentComplete <= 0) {
+              progressLabel = "No file";
+            } else if (percentComplete > 0 || roundedPct > 0) {
+              progressLabel = `${roundedPct}%`;
+            } else {
+              progressLabel = "Unread";
+            }
+
+            const recency = Math.max(progress.lastOpenedAt ?? 0, progress.updatedAt ?? 0);
+            const effectiveUnitCover =
+              u.coverBlobSha256 ??
+              (isSeriesGroup && isSoleUnit ? work.coverBlobSha256 : null);
+
+            acc.push({
+              unit: {
+                uid: u.uid,
+                workUid: u.workUid,
+                workTitle: work.title,
+                seriesOrder: work.seriesOrder ?? null,
+                seriesLabel: work.seriesLabel ?? "",
+                unitKind: u.unitKind,
+                sortIndex: u.sortIndex,
+                numberLabel: u.numberLabel,
+                title: u.title,
+                coverBlobSha256: effectiveUnitCover,
+                mediaAssetUri: trimmedUri,
+                mediaAssetSha256: u.mediaAssetSha256,
+                surface,
+                assetBadge: trimmedUri
+                  ? formatAssetBadge(trimmedUri, surface)
+                  : isSyncedUnbound && !cloudAvailable
+                    ? "Bind file"
+                    : null,
+                percentComplete,
+                progressLabel,
+                lastOpenedAt: progress.lastOpenedAt ?? null,
+                isBound,
+                isFinished,
+                cloudAvailable,
+                cloudSizeBytes,
+                cloudMokuroSha256,
+              },
+              recency,
+              shortLabel: formatUnitLabel(u, work, isSeriesGroup),
+              isSyncedUnbound,
+              orderIdx: orderIdx++,
+            });
+          }
         }
 
         const bound = acc.filter((item) => item.unit.isBound);
@@ -5272,8 +5770,8 @@ export function createMockServices(): AppServices {
         candidates.sort((a, b) => {
           if (b.recency !== a.recency) return b.recency - a.recency;
           return unfinishedPool.length > 0
-            ? a.unit.sortIndex - b.unit.sortIndex
-            : b.unit.sortIndex - a.unit.sortIndex;
+            ? a.orderIdx - b.orderIdx
+            : b.orderIdx - a.orderIdx;
         });
         const resume = candidates[0];
         const allFinished = acc.every((item) => item.unit.isFinished);
@@ -5301,14 +5799,27 @@ export function createMockServices(): AppServices {
           bookmarkSummary = `${resume.shortLabel} · ${resume.unit.progressLabel}`;
         }
 
+        const primaryWork = group.memberWorks[0];
+        const fallbackCover =
+          group.series?.coverBlobSha256 ??
+          group.memberWorks.find((w) => Boolean(w.coverBlobSha256))?.coverBlobSha256 ??
+          acc.find((item) => Boolean(item.unit.coverBlobSha256))?.unit.coverBlobSha256 ??
+          null;
+        const maxUpdatedAt = Math.max(
+          group.series?.updatedAt ?? 0,
+          ...group.memberWorks.map((w) => w.updatedAt),
+        );
+
         result.push({
-          uid: work.uid,
-          title: work.title,
-          variant: work.variant,
-          subcategory: work.subcategory,
-          description: work.description,
-          coverBlobSha256: work.coverBlobSha256,
-          updatedAt: work.updatedAt,
+          kind: group.kind,
+          seriesUid: group.series?.uid ?? null,
+          uid: group.series ? group.series.uid : primaryWork.uid,
+          title: group.series ? group.series.title : primaryWork.title,
+          variant: group.series ? group.series.variant : primaryWork.variant,
+          subcategory: primaryWork.subcategory,
+          description: group.series ? group.series.description : primaryWork.description,
+          coverBlobSha256: fallbackCover,
+          updatedAt: maxUpdatedAt,
           lastReadAt: resumePool.reduce((max, item) => Math.max(max, item.recency), 0),
           resumeUnitUid: resume.unit.uid,
           resumeUnitLabel: resume.shortLabel,
@@ -5317,14 +5828,14 @@ export function createMockServices(): AppServices {
           isFinished: allFinished,
           boundUnitCount: bound.length,
           units: acc.map((item) => item.unit),
-          webnovelProvider: work.extraData?.webnovel_provider?.trim() || null,
-          webnovelUrl: work.extraData?.webnovel_url?.trim() || null,
-          webnovelChaptersCount: work.extraData?.webnovel_chapters_count
-            ? Number.parseInt(work.extraData.webnovel_chapters_count, 10) || null
+          webnovelProvider: primaryWork.extraData?.webnovel_provider?.trim() || null,
+          webnovelUrl: primaryWork.extraData?.webnovel_url?.trim() || null,
+          webnovelChaptersCount: primaryWork.extraData?.webnovel_chapters_count
+            ? Number.parseInt(primaryWork.extraData.webnovel_chapters_count, 10) || null
             : null,
           webnovelIncludeNotes:
-            work.extraData?.webnovel_include_notes !== undefined
-              ? work.extraData.webnovel_include_notes !== "false"
+            primaryWork.extraData?.webnovel_include_notes !== undefined
+              ? primaryWork.extraData.webnovel_include_notes !== "false"
               : null,
         });
       }
@@ -5790,6 +6301,8 @@ export function createMockServices(): AppServices {
       }
 
       const now = Date.now();
+      const targetSeriesUid = target?.seriesUid?.trim() || null;
+      const explicitWorkTitle = Boolean(target?.workTitle?.trim());
       let work = target?.workUid?.trim()
         ? works.get(target.workUid.trim())
         : undefined;
@@ -5801,12 +6314,13 @@ export function createMockServices(): AppServices {
             const vb = b.variant.trim() === "" ? 0 : 1;
             return va - vb || b.updatedAt - a.updatedAt;
           })
-          .find(
-            (w) =>
-              w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase() ||
-              cleanEpubTitle(w.title, null, stripOpts)
-                .cleaned.trim()
-                .toLowerCase() === finalWorkTitle.toLowerCase(),
+          .find((w) =>
+            explicitWorkTitle
+              ? w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase()
+              : w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase() ||
+                cleanEpubTitle(w.title, null, stripOpts)
+                  .cleaned.trim()
+                  .toLowerCase() === finalWorkTitle.toLowerCase(),
           );
       }
       let createdWork = false;
@@ -5826,15 +6340,39 @@ export function createMockServices(): AppServices {
           characterCountTarget: 0,
           unitCountTarget: 0,
           extraData: {},
+          seriesUid: targetSeriesUid,
+          seriesOrder: target?.seriesOrder ?? null,
+          seriesLabel: target?.seriesLabel?.trim() ?? "",
           createdAt: now,
           updatedAt: now,
           updatedByDeviceId: "mock-device",
         };
         works.set(work.uid, work);
         workTags.set(work.uid, []);
-      } else if (!work.coverBlobSha256 && coverSha) {
-        work = { ...work, coverBlobSha256: coverSha, updatedAt: now };
-        works.set(work.uid, work);
+      } else {
+        const needsCover = !work.coverBlobSha256 && Boolean(coverSha);
+        const needsSeries = Boolean(targetSeriesUid && !work.seriesUid);
+        if (needsCover || needsSeries) {
+          work = {
+            ...work,
+            coverBlobSha256: needsCover ? coverSha : work.coverBlobSha256,
+            seriesUid: needsSeries ? targetSeriesUid : work.seriesUid,
+            seriesOrder: needsSeries
+              ? (target?.seriesOrder ?? work.seriesOrder ?? null)
+              : work.seriesOrder,
+            seriesLabel: needsSeries
+              ? (target?.seriesLabel?.trim() || work.seriesLabel || "")
+              : work.seriesLabel,
+            updatedAt: now,
+          };
+          works.set(work.uid, work);
+        }
+      }
+      if (targetSeriesUid && coverSha) {
+        const s = seriesMap.get(targetSeriesUid);
+        if (s && !s.coverBlobSha256) {
+          seriesMap.set(s.uid, { ...s, coverBlobSha256: coverSha, updatedAt: now });
+        }
       }
 
       const workUnits = Array.from(units.values()).filter(
@@ -5920,6 +6458,8 @@ export function createMockServices(): AppServices {
       const finalUnitTitle =
         target?.unitTitle?.trim() || preview.suggestedUnitTitle;
       const now = Date.now();
+      const targetSeriesUid = target?.seriesUid?.trim() || null;
+      const explicitWorkTitle = Boolean(target?.workTitle?.trim());
 
       let work = target?.workUid?.trim()
         ? works.get(target.workUid.trim())
@@ -5928,9 +6468,11 @@ export function createMockServices(): AppServices {
         work = Array.from(works.values()).find(
           (w) =>
             w.category === "Reading" &&
-            cleanEpubTitle(w.title, null, stripOpts)
-              .cleaned.trim()
-              .toLowerCase() === finalWorkTitle.toLowerCase(),
+            (explicitWorkTitle
+              ? w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase()
+              : cleanEpubTitle(w.title, null, stripOpts)
+                  .cleaned.trim()
+                  .toLowerCase() === finalWorkTitle.toLowerCase()),
         );
       }
       let createdWork = false;
@@ -5950,12 +6492,24 @@ export function createMockServices(): AppServices {
           characterCountTarget: 0,
           unitCountTarget: 0,
           extraData: {},
+          seriesUid: targetSeriesUid,
+          seriesOrder: target?.seriesOrder ?? null,
+          seriesLabel: target?.seriesLabel?.trim() ?? "",
           createdAt: now,
           updatedAt: now,
           updatedByDeviceId: "mock-device",
         };
         works.set(work.uid, work);
         workTags.set(work.uid, []);
+      } else if (targetSeriesUid && !work.seriesUid) {
+        work = {
+          ...work,
+          seriesUid: targetSeriesUid,
+          seriesOrder: target?.seriesOrder ?? work.seriesOrder ?? null,
+          seriesLabel: target?.seriesLabel?.trim() || work.seriesLabel || "",
+          updatedAt: now,
+        };
+        works.set(work.uid, work);
       }
 
       const workUnits = Array.from(units.values()).filter(
@@ -6235,15 +6789,25 @@ export function createMockServices(): AppServices {
       const finalNumberLabel = target?.numberLabel?.trim() || derived.suggestedNumberLabel;
       const finalUnitTitle = target?.unitTitle?.trim() || derived.suggestedUnitTitle;
       const now = Date.now();
+      const targetSeriesUid = target?.seriesUid?.trim() || null;
+      const explicitWorkTitle = Boolean(target?.workTitle?.trim());
+
+      let coverSha: string | null = null;
+      if (parsed.coverDataUrl) {
+        coverSha = nextUid("cov");
+        coverMap.set(coverSha, parsed.coverDataUrl);
+      }
 
       let work = target?.workUid?.trim() ? works.get(target.workUid.trim()) : undefined;
       if (!work) {
         work = Array.from(works.values()).find(
           (w) =>
             w.category === "Reading" &&
-            cleanEpubTitle(w.title, null, stripOpts)
-              .cleaned.trim()
-              .toLowerCase() === finalWorkTitle.toLowerCase(),
+            (explicitWorkTitle
+              ? w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase()
+              : cleanEpubTitle(w.title, null, stripOpts)
+                  .cleaned.trim()
+                  .toLowerCase() === finalWorkTitle.toLowerCase()),
         );
       }
       let createdWork = false;
@@ -6259,15 +6823,43 @@ export function createMockServices(): AppServices {
           trackingStatus: "Ongoing",
           language: finalLanguage,
           description: "",
-          coverBlobSha256: null,
+          coverBlobSha256: coverSha,
           characterCountTarget: 0,
           unitCountTarget: 0,
           extraData: {},
+          seriesUid: targetSeriesUid,
+          seriesOrder: target?.seriesOrder ?? null,
+          seriesLabel: target?.seriesLabel?.trim() ?? "",
           createdAt: now,
           updatedAt: now,
           updatedByDeviceId: "mock-device",
         };
         works.set(work.uid, work);
+        workTags.set(work.uid, []);
+      } else {
+        const needsCover = !work.coverBlobSha256 && Boolean(coverSha);
+        const needsSeries = Boolean(targetSeriesUid && !work.seriesUid);
+        if (needsCover || needsSeries) {
+          work = {
+            ...work,
+            coverBlobSha256: needsCover ? coverSha : work.coverBlobSha256,
+            seriesUid: needsSeries ? targetSeriesUid : work.seriesUid,
+            seriesOrder: needsSeries
+              ? (target?.seriesOrder ?? work.seriesOrder ?? null)
+              : work.seriesOrder,
+            seriesLabel: needsSeries
+              ? (target?.seriesLabel?.trim() || work.seriesLabel || "")
+              : work.seriesLabel,
+            updatedAt: now,
+          };
+          works.set(work.uid, work);
+        }
+      }
+      if (targetSeriesUid && coverSha) {
+        const s = seriesMap.get(targetSeriesUid);
+        if (s && !s.coverBlobSha256) {
+          seriesMap.set(s.uid, { ...s, coverBlobSha256: coverSha, updatedAt: now });
+        }
       }
       const workUnits = Array.from(units.values()).filter((u) => u.workUid === work.uid);
       const nextSort = workUnits.reduce((max, u) => Math.max(max, u.sortIndex), 0) + 1;
@@ -6290,7 +6882,7 @@ export function createMockServices(): AppServices {
         characterCount: parsed.manifest.totalChars || existingUnit?.characterCount || 0,
         pageCount: parsed.manifest.pageCount,
         durationSeconds: existingUnit?.durationSeconds ?? 0,
-        coverBlobSha256: existingUnit?.coverBlobSha256 ?? null,
+        coverBlobSha256: existingUnit?.coverBlobSha256 ?? coverSha,
         trackingStatus: existingUnit?.trackingStatus ?? "Ongoing",
         mediaAssetUri: managedUri,
         mediaAssetSha256: sha,
@@ -6335,15 +6927,27 @@ export function createMockServices(): AppServices {
       const finalNumberLabel = target?.numberLabel?.trim() || preview.suggestedNumberLabel;
       const finalUnitTitle = target?.unitTitle?.trim() || preview.suggestedUnitTitle;
       const now = Date.now();
+      const targetSeriesUid = target?.seriesUid?.trim() || null;
+      const explicitWorkTitle = Boolean(target?.workTitle?.trim());
+
+      const unitUid = nextUid("unit");
+      const seeded = buildSeededYotsubaManga(unitUid);
+      let coverSha: string | null = null;
+      if (seeded.coverDataUrl) {
+        coverSha = nextUid("cov");
+        coverMap.set(coverSha, seeded.coverDataUrl);
+      }
 
       let work = target?.workUid?.trim() ? works.get(target.workUid.trim()) : undefined;
       if (!work) {
         work = Array.from(works.values()).find(
           (w) =>
             w.category === "Reading" &&
-            cleanEpubTitle(w.title, null, stripOpts)
-              .cleaned.trim()
-              .toLowerCase() === finalWorkTitle.toLowerCase(),
+            (explicitWorkTitle
+              ? w.title.trim().toLowerCase() === finalWorkTitle.toLowerCase()
+              : cleanEpubTitle(w.title, null, stripOpts)
+                  .cleaned.trim()
+                  .toLowerCase() === finalWorkTitle.toLowerCase()),
         );
       }
       let createdWork = false;
@@ -6359,20 +6963,46 @@ export function createMockServices(): AppServices {
           trackingStatus: "Ongoing",
           language: finalLanguage,
           description: "",
-          coverBlobSha256: null,
+          coverBlobSha256: coverSha,
           characterCountTarget: 0,
           unitCountTarget: 0,
           extraData: {},
+          seriesUid: targetSeriesUid,
+          seriesOrder: target?.seriesOrder ?? null,
+          seriesLabel: target?.seriesLabel?.trim() ?? "",
           createdAt: now,
           updatedAt: now,
           updatedByDeviceId: "mock-device",
         };
         works.set(work.uid, work);
+        workTags.set(work.uid, []);
+      } else {
+        const needsCover = !work.coverBlobSha256 && Boolean(coverSha);
+        const needsSeries = Boolean(targetSeriesUid && !work.seriesUid);
+        if (needsCover || needsSeries) {
+          work = {
+            ...work,
+            coverBlobSha256: needsCover ? coverSha : work.coverBlobSha256,
+            seriesUid: needsSeries ? targetSeriesUid : work.seriesUid,
+            seriesOrder: needsSeries
+              ? (target?.seriesOrder ?? work.seriesOrder ?? null)
+              : work.seriesOrder,
+            seriesLabel: needsSeries
+              ? (target?.seriesLabel?.trim() || work.seriesLabel || "")
+              : work.seriesLabel,
+            updatedAt: now,
+          };
+          works.set(work.uid, work);
+        }
+      }
+      if (targetSeriesUid && coverSha) {
+        const s = seriesMap.get(targetSeriesUid);
+        if (s && !s.coverBlobSha256) {
+          seriesMap.set(s.uid, { ...s, coverBlobSha256: coverSha, updatedAt: now });
+        }
       }
       const workUnits = Array.from(units.values()).filter((u) => u.workUid === work.uid);
       const nextSort = workUnits.reduce((max, u) => Math.max(max, u.sortIndex), 0) + 1;
-      const unitUid = nextUid("unit");
-      const seeded = buildSeededYotsubaManga(unitUid);
       const unit: Unit = {
         uid: unitUid,
         workUid: work.uid,
@@ -6383,7 +7013,7 @@ export function createMockServices(): AppServices {
         characterCount: seeded.manifest.totalChars,
         pageCount: seeded.manifest.pageCount,
         durationSeconds: 0,
-        coverBlobSha256: null,
+        coverBlobSha256: coverSha,
         trackingStatus: "Ongoing",
         mediaAssetUri: localPath.trim(),
         mediaAssetSha256: preview.sha256,
@@ -6569,6 +7199,9 @@ export function createMockServices(): AppServices {
         unitKind: "volume",
         numberLabel,
         unitTitle,
+        seriesUid: input.seriesUid ?? undefined,
+        seriesOrder: input.seriesOrder ?? undefined,
+        seriesLabel: input.seriesLabel ?? undefined,
       });
     },
     async getDictionaryConfig() {

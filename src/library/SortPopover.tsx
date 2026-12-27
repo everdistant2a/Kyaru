@@ -20,6 +20,7 @@ const BUILTIN_SORT_FIELDS: Array<{
   label: string;
   field: Extract<SortField, { kind: "builtin" }>["field"];
 }> = [
+  { label: "Series & Volume Order", field: "seriesOrder" },
   { label: "Recently Updated", field: "updatedAt" },
   { label: "Last Activity", field: "lastActivity" },
   { label: "First Activity", field: "firstActivity" },

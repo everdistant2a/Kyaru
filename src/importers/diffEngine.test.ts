@@ -57,6 +57,7 @@ const existingWork: WorkDetail = {
       updatedByDeviceId: "dev",
     },
   ],
+  seriesUnits: [],
 };
 
 const proposed: ProposedMetadata = {
@@ -217,5 +218,25 @@ describe("diffEngine computeMetadataDiff and buildApplyImportInput", () => {
     );
     expect(uncheckedInput.category).toBeUndefined();
     expect(uncheckedInput.subcategory).toBeUndefined();
+  });
+
+  it("proposes a Link to Series action when extraData contains Series or Series Name", () => {
+    const withSeries: ProposedMetadata = {
+      ...proposed,
+      title: "キノの旅 3",
+      extraData: {
+        ...proposed.extraData,
+        Series: "キノの旅",
+      },
+    };
+    const plan = computeMetadataDiff(existingWork, withSeries);
+    expect(plan.seriesProposal).toEqual({
+      seriesTitle: "キノの旅",
+      suggestedOrder: 3,
+      suggestedLabel: "Vol. 3",
+      defaultSelected: true,
+    });
+    const sel = defaultDiffSelection(plan);
+    expect(sel.linkToSeries).toBe(true);
   });
 });

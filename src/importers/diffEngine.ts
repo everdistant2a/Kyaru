@@ -3,6 +3,7 @@ import {
   getCategoryDefaultMismatch,
   inferDefaultCategoryFromSubcategory,
 } from "../library/mediaCategoryDefaults";
+import { extractSeriesStem } from "../reader/epub/bookshelfGrouping";
 import type {
   ApplyMetadataImportInput,
   CreateTagInput,
@@ -63,11 +64,19 @@ export interface UnitDiffRow {
   defaultSelected: boolean;
 }
 
+export interface SeriesLinkProposal {
+  seriesTitle: string;
+  suggestedOrder: number | null;
+  suggestedLabel: string;
+  defaultSelected: boolean;
+}
+
 export interface MetadataDiffPlan {
   scalars: ScalarDiffRow[];
   extraData: ExtraDataDiffRow[];
   tags: TagDiffRow[];
   units: UnitDiffRow[];
+  seriesProposal: SeriesLinkProposal | null;
 }
 
 export interface DiffSelectionState {
@@ -75,6 +84,7 @@ export interface DiffSelectionState {
   selectedExtraKeys: Set<string>;
   selectedTagKeys: Set<string>;
   selectedUnitIndices: Set<number>;
+  linkToSeries: boolean;
 }
 
 export function tagKey(tag: CreateTagInput): string {
@@ -253,7 +263,33 @@ export function computeMetadataDiff(
     };
   });
 
-  return { scalars, extraData, tags, units };
+  const rawSeriesTitle = (
+    getExtraDataEntry(proposed.extraData, "Series")?.value ??
+    getExtraDataEntry(proposed.extraData, "Series Name")?.value ??
+    ""
+  ).trim();
+
+  let seriesProposal: SeriesLinkProposal | null = null;
+  if (rawSeriesTitle) {
+    const titleForStem = proposed.title || work?.title || "";
+    const parsedStem = extractSeriesStem(titleForStem);
+    const parsedNum =
+      parsedStem.volumeLabel !== null ? Number(parsedStem.volumeLabel) : NaN;
+    const suggestedOrder = Number.isFinite(parsedNum) ? parsedNum : null;
+    const suggestedLabel = parsedStem.volumeLabel
+      ? /^\d+(\.\d+)?$/.test(parsedStem.volumeLabel)
+        ? `Vol. ${parsedStem.volumeLabel}`
+        : parsedStem.volumeLabel
+      : "";
+    seriesProposal = {
+      seriesTitle: rawSeriesTitle,
+      suggestedOrder,
+      suggestedLabel,
+      defaultSelected: !work?.seriesUid,
+    };
+  }
+
+  return { scalars, extraData, tags, units, seriesProposal };
 }
 
 export function defaultDiffSelection(plan: MetadataDiffPlan): DiffSelectionState {
@@ -272,6 +308,7 @@ export function defaultDiffSelection(plan: MetadataDiffPlan): DiffSelectionState
         .filter((u) => u.defaultSelected)
         .map((u) => u.unit.sortIndex),
     ),
+    linkToSeries: Boolean(plan.seriesProposal?.defaultSelected),
   };
 }
 
