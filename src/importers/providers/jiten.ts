@@ -1,3 +1,7 @@
+import {
+  deduplicateVolumeLabels,
+  extractSeriesStem,
+} from "../../reader/epub/bookshelfGrouping";
 import type {
   MediaCategory,
   UnitKind,
@@ -200,6 +204,7 @@ export function parseJitenDetailResponse(
     fieldSources["extra:Release Date"] = "entireSeries";
   }
 
+  const mainTitle = pickTitle(mainDeck);
   if (mainDeck.parentDeckId && parentDeck) {
     const parentTitle = pickTitle(parentDeck).trim();
     if (parentTitle) {
@@ -208,34 +213,104 @@ export function parseJitenDetailResponse(
     }
   }
 
+  const sourceUrl = `https://jiten.moe/decks/media/${mainDeck.deckId}`;
+  extraData["Source (Jiten)"] = sourceUrl;
+
+  const parsedChildStems = children.map((child) => {
+    const title = pickTitle(child);
+    const directStem = extractSeriesStem(title);
+    const stem =
+      directStem.volumeLabel !== null
+        ? directStem
+        : extractSeriesStem(`Series ${title}`);
+    return {
+      title,
+      stem,
+    };
+  });
+
+  const numberLabels = deduplicateVolumeLabels(
+    parsedChildStems.map(({ stem }, index) =>
+      stem.volumeLabel && /^\d+(?:\.\d+)?$/.test(stem.volumeLabel)
+        ? stem.volumeLabel
+        : String(index + 1),
+    ),
+  );
+
   const units: ProposedUnit[] = children.map((child, index) => {
-    const num = String(index + 1);
+    const { title: childTitle, stem } = parsedChildStems[index];
+    const numLabel = numberLabels[index] ?? String(index + 1);
+    const parsedVolNum =
+      stem.volumeLabel !== null ? Number(stem.volumeLabel) : NaN;
+    const inferredVolumeOrder = Number.isFinite(parsedVolNum)
+      ? parsedVolNum
+      : index + 1;
+    const inferredVolumeLabel = stem.volumeLabel ?? numLabel;
+
     const childDiff = child.difficulty ?? child.difficultyAlgorithmic;
+    const childSourceUrl =
+      typeof child.deckId === "number" && child.deckId > 0
+        ? `https://jiten.moe/decks/media/${child.deckId}`
+        : undefined;
+
+    const unitExtra: Record<string, string> = {};
+    if (childSourceUrl) {
+      unitExtra["Source (Jiten)"] = childSourceUrl;
+    }
+    if (typeof mainDeck.deckId === "number" && mainDeck.deckId > 0) {
+      unitExtra["Jiten Parent Deck"] = sourceUrl;
+    }
+    if (mainTitle.trim()) {
+      unitExtra["Series"] = mainTitle.trim();
+    }
+    if (typeof childDiff === "number" && childDiff > 0) {
+      unitExtra["Jiten Difficulty"] = childDiff.toFixed(1);
+    }
+    if (child.uniqueWordCount && child.uniqueWordCount > 0) {
+      unitExtra["Unique Words"] = String(child.uniqueWordCount);
+    }
+    if (child.uniqueKanjiCount && child.uniqueKanjiCount > 0) {
+      unitExtra["Unique Kanji"] = String(child.uniqueKanjiCount);
+    }
+    if (child.releaseDate) {
+      unitExtra["Release Date"] = child.releaseDate.slice(0, 10);
+    }
+
+    const subtitleParts: string[] = [];
+    if (typeof childDiff === "number" && childDiff > 0) {
+      subtitleParts.push(`Diff ${childDiff.toFixed(1)}`);
+    }
+    if (child.uniqueWordCount && child.uniqueWordCount > 0) {
+      subtitleParts.push(`${child.uniqueWordCount.toLocaleString()} words`);
+    }
+
     return {
       unitKind: mapped.unitKind,
       sortIndex: index + 1,
-      numberLabel: num,
-      title: pickTitle(child),
+      numberLabel: numLabel,
+      title: childTitle,
       characterCount: Math.max(0, Math.round(child.characterCount ?? 0)),
       pageCount: 0,
       durationSeconds: 0,
       coverUrl: jitenCoverUrl(child.coverName),
-      subtitle:
-        typeof childDiff === "number" && childDiff > 0
-          ? `Diff ${childDiff.toFixed(1)}`
+      subtitle: subtitleParts.length > 0 ? subtitleParts.join(" · ") : undefined,
+      externalId:
+        typeof child.deckId === "number" && child.deckId > 0
+          ? String(child.deckId)
           : undefined,
+      sourceUrl: childSourceUrl,
+      inferredVolumeOrder,
+      inferredVolumeLabel,
+      extraData: unitExtra,
     };
   });
-
-  const sourceUrl = `https://jiten.moe/decks/media/${mainDeck.deckId}`;
-  extraData["Source (Jiten)"] = sourceUrl;
 
   return {
     provider: "jiten",
     providerLabel: "Jiten.moe",
     sourceKey: "Source (Jiten)",
     sourceUrl,
-    title: pickTitle(mainDeck),
+    title: mainTitle,
     category: mapped.category,
     subcategory: mapped.subcategory,
     language: "Japanese",
@@ -263,9 +338,24 @@ export const jitenProvider: MetadataProvider = {
     return /jiten\.moe\/decks\/media\/\d+/i.test(url);
   },
   async search(query: string, fetchText: FetchTextFn) {
-    const url = `${JITEN_API}/get-media-decks?titleFilter=${encodeURIComponent(query.trim())}`;
+    const trimmed = query.trim();
+    const url = `${JITEN_API}/get-media-decks?titleFilter=${encodeURIComponent(trimmed)}`;
     const raw = await fetchText(url, "GET");
-    return parseJitenSearchJson(raw);
+    const directHits = parseJitenSearchJson(raw);
+    if (directHits.length > 0) {
+      return directHits;
+    }
+
+    // Automatic series-stem fallback: searching a volume title like
+    // "薬屋のひとりごと 第04巻" or "無職転生 12" falls back to the parent series stem.
+    const stem = extractSeriesStem(trimmed).stem.trim();
+    if (stem && stem.toLowerCase() !== trimmed.toLowerCase()) {
+      const fallbackUrl = `${JITEN_API}/get-media-decks?titleFilter=${encodeURIComponent(stem)}`;
+      const fallbackRaw = await fetchText(fallbackUrl, "GET");
+      return parseJitenSearchJson(fallbackRaw);
+    }
+
+    return directHits;
   },
   async fetchDetails(idOrUrl: string, fetchText: FetchTextFn) {
     const deckId = extractJitenDeckId(idOrUrl);

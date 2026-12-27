@@ -27,6 +27,7 @@ import type {
 import {
   deduplicateVolumeLabels,
   detectBookshelfGrouping,
+  extractSeriesStem,
 } from "./epub/bookshelfGrouping";
 import { MokuroCatalogPanel } from "./MokuroCatalogPanel";
 import { WebnovelImportPanel } from "./WebnovelImportPanel";
@@ -114,6 +115,122 @@ function formatSeriesVolumeLabel(label: string, unitKind: UnitKind): string {
   const prefix =
     unitKind === "chapter" ? "Ch." : unitKind === "part" ? "Part" : "Vol.";
   return `${prefix} ${trimmed}`;
+}
+
+function normalizeSeriesMatchKey(input: string): string {
+  return input
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(
+      /[\s\u3000\-–—−－:：〜~～・/／,、._!?！？「」『』()（）[\]【】〈〉《》]+/g,
+      "",
+    );
+}
+
+function extractWorkVolumeIdentity(work: WorkSummary): {
+  numericOrder: number | null;
+  rawLabel: string;
+} {
+  if (typeof work.seriesOrder === "number" && Number.isFinite(work.seriesOrder)) {
+    return {
+      numericOrder: work.seriesOrder,
+      rawLabel: work.seriesLabel?.trim() || String(work.seriesOrder),
+    };
+  }
+  if (work.seriesLabel?.trim()) {
+    const labelStem = extractSeriesStem(`Series ${work.seriesLabel}`);
+    const num =
+      labelStem.volumeLabel && /^\d+(?:\.\d+)?$/.test(labelStem.volumeLabel)
+        ? Number(labelStem.volumeLabel)
+        : null;
+    return {
+      numericOrder: num !== null && Number.isFinite(num) ? num : null,
+      rawLabel: labelStem.volumeLabel ?? work.seriesLabel.trim(),
+    };
+  }
+  const titleStem = extractSeriesStem(work.title);
+  const num =
+    titleStem.volumeLabel && /^\d+(?:\.\d+)?$/.test(titleStem.volumeLabel)
+      ? Number(titleStem.volumeLabel)
+      : null;
+  return {
+    numericOrder: num !== null && Number.isFinite(num) ? num : null,
+    rawLabel: titleStem.volumeLabel ?? "",
+  };
+}
+
+/**
+ * Finds an existing `Reading` Volume Work inside a Series matching the target
+ * volume number/label so importing an EPUB/Manga binds onto pre-scaffolded
+ * Jiten volume cards instead of creating duplicate volume works.
+ */
+export function findMatchingSeriesVolumeWork(
+  works: WorkSummary[],
+  opts: {
+    seriesUid?: string | null;
+    seriesTitle?: string | null;
+    targetOrder?: number | null;
+    volumeLabel?: string | null;
+    excludeWorkUids?: Set<string>;
+  },
+): WorkSummary | undefined {
+  const normSeriesTitle = normalizeSeriesMatchKey(opts.seriesTitle ?? "");
+  const cleanLabel = (opts.volumeLabel ?? "").trim();
+  const parsedLabelNum =
+    cleanLabel && /^\d+(?:\.\d+)?$/.test(cleanLabel)
+      ? Number(cleanLabel)
+      : cleanLabel
+        ? (() => {
+            const s = extractSeriesStem(`Series ${cleanLabel}`);
+            return s.volumeLabel && /^\d+(?:\.\d+)?$/.test(s.volumeLabel)
+              ? Number(s.volumeLabel)
+              : null;
+          })()
+        : null;
+  const targetNum =
+    typeof opts.targetOrder === "number" && Number.isFinite(opts.targetOrder)
+      ? opts.targetOrder
+      : parsedLabelNum !== null && Number.isFinite(parsedLabelNum)
+        ? parsedLabelNum
+        : null;
+
+  if (targetNum === null && !cleanLabel) return undefined;
+
+  const candidates = works.filter((w) => {
+    if (w.category !== "Reading") return false;
+    if (opts.excludeWorkUids?.has(w.uid)) return false;
+    if (opts.seriesUid) {
+      return w.seriesUid === opts.seriesUid;
+    }
+    if (!w.seriesUid || !normSeriesTitle) return false;
+    const wSeriesKey = normalizeSeriesMatchKey(
+      w.seriesTitle || extractSeriesStem(w.title).stem,
+    );
+    return Boolean(wSeriesKey) && wSeriesKey === normSeriesTitle;
+  });
+
+  // Prefer works without logged reading activity when multiple exist, then exact numeric/label match
+  const matching = candidates.filter((w) => {
+    const id = extractWorkVolumeIdentity(w);
+    if (
+      targetNum !== null &&
+      id.numericOrder !== null &&
+      Math.abs(id.numericOrder - targetNum) < 1e-6
+    ) {
+      return true;
+    }
+    if (
+      cleanLabel &&
+      id.rawLabel &&
+      normalizeSeriesMatchKey(id.rawLabel) === normalizeSeriesMatchKey(cleanLabel)
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  matching.sort((a, b) => a.loggedSeconds - b.loggedSeconds);
+  return matching[0];
 }
 
 export function EpubImportModal({
@@ -294,15 +411,15 @@ export function EpubImportModal({
     return map;
   }, [groupableItems, groupingSuggestion, isGrouped]);
 
-  const enqueueEpubPreview = useCallback(
-    (
-      sourceKind: "file" | "local",
-      preview: EpubImportPreview,
-      file?: File,
-      localPath?: string,
-    ) => {
-      const id = `epub:${sourceKind}:${preview.sha256}:${file?.name ?? localPath ?? preview.fileName}`;
-      const matched =
+  const matchPreviewToExistingReadingWork = useCallback(
+    (preview: {
+      matchedWorkUid?: string | null;
+      cleanedTitle: string;
+      suggestedWorkTitle: string;
+      suggestedUnitTitle: string;
+      suggestedNumberLabel: string;
+    }): WorkSummary | undefined => {
+      const direct =
         (preview.matchedWorkUid
           ? readingWorks.find((w) => w.uid === preview.matchedWorkUid)
           : undefined) ??
@@ -311,6 +428,39 @@ export function EpubImportModal({
             w.title.trim().toLowerCase() ===
             preview.suggestedWorkTitle.trim().toLowerCase(),
         );
+      if (direct) return direct;
+
+      const cleanedStem = extractSeriesStem(
+        preview.cleanedTitle || preview.suggestedUnitTitle || preview.suggestedWorkTitle,
+      );
+      const seriesTitle = cleanedStem.volumeLabel
+        ? cleanedStem.stem
+        : preview.suggestedWorkTitle;
+      const volumeLabel =
+        cleanedStem.volumeLabel ??
+        (preview.suggestedWorkTitle.trim().toLowerCase() !==
+        preview.cleanedTitle.trim().toLowerCase()
+          ? preview.suggestedNumberLabel
+          : null);
+      if (!seriesTitle || !volumeLabel) return undefined;
+
+      return findMatchingSeriesVolumeWork(readingWorks, {
+        seriesTitle,
+        volumeLabel,
+      });
+    },
+    [readingWorks],
+  );
+
+  const enqueueEpubPreview = useCallback(
+    (
+      sourceKind: "file" | "local",
+      preview: EpubImportPreview,
+      file?: File,
+      localPath?: string,
+    ) => {
+      const id = `epub:${sourceKind}:${preview.sha256}:${file?.name ?? localPath ?? preview.fileName}`;
+      const matched = matchPreviewToExistingReadingWork(preview);
       setItems((prev) => {
         if (prev.some((p) => p.id === id)) return prev;
         return [
@@ -335,7 +485,7 @@ export function EpubImportModal({
         ];
       });
     },
-    [readingWorks],
+    [matchPreviewToExistingReadingWork],
   );
 
   const enqueueMangaPreview = useCallback(
@@ -347,15 +497,7 @@ export function EpubImportModal({
       pairedMokuroFile?: File | null,
     ) => {
       const id = `manga:${sourceKind}:${preview.sha256}:${file?.name ?? localPath ?? preview.fileName}`;
-      const matched =
-        (preview.matchedWorkUid
-          ? readingWorks.find((w) => w.uid === preview.matchedWorkUid)
-          : undefined) ??
-        readingWorks.find(
-          (w) =>
-            w.title.trim().toLowerCase() ===
-            preview.suggestedWorkTitle.trim().toLowerCase(),
-        );
+      const matched = matchPreviewToExistingReadingWork(preview);
       setItems((prev) => {
         if (prev.some((p) => p.id === id)) {
           if (!pairedMokuroFile) return prev;
@@ -386,7 +528,7 @@ export function EpubImportModal({
         ];
       });
     },
-    [readingWorks],
+    [matchPreviewToExistingReadingWork],
   );
 
   const handleInspectFiles = useCallback(
@@ -637,6 +779,56 @@ export function EpubImportModal({
         });
       }
 
+      const consumedSeriesWorkUids = new Set<string>();
+      const resolveBindableVolumeTarget = async (
+        candidateWorkUid: string | null | undefined,
+        sha256: string,
+        fallbackNumberLabel: string,
+        preserveUserEditedLabel: boolean,
+      ): Promise<{ workUid: string | null; numberLabel: string }> => {
+        if (!candidateWorkUid) {
+          return { workUid: null, numberLabel: fallbackNumberLabel };
+        }
+        try {
+          const detail = await services.getWorkDetail(candidateWorkUid);
+          const sameShaUnit = detail.units.find(
+            (u) => u.mediaAssetSha256 === sha256,
+          );
+          if (sameShaUnit) {
+            return {
+              workUid: detail.work.uid,
+              numberLabel: sameShaUnit.numberLabel || fallbackNumberLabel,
+            };
+          }
+          if (detail.units.length === 0) {
+            return { workUid: detail.work.uid, numberLabel: fallbackNumberLabel };
+          }
+          if (detail.units.length === 1 && !detail.units[0].mediaAssetUri) {
+            return {
+              workUid: detail.work.uid,
+              numberLabel: preserveUserEditedLabel
+                ? fallbackNumberLabel
+                : detail.units[0].numberLabel || fallbackNumberLabel,
+            };
+          }
+          const matchingUnbound = detail.units.find(
+            (u) =>
+              !u.mediaAssetUri &&
+              u.numberLabel.trim() === fallbackNumberLabel.trim(),
+          );
+          if (matchingUnbound) {
+            return {
+              workUid: detail.work.uid,
+              numberLabel: matchingUnbound.numberLabel || fallbackNumberLabel,
+            };
+          }
+          // All units on this candidate work already have a different media file bound
+          return { workUid: null, numberLabel: fallbackNumberLabel };
+        } catch {
+          return { workUid: candidateWorkUid, numberLabel: fallbackNumberLabel };
+        }
+      };
+
       let pendingOrderIdx = 0;
       for (const item of pending) {
         pendingOrderIdx += 1;
@@ -652,21 +844,57 @@ export function EpubImportModal({
               item.mangaPreview.cleanedTitle ||
               item.workTitle.trim() ||
               item.mangaPreview.suggestedWorkTitle;
+            const targetOrder = parseSeriesOrder(
+              resolvedNumberLabel,
+              pendingOrderIdx,
+            );
+
+            let seriesMatchedWorkUid: string | null = null;
+            let effectiveNumberLabel = resolvedNumberLabel;
+            if (isSeriesGrouped && resolvedSeriesUid) {
+              const candidate = findMatchingSeriesVolumeWork(readingWorks, {
+                seriesUid: resolvedSeriesUid,
+                targetOrder,
+                volumeLabel: resolvedNumberLabel,
+                excludeWorkUids: consumedSeriesWorkUids,
+              });
+              if (candidate) {
+                const bound = await resolveBindableVolumeTarget(
+                  candidate.uid,
+                  item.mangaPreview.sha256,
+                  resolvedNumberLabel,
+                  false,
+                );
+                if (bound.workUid) {
+                  seriesMatchedWorkUid = bound.workUid;
+                  effectiveNumberLabel = bound.numberLabel;
+                  consumedSeriesWorkUids.add(bound.workUid);
+                }
+              }
+            } else if (!isGrouped && item.workUid) {
+              const bound = await resolveBindableVolumeTarget(
+                item.workUid,
+                item.mangaPreview.sha256,
+                resolvedNumberLabel,
+                Boolean(item.numberLabelEdited),
+              );
+              if (bound.workUid) {
+                effectiveNumberLabel = bound.numberLabel;
+              }
+            }
+
             const target: ImportMangaTargetInput = isSeriesGrouped
               ? {
-                  workUid: null,
-                  workTitle: perVolumeTitle,
+                  workUid: seriesMatchedWorkUid,
+                  workTitle: seriesMatchedWorkUid ? null : perVolumeTitle,
                   subcategory:
                     effectiveBookshelfSubcategory.trim() || "Manga",
                   unitKind: item.unitKind,
-                  numberLabel: resolvedNumberLabel,
+                  numberLabel: effectiveNumberLabel,
                   unitTitle:
                     item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
                   seriesUid: resolvedSeriesUid,
-                  seriesOrder: parseSeriesOrder(
-                    resolvedNumberLabel,
-                    pendingOrderIdx,
-                  ),
+                  seriesOrder: targetOrder,
                   seriesLabel: formatSeriesVolumeLabel(
                     resolvedNumberLabel,
                     item.unitKind,
@@ -694,7 +922,7 @@ export function EpubImportModal({
                         item.mangaPreview.suggestedWorkTitle,
                     subcategory: item.subcategory.trim() || "Manga",
                     unitKind: item.unitKind,
-                    numberLabel: resolvedNumberLabel,
+                    numberLabel: effectiveNumberLabel,
                     unitTitle:
                       item.unitTitle.trim() || item.mangaPreview.cleanedTitle,
                   };
@@ -720,7 +948,7 @@ export function EpubImportModal({
               status: "done",
               result: finalRes,
               error: null,
-              numberLabel: resolvedNumberLabel,
+              numberLabel: effectiveNumberLabel,
             });
             completed.push(finalRes);
             lastRes = finalRes;
@@ -734,21 +962,57 @@ export function EpubImportModal({
               item.epubPreview.cleanedTitle ||
               item.workTitle.trim() ||
               item.epubPreview.suggestedWorkTitle;
+            const targetOrder = parseSeriesOrder(
+              resolvedNumberLabel,
+              pendingOrderIdx,
+            );
+
+            let seriesMatchedWorkUid: string | null = null;
+            let effectiveNumberLabel = resolvedNumberLabel;
+            if (isSeriesGrouped && resolvedSeriesUid) {
+              const candidate = findMatchingSeriesVolumeWork(readingWorks, {
+                seriesUid: resolvedSeriesUid,
+                targetOrder,
+                volumeLabel: resolvedNumberLabel,
+                excludeWorkUids: consumedSeriesWorkUids,
+              });
+              if (candidate) {
+                const bound = await resolveBindableVolumeTarget(
+                  candidate.uid,
+                  item.epubPreview.sha256,
+                  resolvedNumberLabel,
+                  false,
+                );
+                if (bound.workUid) {
+                  seriesMatchedWorkUid = bound.workUid;
+                  effectiveNumberLabel = bound.numberLabel;
+                  consumedSeriesWorkUids.add(bound.workUid);
+                }
+              }
+            } else if (!isGrouped && item.workUid) {
+              const bound = await resolveBindableVolumeTarget(
+                item.workUid,
+                item.epubPreview.sha256,
+                resolvedNumberLabel,
+                Boolean(item.numberLabelEdited),
+              );
+              if (bound.workUid) {
+                effectiveNumberLabel = bound.numberLabel;
+              }
+            }
+
             const target: ImportEpubTargetInput = isSeriesGrouped
               ? {
-                  workUid: null,
-                  workTitle: perVolumeTitle,
+                  workUid: seriesMatchedWorkUid,
+                  workTitle: seriesMatchedWorkUid ? null : perVolumeTitle,
                   subcategory:
                     effectiveBookshelfSubcategory.trim() || "Light Novel",
                   unitKind: item.unitKind,
-                  numberLabel: resolvedNumberLabel,
+                  numberLabel: effectiveNumberLabel,
                   unitTitle:
                     item.unitTitle.trim() || item.epubPreview.cleanedTitle,
                   seriesUid: resolvedSeriesUid,
-                  seriesOrder: parseSeriesOrder(
-                    resolvedNumberLabel,
-                    pendingOrderIdx,
-                  ),
+                  seriesOrder: targetOrder,
                   seriesLabel: formatSeriesVolumeLabel(
                     resolvedNumberLabel,
                     item.unitKind,
@@ -776,7 +1040,7 @@ export function EpubImportModal({
                         item.epubPreview.suggestedWorkTitle,
                     subcategory: item.subcategory.trim() || "Light Novel",
                     unitKind: item.unitKind,
-                    numberLabel: resolvedNumberLabel,
+                    numberLabel: effectiveNumberLabel,
                     unitTitle:
                       item.unitTitle.trim() || item.epubPreview.cleanedTitle,
                   };
@@ -794,7 +1058,7 @@ export function EpubImportModal({
               status: "done",
               result: res,
               error: null,
-              numberLabel: resolvedNumberLabel,
+              numberLabel: effectiveNumberLabel,
             });
             completed.push(res);
             lastRes = res;
@@ -827,6 +1091,7 @@ export function EpubImportModal({
       items,
       onImported,
       onOpenReader,
+      readingWorks,
       services,
       updateItem,
     ],

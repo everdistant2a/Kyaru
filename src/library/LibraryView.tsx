@@ -2274,6 +2274,11 @@ export function LibraryView({
         <DiffMergeModal
           services={services}
           onApplied={syncSummaryFromDetail}
+          onSeriesImported={async (seriesUid) => {
+            await refreshLibrary();
+            setSelectedWorkUid(null);
+            setSelectedSeriesUid(seriesUid);
+          }}
           onClose={() => setShowImportModal(false)}
         />
       )}

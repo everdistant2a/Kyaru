@@ -16,7 +16,11 @@ import { parseBookwalkerDetailHtml } from "./bookwalker";
 import { parseCmoaDetailHtml } from "./cmoa";
 import { DMM_HEADERS, dmmProvider, parseDmmDetailHtml } from "./dmm";
 import { imdbProvider, parseImdbDetailHtml, parseImdbGraphQlJson } from "./imdb";
-import { parseJitenDetailResponse, parseJitenSearchJson } from "./jiten";
+import {
+  jitenProvider,
+  parseJitenDetailResponse,
+  parseJitenSearchJson,
+} from "./jiten";
 import {
   parseShonenJumpPlusHtml,
   parseShonenJumpPlusRss,
@@ -29,7 +33,7 @@ import {
 } from "./vndb";
 
 describe("Metadata importers (10 providers)", () => {
-  it("Jiten: parses search, parentDeckId entireSeries fallback, and child-volume unit scaffolding", () => {
+  it("Jiten: parses search, series-stem fallback, parentDeckId entireSeries fallback, and per-volume subDeck metadata", async () => {
     const searchHits = parseJitenSearchJson(
       JSON.stringify({
         data: [
@@ -46,6 +50,27 @@ describe("Metadata importers (10 providers)", () => {
     );
     expect(searchHits).toHaveLength(1);
     expect(searchHits[0].coverUrl).toBe("https://cdn.jiten.moe/42/cover.jpg");
+
+    // Searching a numbered volume title automatically falls back to the series stem when direct query returns 0 hits
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(JSON.stringify({ data: [] }))
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          data: [{ deckId: 500, originalTitle: "薬屋のひとりごと", mediaType: 4 }],
+        }),
+      );
+    const fallbackHits = await jitenProvider.search(
+      "薬屋のひとりごと 第04巻",
+      fetchMock,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `https://api.jiten.moe/api/media-deck/get-media-decks?titleFilter=${encodeURIComponent("薬屋のひとりごと")}`,
+      "GET",
+    );
+    expect(fallbackHits[0].externalId).toBe("500");
 
     const childDetail = JSON.stringify({
       data: {
@@ -64,6 +89,10 @@ describe("Metadata importers (10 providers)", () => {
             originalTitle: "兵士の娘 1",
             characterCount: 105000,
             difficulty: 3.2,
+            uniqueWordCount: 4100,
+            uniqueKanjiCount: 1210,
+            releaseDate: "2015-01-25T00:00:00Z",
+            coverName: "102/vol1.jpg",
           },
           {
             deckId: 103,
@@ -99,6 +128,20 @@ describe("Metadata importers (10 providers)", () => {
       numberLabel: "1",
       title: "兵士の娘 1",
       characterCount: 105000,
+      externalId: "102",
+      sourceUrl: "https://jiten.moe/decks/media/102",
+      inferredVolumeOrder: 1,
+      inferredVolumeLabel: "1",
+      coverUrl: "https://cdn.jiten.moe/102/vol1.jpg",
+      extraData: {
+        "Source (Jiten)": "https://jiten.moe/decks/media/102",
+        "Jiten Parent Deck": "https://jiten.moe/decks/media/101",
+        Series: "本好きの下剋上 第一部",
+        "Jiten Difficulty": "3.2",
+        "Unique Words": "4100",
+        "Unique Kanji": "1210",
+        "Release Date": "2015-01-25",
+      },
     });
     expect(meta.extraData["Source (Jiten)"]).toBe(
       "https://jiten.moe/decks/media/101",

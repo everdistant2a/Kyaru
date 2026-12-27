@@ -39,6 +39,11 @@ export interface ProposedUnit {
   durationSeconds: number;
   coverUrl?: string;
   subtitle?: string;
+  externalId?: string;
+  sourceUrl?: string;
+  inferredVolumeOrder?: number | null;
+  inferredVolumeLabel?: string;
+  extraData?: Record<string, string>;
 }
 
 export interface ProposedMetadata {

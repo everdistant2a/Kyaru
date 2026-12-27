@@ -6,9 +6,11 @@ import {
   Brain,
   Clock,
   Edit3,
+  ExternalLink,
   Gauge,
   Layers,
   Loader2,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -21,6 +23,8 @@ import type {
   WorkTelemetrySummary,
 } from "../services/types";
 import { CoverImage } from "./CoverImage";
+import { getExtraDataEntry } from "./extraData";
+import { SeriesJitenModal } from "./SeriesJitenModal";
 import { SeriesLinkModal, type SeriesLinkCandidate } from "./SeriesLinkModal";
 import { compareSeriesMembers } from "./sortEngine";
 
@@ -84,6 +88,7 @@ export function SeriesDetailView({
   const [metric, setMetric] = useState<ProgressionMetric>("speed");
 
   const [showLinkModal, setShowLinkModal] = useState(false);
+  const [showJitenModal, setShowJitenModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editVariant, setEditVariant] = useState("");
@@ -91,6 +96,15 @@ export function SeriesDetailView({
   const [editTargetUnits, setEditTargetUnits] = useState("0");
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const linkedJitenUrl = useMemo(
+    () =>
+      series
+        ? (getExtraDataEntry(series.extraData, "Source (Jiten)")?.value?.trim() ??
+          "")
+        : "",
+    [series],
+  );
 
   const memberWorks = useMemo(
     () =>
@@ -398,6 +412,14 @@ export function SeriesDetailView({
             )}
             <button
               type="button"
+              onClick={() => setShowJitenModal(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+            >
+              <Search className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+              <span>{linkedJitenUrl ? "Sync Jiten" : "Link Jiten"}</span>
+            </button>
+            <button
+              type="button"
               onClick={openEditModal}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
             >
@@ -476,6 +498,21 @@ export function SeriesDetailView({
                   <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
                     {series.variant}
                   </span>
+                )}
+                {linkedJitenUrl && (
+                  <a
+                    href={linkedJitenUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void services.openExternalUrl(linkedJitenUrl).catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-primary)] hover:underline cursor-pointer"
+                  >
+                    <span>Jiten.moe</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
                 )}
               </div>
               <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
@@ -718,7 +755,9 @@ export function SeriesDetailView({
                             ? `${row.charsRead.toLocaleString()} ch`
                             : row.pagesRead > 0
                               ? `${row.pagesRead.toLocaleString()} pp`
-                              : "—"}
+                              : row.work.characterCountTarget > 0
+                                ? `${row.work.characterCountTarget.toLocaleString()} ch target`
+                                : "—"}
                         </td>
                       </tr>
                     ))}
@@ -890,6 +929,21 @@ export function SeriesDetailView({
           await loadSeriesData();
         }}
       />
+
+      {/* Link / Sync Jiten Volumes Modal */}
+      {series && (
+        <SeriesJitenModal
+          services={services}
+          open={showJitenModal}
+          series={series}
+          allWorks={allWorks}
+          onClose={() => setShowJitenModal(false)}
+          onSynced={async () => {
+            await onSeriesChanged();
+            await loadSeriesData();
+          }}
+        />
+      )}
     </div>
   );
 }

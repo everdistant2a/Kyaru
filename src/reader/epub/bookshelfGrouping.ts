@@ -140,9 +140,9 @@ export function extractSeriesStem(title: string): SeriesStemResult {
     return { stem: "", volumeLabel: null };
   }
 
-  // 1. Explicit Japanese volume/chapter marker: 第1巻, 第十二巻, 第02話 (trailing or embedded)
+  // 1. Explicit Japanese volume/chapter marker: 第1巻, 第4.5巻, 第十二巻, 第02話 (trailing or embedded)
   const daiKanMatch =
-    /^(.+?)(?:[\s\u3000\-–—−－:：〜~～・/／,、_]*)第\s*([0-9０-９]{1,3}|[〇零一二三四五六七八九十百]+)\s*(?:巻|冊|話)(?:[\s\u3000\-–—−－:：〜~～・/／,、_（([【〈《「『].*)?$/u.exec(
+    /^(.+?)(?:[\s\u3000\-–—−－:：〜~～・/／,、_]*)第\s*([0-9０-９]{1,3}(?:\.[0-9０-９]+)?|[〇零一二三四五六七八九十百]+)\s*(?:巻|冊|話)(?:[\s\u3000\-–—−－:：〜~～・/／,、_（([【〈《「『].*)?$/u.exec(
       original,
     );
   if (daiKanMatch) {
@@ -166,9 +166,9 @@ export function extractSeriesStem(title: string): SeriesStemResult {
     }
   }
 
-  // 3. Trailing numeric/kanji + 巻/冊 without 第 (e.g., 無職転生 1巻, 無職転生12巻)
+  // 3. Trailing numeric/kanji + 巻/冊 without 第 (e.g., 無職転生 1巻, 薬屋のひとりごと 2.5巻)
   const bareKanMatch =
-    /^(.+?)(?:[\s\u3000\-–—−－:：〜~～・/／,、_]*)([0-9０-９]{1,3})\s*(?:巻|冊)$/u.exec(
+    /^(.+?)(?:[\s\u3000\-–—−－:：〜~～・/／,、_]*)([0-9０-９]{1,3}(?:\.[0-9０-９]+)?)\s*(?:巻|冊)$/u.exec(
       original,
     ) ??
     /^(.+?)[\s\u3000\-–—−－:：〜~～・/／,、_]+([一二三四五六七八九十百]+)\s*(?:巻|冊)$/u.exec(

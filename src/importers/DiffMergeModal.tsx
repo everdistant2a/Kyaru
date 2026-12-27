@@ -9,6 +9,7 @@ import {
 import { ArrowRight, Check, Download, ExternalLink, Layers, Loader2, Search, X } from "lucide-react";
 import { CoverImage } from "../library/CoverImage";
 import { groupByTagNamespace } from "../library/tagGroups";
+import { extractSeriesStem } from "../reader/epub/bookshelfGrouping";
 import type { AppServices, WorkDetail } from "../services/types";
 import {
   buildApplyImportInput,
@@ -26,6 +27,14 @@ import {
   type ProposedMetadata,
   type ProviderId,
 } from "./index";
+import {
+  applyJitenSeriesVolumeSync,
+  findBestJitenUnitForWork,
+  formatVolumeSeriesLabel,
+  matchJitenUnitsToWorks,
+  projectJitenUnitAsVolumeMetadata,
+  type JitenVolumeMatchReason,
+} from "./jitenVolumeMatcher";
 
 interface DiffMergeModalProps {
   services: AppServices;
@@ -33,7 +42,47 @@ interface DiffMergeModalProps {
   initialSource?: { provider: ProviderId; url: string } | null;
   initialMode?: "jiten" | "url";
   onApplied: (detail: WorkDetail) => void;
+  onSeriesImported?: (seriesUid: string) => void | Promise<void>;
   onClose: () => void;
+}
+
+function buildInitialSearchQuery(
+  existingDetail: WorkDetail | null,
+  initialSource: { provider: ProviderId; url: string } | null,
+  initialMode?: "jiten" | "url",
+): string {
+  if (initialMode === "url") {
+    return initialSource?.url ?? "";
+  }
+  if (initialSource?.url) {
+    return initialSource.url;
+  }
+  if (!existingDetail) {
+    return "";
+  }
+  const providerPref = initialMode === "jiten" ? "jiten" : (initialSource?.provider ?? "jiten");
+  if (providerPref === "jiten") {
+    const seriesTitle = existingDetail.work.seriesTitle?.trim();
+    if (seriesTitle) return seriesTitle;
+    const stem = extractSeriesStem(existingDetail.work.title);
+    if (stem.volumeLabel !== null && stem.stem.trim()) {
+      return stem.stem.trim();
+    }
+  }
+  return existingDetail.work.title;
+}
+
+function describeMatchReason(reason: JitenVolumeMatchReason): string {
+  switch (reason) {
+    case "linked_deck":
+      return "Linked Jiten sub-deck";
+    case "volume_number":
+      return "Auto-matched by volume number";
+    case "part_label":
+      return "Auto-matched by part label";
+    case "title_match":
+      return "Auto-matched by title";
+  }
 }
 
 export function DiffMergeModal({
@@ -42,21 +91,31 @@ export function DiffMergeModal({
   initialSource = null,
   initialMode,
   onApplied,
+  onSeriesImported,
   onClose,
 }: DiffMergeModalProps) {
   const [providerId, setProviderId] = useState<ProviderId>(
     initialMode === "jiten" ? "jiten" : (initialSource?.provider ?? "jiten"),
   );
-  const [query, setQuery] = useState(
-    initialMode === "url"
-      ? (initialSource?.url ?? "")
-      : (initialSource?.url ?? existingDetail?.work.title ?? ""),
+  const [query, setQuery] = useState(() =>
+    buildInitialSearchQuery(existingDetail, initialSource, initialMode),
   );
   const [searching, setSearching] = useState(false);
   const [hits, setHits] = useState<ImporterSearchHit[]>([]);
 
   const [loadingDetails, setLoadingDetails] = useState(false);
-  const [proposed, setProposed] = useState<ProposedMetadata | null>(null);
+  const [rawProposed, setRawProposed] = useState<ProposedMetadata | null>(null);
+  const [jitenUnitScope, setJitenUnitScope] = useState<number | "series">("series");
+  const [autoMatchedReason, setAutoMatchedReason] =
+    useState<JitenVolumeMatchReason | null>(null);
+  const [newImportLayout, setNewImportLayout] = useState<
+    "series_volumes" | "single_work"
+  >("series_volumes");
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+
   const [previewCoverDataUrl, setPreviewCoverDataUrl] = useState<string | null>(
     null,
   );
@@ -65,45 +124,123 @@ export function DiffMergeModal({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
+  const coverReqIdRef = useRef(0);
 
   const provider = useMemo(() => getProvider(providerId), [providerId]);
+
+  const refreshCoverPreview = useCallback(
+    (coverUrl?: string, coverHeaders?: Record<string, string>) => {
+      const cReq = ++coverReqIdRef.current;
+      if (!coverUrl) {
+        setPreviewCoverDataUrl(null);
+        setCoverDownloading(false);
+        return;
+      }
+      setCoverDownloading(true);
+      void services
+        .previewCover(coverUrl, coverHeaders)
+        .then((dataUrl) => {
+          if (coverReqIdRef.current === cReq) {
+            setPreviewCoverDataUrl(dataUrl);
+          }
+        })
+        .catch(() => {
+          if (coverReqIdRef.current === cReq) {
+            setPreviewCoverDataUrl(null);
+          }
+        })
+        .finally(() => {
+          if (coverReqIdRef.current === cReq) {
+            setCoverDownloading(false);
+          }
+        });
+    },
+    [services],
+  );
+
+  const resolveScopedMetadata = useCallback(
+    (
+      meta: ProposedMetadata,
+      scope: number | "series",
+    ): ProposedMetadata => {
+      if (
+        existingDetail &&
+        meta.provider === "jiten" &&
+        meta.units.length >= 2 &&
+        scope !== "series"
+      ) {
+        const targetUnit = meta.units.find((u) => u.sortIndex === scope);
+        if (targetUnit) {
+          return projectJitenUnitAsVolumeMetadata(
+            meta,
+            targetUnit,
+            existingDetail.work.seriesTitle || meta.title,
+          );
+        }
+      }
+      return meta;
+    },
+    [existingDetail],
+  );
+
+  const proposed = useMemo(() => {
+    if (!rawProposed) return null;
+    return resolveScopedMetadata(rawProposed, jitenUnitScope);
+  }, [rawProposed, jitenUnitScope, resolveScopedMetadata]);
+
+  const handleChangeJitenUnitScope = useCallback(
+    (nextScope: number | "series") => {
+      if (!rawProposed) return;
+      setJitenUnitScope(nextScope);
+      const nextMeta = resolveScopedMetadata(rawProposed, nextScope);
+      const nextPlan = computeMetadataDiff(existingDetail, nextMeta);
+      setSelection(defaultDiffSelection(nextPlan));
+      refreshCoverPreview(nextMeta.coverUrl, nextMeta.coverHeaders);
+    },
+    [existingDetail, rawProposed, refreshCoverPreview, resolveScopedMetadata],
+  );
 
   const loadProposal = useCallback(
     async (targetProviderId: ProviderId, idOrUrl: string) => {
       const reqId = ++requestIdRef.current;
       setError(null);
       setLoadingDetails(true);
-      setProposed(null);
+      setRawProposed(null);
+      setJitenUnitScope("series");
+      setAutoMatchedReason(null);
       setPreviewCoverDataUrl(null);
       setCoverDownloading(false);
       try {
         const prov = getProvider(targetProviderId);
         const meta = await prov.fetchDetails(idOrUrl, services.fetchExternalText);
         if (requestIdRef.current !== reqId) return;
-        const plan = computeMetadataDiff(existingDetail, meta);
-        setProposed(meta);
-        setSelection(defaultDiffSelection(plan));
 
-        if (meta.coverUrl) {
-          setCoverDownloading(true);
-          void services
-            .previewCover(meta.coverUrl, meta.coverHeaders)
-            .then((dataUrl) => {
-              if (requestIdRef.current === reqId) {
-                setPreviewCoverDataUrl(dataUrl);
-              }
-            })
-            .catch(() => {
-              if (requestIdRef.current === reqId) {
-                setPreviewCoverDataUrl(null);
-              }
-            })
-            .finally(() => {
-              if (requestIdRef.current === reqId) {
-                setCoverDownloading(false);
-              }
-            });
+        let initialScope: number | "series" = "series";
+        let matchedReason: JitenVolumeMatchReason | null = null;
+        if (existingDetail && meta.provider === "jiten" && meta.units.length >= 2) {
+          const matched = findBestJitenUnitForWork(meta, existingDetail);
+          if (matched) {
+            initialScope = matched.unit.sortIndex;
+            matchedReason = matched.matchReason;
+          }
         }
+
+        const defaultSeriesMode =
+          !existingDetail &&
+          meta.provider === "jiten" &&
+          meta.units.length >= 2 &&
+          meta.units[0]?.unitKind === "volume"
+            ? "series_volumes"
+            : "single_work";
+
+        const effectiveMeta = resolveScopedMetadata(meta, initialScope);
+        const plan = computeMetadataDiff(existingDetail, effectiveMeta);
+        setRawProposed(meta);
+        setJitenUnitScope(initialScope);
+        setAutoMatchedReason(matchedReason);
+        setNewImportLayout(defaultSeriesMode);
+        setSelection(defaultDiffSelection(plan));
+        refreshCoverPreview(effectiveMeta.coverUrl, effectiveMeta.coverHeaders);
       } catch (err) {
         if (requestIdRef.current === reqId) {
           setError(err instanceof Error ? err.message : String(err));
@@ -114,7 +251,7 @@ export function DiffMergeModal({
         }
       }
     },
-    [services, existingDetail],
+    [services, existingDetail, refreshCoverPreview, resolveScopedMetadata],
   );
 
   useEffect(() => {
@@ -160,6 +297,19 @@ export function DiffMergeModal({
     if (!proposed) return null;
     return computeMetadataDiff(existingDetail, proposed);
   }, [existingDetail, proposed]);
+
+  const showJitenVolumeScopeBar = Boolean(
+    existingDetail &&
+      rawProposed?.provider === "jiten" &&
+      rawProposed.units.length >= 2,
+  );
+
+  const showJitenSeriesLayoutChoice = Boolean(
+    !existingDetail &&
+      rawProposed?.provider === "jiten" &&
+      rawProposed.units.length >= 2 &&
+      rawProposed.units[0]?.unitKind === "volume",
+  );
 
   const toggleScalar = (id: ScalarFieldId) => {
     setSelection((prev) => {
@@ -215,10 +365,64 @@ export function DiffMergeModal({
   };
 
   const handleApply = async () => {
-    if (!proposed || !selection) return;
+    if (!proposed || !rawProposed || !selection) return;
     setApplying(true);
+    setBatchProgress(null);
     setError(null);
     try {
+      // Multi-volume Jiten Series + Individual Volume Works import mode
+      if (showJitenSeriesLayoutChoice && newImportLayout === "series_volumes") {
+        if (selection.selectedUnitIndices.size === 0) {
+          setError("Select at least one Jiten volume to import into the series.");
+          setApplying(false);
+          return;
+        }
+        const snap = await services.getLibrarySnapshot({ includeArchived: true });
+        const alignments = matchJitenUnitsToWorks(rawProposed, snap.works);
+        const rows = alignments.map((alignment) => {
+          if (!selection.selectedUnitIndices.has(alignment.unit.sortIndex)) {
+            return { alignment, action: { kind: "skip" as const } };
+          }
+          if (alignment.matchedWorkUid) {
+            return {
+              alignment,
+              action: {
+                kind: "existing" as const,
+                workUid: alignment.matchedWorkUid,
+              },
+            };
+          }
+          return { alignment, action: { kind: "create" as const } };
+        });
+
+        const syncRes = await applyJitenSeriesVolumeSync({
+          services,
+          proposed: rawProposed,
+          existingWorks: snap.works,
+          existingTags: snap.tags,
+          rows,
+          updateSeriesMetadata: true,
+          syncCharacterCounts: selection.selectedScalars.has("characterCountTarget"),
+          downloadVolumeCovers: selection.selectedScalars.has("cover"),
+          overwriteExistingCovers: false,
+          overwriteVolumeTitles: false,
+          onProgress: (done, total) => setBatchProgress({ done, total }),
+        });
+
+        if (onSeriesImported) {
+          await onSeriesImported(syncRes.series.uid);
+        } else {
+          const firstUid =
+            syncRes.createdWorkUids[0] ?? syncRes.updatedWorkUids[0];
+          if (firstUid) {
+            const firstDetail = await services.getWorkDetail(firstUid);
+            onApplied(firstDetail);
+          }
+        }
+        onClose();
+        return;
+      }
+
       let mainCoverSha: string | null = null;
       if (selection.selectedScalars.has("cover") && proposed.coverUrl) {
         try {
@@ -262,8 +466,62 @@ export function DiffMergeModal({
         unitCoverShaBySortIndex,
       );
       let finalDetail = await services.applyMetadataImport(payload);
+
+      // When applying a scoped Jiten child volume to a single-volume work, also backfill
+      // its primary unit's characterCount (when 0) and missing cover without creating extra units.
+      if (
+        existingDetail &&
+        jitenUnitScope !== "series" &&
+        rawProposed.provider === "jiten"
+      ) {
+        const scopedUnit = rawProposed.units.find(
+          (u) => u.sortIndex === jitenUnitScope,
+        );
+        if (scopedUnit && finalDetail.units.length === 1) {
+          const primary = finalDetail.units[0];
+          const needsChars =
+            selection.selectedScalars.has("characterCountTarget") &&
+            primary.characterCount === 0 &&
+            scopedUnit.characterCount > 0;
+          const needsCover = Boolean(mainCoverSha) && !primary.coverBlobSha256;
+          if (needsChars || needsCover) {
+            await services.upsertUnit({
+              uid: primary.uid,
+              workUid: finalDetail.work.uid,
+              unitKind: primary.unitKind,
+              sortIndex: primary.sortIndex,
+              numberLabel: primary.numberLabel,
+              title: primary.title,
+              characterCount: needsChars
+                ? scopedUnit.characterCount
+                : primary.characterCount,
+              pageCount: primary.pageCount,
+              durationSeconds: primary.durationSeconds,
+              coverBlobSha256: needsCover ? mainCoverSha : primary.coverBlobSha256,
+              trackingStatus: primary.trackingStatus,
+            });
+            finalDetail = await services.getWorkDetail(finalDetail.work.uid);
+          }
+        }
+      }
+
       if (diffPlan?.seriesProposal && selection.linkToSeries) {
         const proposal = diffPlan.seriesProposal;
+        const scopedUnit =
+          jitenUnitScope !== "series"
+            ? rawProposed.units.find((u) => u.sortIndex === jitenUnitScope)
+            : undefined;
+        const resolvedOrder =
+          scopedUnit?.inferredVolumeOrder ??
+          proposal.suggestedOrder ??
+          (scopedUnit ? scopedUnit.sortIndex : null);
+        const resolvedLabel = scopedUnit
+          ? formatVolumeSeriesLabel(
+              scopedUnit.inferredVolumeLabel ?? scopedUnit.numberLabel,
+              scopedUnit.sortIndex,
+              scopedUnit.unitKind,
+            )
+          : proposal.suggestedLabel;
         try {
           const allSeries = await services.listSeries();
           const matchedSeries = allSeries.find(
@@ -278,8 +536,8 @@ export function DiffMergeModal({
                   members: [
                     {
                       workUid: finalDetail.work.uid,
-                      seriesOrder: proposal.suggestedOrder,
-                      seriesLabel: proposal.suggestedLabel,
+                      seriesOrder: resolvedOrder,
+                      seriesLabel: resolvedLabel,
                     },
                   ],
                 }
@@ -289,8 +547,8 @@ export function DiffMergeModal({
                   members: [
                     {
                       workUid: finalDetail.work.uid,
-                      seriesOrder: proposal.suggestedOrder,
-                      seriesLabel: proposal.suggestedLabel,
+                      seriesOrder: resolvedOrder,
+                      seriesLabel: resolvedLabel,
                     },
                   ],
                 },
@@ -306,6 +564,7 @@ export function DiffMergeModal({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setApplying(false);
+      setBatchProgress(null);
     }
   };
 
@@ -425,12 +684,15 @@ export function DiffMergeModal({
           )}
 
           {/* Interactive Diff-Merge View */}
-          {proposed && diffPlan && selection && (
+          {proposed && rawProposed && diffPlan && selection && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3">
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-semibold text-[var(--accent)]">
+                  <span className="font-semibold text-[var(--accent)]">
                     {proposed.providerLabel}
+                  </span>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    ·
                   </span>
                   <a
                     href={proposed.sourceUrl}
@@ -451,13 +713,129 @@ export function DiffMergeModal({
                 {hits.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setProposed(null)}
+                    onClick={() => setRawProposed(null)}
                     className="text-xs text-[var(--accent)] hover:underline"
                   >
                     Back to search results
                   </button>
                 )}
               </div>
+
+              {/* Jiten Volume Scope Selector when enriching a single volume against a multi-volume Jiten deck */}
+              {showJitenVolumeScopeBar && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Target Jiten Volume
+                    </span>
+                    {autoMatchedReason && jitenUnitScope !== "series" && (
+                      <span className="text-[var(--text-muted)]">
+                        {describeMatchReason(autoMatchedReason)}
+                      </span>
+                    )}
+                  </div>
+                  <select
+                    aria-label="Target Jiten Volume"
+                    value={
+                      jitenUnitScope === "series"
+                        ? "series"
+                        : String(jitenUnitScope)
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      handleChangeJitenUnitScope(
+                        val === "series" ? "series" : Number(val),
+                      );
+                    }}
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    {rawProposed.units.map((u) => {
+                      const charsLabel =
+                        u.characterCount > 0
+                          ? ` · ${u.characterCount.toLocaleString()} chars`
+                          : "";
+                      const subLabel = u.subtitle ? ` · ${u.subtitle}` : "";
+                      return (
+                        <option key={u.sortIndex} value={String(u.sortIndex)}>
+                          {formatVolumeSeriesLabel(
+                            u.inferredVolumeLabel ?? u.numberLabel,
+                            u.sortIndex,
+                            u.unitKind,
+                          )}{" "}
+                          — {u.title}
+                          {charsLabel}
+                          {subLabel}
+                        </option>
+                      );
+                    })}
+                    <option value="series">
+                      Entire Series Deck ({rawProposed.units.length} child units)
+                    </option>
+                  </select>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {jitenUnitScope === "series"
+                      ? "Applies series-wide totals and scaffolds child volume units directly inside this work."
+                      : "Applies only this specific Jiten sub-deck's character count, difficulty, cover, and sub-deck URL to this volume."}
+                  </p>
+                </div>
+              )}
+
+              {/* New Multi-Volume Jiten Series Layout Choice */}
+              {showJitenSeriesLayoutChoice && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      Multi-Volume Import Structure
+                    </span>
+                    <span className="tabular-nums text-[var(--text-muted)]">
+                      {selection.selectedUnitIndices.size} of{" "}
+                      {rawProposed.units.length} volumes selected
+                    </span>
+                  </div>
+                  <div
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    role="radiogroup"
+                    aria-label="Multi-Volume Import Structure"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={newImportLayout === "series_volumes"}
+                      onClick={() => setNewImportLayout("series_volumes")}
+                      className={`rounded-lg border p-3 text-left text-xs transition-colors cursor-pointer ${
+                        newImportLayout === "series_volumes"
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        Series + Individual Volume Cards
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        Creates a Series and links each volume with its own cover, Jiten difficulty, character count, and sub-deck URL.
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={newImportLayout === "single_work"}
+                      onClick={() => setNewImportLayout("single_work")}
+                      className={`rounded-lg border p-3 text-left text-xs transition-colors cursor-pointer ${
+                        newImportLayout === "single_work"
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        Single Work with Child Units
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        Keeps all {rawProposed.units.length} volumes inside one combined Media card.
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Side-by-side cover preview */}
               {proposed.coverUrl && (
@@ -535,8 +913,8 @@ export function DiffMergeModal({
                           {row.label}
                         </span>
                         {row.provenance === "entireSeries" && (
-                          <span className="rounded bg-[var(--warning)]/20 px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
-                            From Entire Series
+                          <span className="text-[11px] font-medium text-[var(--warning)]">
+                            · From Entire Series
                           </span>
                         )}
                       </div>
@@ -575,8 +953,8 @@ export function DiffMergeModal({
                           <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
                             <span className="truncate">{row.key}</span>
                             {row.provenance === "entireSeries" && (
-                              <span className="rounded bg-[var(--warning)]/20 px-1 py-0.2 text-[9px] text-[var(--warning)]">
-                                Series
+                              <span className="text-[10px] text-[var(--warning)]">
+                                · Series
                               </span>
                             )}
                           </div>
@@ -638,7 +1016,10 @@ export function DiffMergeModal({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Child Units Scaffolder ({diffPlan.units.length})
+                      {showJitenSeriesLayoutChoice &&
+                      newImportLayout === "series_volumes"
+                        ? `Jiten Volumes to Import (${diffPlan.units.length})`
+                        : `Child Units Scaffolder (${diffPlan.units.length})`}
                     </h3>
                     <div className="flex gap-2 text-xs">
                       <button
@@ -672,7 +1053,7 @@ export function DiffMergeModal({
                             onChange={() => toggleUnit(row.unit.sortIndex)}
                             className="accent-[var(--accent)]"
                           />
-                          <span className="shrink-0 font-medium text-[var(--text-secondary)]">
+                          <span className="shrink-0 font-medium tabular-nums text-[var(--text-secondary)]">
                             {row.unit.unitKind} {row.unit.numberLabel}
                           </span>
                           <span className="truncate text-[var(--text-primary)]">
@@ -686,12 +1067,12 @@ export function DiffMergeModal({
                             </span>
                           )}
                           {row.unit.subtitle && (
-                            <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px]">
-                              {row.unit.subtitle}
+                            <span className="tabular-nums text-[11px]">
+                              · {row.unit.subtitle}
                             </span>
                           )}
-                          <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px]">
-                            {row.alreadyExists ? "Existing (keeps status)" : "New"}
+                          <span className="text-[11px]">
+                            · {row.alreadyExists ? "Existing" : "New"}
                           </span>
                         </div>
                       </label>
@@ -735,23 +1116,35 @@ export function DiffMergeModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-6 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!proposed || applying || coverDownloading}
-            onClick={() => void handleApply()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            {applying && <Loader2 className="h-4 w-4 animate-spin" />}
-            {existingDetail ? "Apply Selected Changes" : "Import Work"}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-6 py-4">
+          <div className="text-xs tabular-nums text-[var(--text-muted)]">
+            {batchProgress
+              ? `Syncing volume ${batchProgress.done} / ${batchProgress.total}...`
+              : ""}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!proposed || applying || coverDownloading}
+              onClick={() => void handleApply()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {applying && <Loader2 className="h-4 w-4 animate-spin" />}
+              {existingDetail
+                ? "Apply Selected Changes"
+                : showJitenSeriesLayoutChoice &&
+                    newImportLayout === "series_volumes"
+                  ? "Import Series & Volumes"
+                  : "Import Work"}
+            </button>
+          </div>
         </div>
       </div>
     </div>
