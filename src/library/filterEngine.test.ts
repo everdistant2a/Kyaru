@@ -319,4 +319,37 @@ describe("filterWorks true DNF and facet filtering", () => {
       ).map((w) => w.uid),
     ).toEqual(["w-s1"]);
   });
+
+  it("filters works by selectedSubcategories (medium) case-insensitively", () => {
+    const sample: WorkSummary[] = [
+      makeWork({ uid: "m-anime", title: "Sample Anime", category: "Watching", subcategory: "Anime" }),
+      makeWork({ uid: "m-manga", title: "Sample Manga", category: "Reading", subcategory: "Manga" }),
+      makeWork({ uid: "m-vn", title: "Sample VN", category: "Playing", subcategory: "Visual Novel" }),
+    ];
+    const schemas = inferFacetSchemas(sample);
+    expect(
+      filterWorks(
+        sample,
+        {
+          ...DEFAULT_FILTER_STATE,
+          selectedSubcategories: ["manga", "visual novel"],
+        },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["m-manga", "m-vn"]);
+
+    expect(
+      filterWorks(
+        sample,
+        {
+          ...DEFAULT_FILTER_STATE,
+          selectedCategories: ["Reading"],
+          selectedSubcategories: ["Manga", "Anime"],
+        },
+        tags,
+        schemas,
+      ).map((w) => w.uid),
+    ).toEqual(["m-manga"]);
+  });
 });

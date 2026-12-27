@@ -39,6 +39,8 @@ const TRACKING_STATUS_CHIPS: TrackingStatus[] = [
 interface FilterBuilderProps {
   anchorRef?: RefObject<HTMLElement | null>;
   selectedCategories: MediaCategory[];
+  subcategories?: string[];
+  selectedSubcategories?: string[];
   selectedTrackingStatuses: TrackingStatus[];
   selectedTagUids: string[];
   tags: Tag[];
@@ -47,6 +49,8 @@ interface FilterBuilderProps {
   hasActiveFilters: boolean;
   onToggleCategory: (category: MediaCategory) => void;
   onClearCategories: () => void;
+  onToggleSubcategory?: (subcategory: string) => void;
+  onClearSubcategories?: () => void;
   onToggleStatus: (status: TrackingStatus) => void;
   onClearStatuses: () => void;
   onToggleTag: (tagUid: string) => void;
@@ -108,6 +112,8 @@ function parseField(raw: string): FilterField {
 export function FilterBuilder({
   anchorRef,
   selectedCategories,
+  subcategories = [],
+  selectedSubcategories = [],
   selectedTrackingStatuses,
   selectedTagUids,
   tags,
@@ -116,6 +122,8 @@ export function FilterBuilder({
   hasActiveFilters,
   onToggleCategory,
   onClearCategories,
+  onToggleSubcategory,
+  onClearSubcategories,
   onToggleStatus,
   onClearStatuses,
   onToggleTag,
@@ -326,6 +334,50 @@ export function FilterBuilder({
             })}
           </div>
         </div>
+
+        {subcategories.length > 0 && onToggleSubcategory && onClearSubcategories && (
+          <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[76px_minmax(0,1fr)] sm:items-center">
+            <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Medium
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Medium filters"
+            >
+              <button
+                type="button"
+                onClick={onClearSubcategories}
+                className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                  selectedSubcategories.length === 0
+                    ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                All
+              </button>
+              {subcategories.map((medium) => {
+                const active = selectedSubcategories.some(
+                  (m) => m.trim().toLowerCase() === medium.trim().toLowerCase(),
+                );
+                return (
+                  <button
+                    key={medium}
+                    type="button"
+                    onClick={() => onToggleSubcategory(medium)}
+                    className={`rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                      active
+                        ? "border-[var(--m3-primary)] bg-[var(--m3-primary)] font-semibold text-[var(--m3-on-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                    }`}
+                  >
+                    {medium}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {groupByTagNamespace(tags, (t) => t.namespace).map((group) => {
           const hasSelectedInGroup = group.items.some((t) =>

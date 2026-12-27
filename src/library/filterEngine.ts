@@ -46,6 +46,7 @@ export interface FilterRule {
 export interface LibraryFilterState {
   searchQuery: string;
   selectedCategories: MediaCategory[];
+  selectedSubcategories?: string[];
   selectedTrackingStatuses: TrackingStatus[];
   selectedTagUids: string[];
   includeArchived: boolean;
@@ -55,6 +56,7 @@ export interface LibraryFilterState {
 export const DEFAULT_FILTER_STATE: LibraryFilterState = {
   searchQuery: "",
   selectedCategories: [],
+  selectedSubcategories: [],
   selectedTrackingStatuses: [],
   selectedTagUids: [],
   includeArchived: false,
@@ -239,6 +241,9 @@ export function filterWorks(
   );
   const normalizedQuery = state.searchQuery.trim().toLowerCase();
   const categories = state.selectedCategories ?? [];
+  const subcategories = (state.selectedSubcategories ?? []).map((s) =>
+    s.trim().toLowerCase(),
+  );
   const statuses = state.selectedTrackingStatuses ?? [];
 
   return works.filter((work) => {
@@ -247,6 +252,13 @@ export function filterWorks(
     }
 
     if (categories.length > 0 && !categories.includes(work.category)) {
+      return false;
+    }
+
+    if (
+      subcategories.length > 0 &&
+      !subcategories.includes(work.subcategory.trim().toLowerCase())
+    ) {
       return false;
     }
 

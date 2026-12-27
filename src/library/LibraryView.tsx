@@ -70,7 +70,6 @@ import { SeriesLinkModal, type SeriesLinkCandidate } from "./SeriesLinkModal";
 import {
   applyLibrarySort,
   buildVirtualLibraryRows,
-  CATEGORY_GROUP_ORDER,
   DEFAULT_SORT_CONFIG,
   getVisibleWorkOrder,
   normalizeLibrarySortConfig,
@@ -254,6 +253,7 @@ export function LibraryView({
   const sortPopoverRef = useRef<HTMLDivElement>(null);
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const [gridColumns, setGridColumns] = useState(3);
+  const [containerWidth, setContainerWidth] = useState(0);
 
   useEffect(() => {
     if (!showFilterPopover && !showSortPopover) return;
@@ -385,8 +385,12 @@ export function LibraryView({
   const measureColumns = useCallback(() => {
     const el = scrollParentRef.current;
     if (!el) return;
-    const w = el.clientWidth;
+    const style = window.getComputedStyle(el);
+    const padX =
+      (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const w = Math.max(0, el.clientWidth - padX);
     if (w <= 0) return;
+    setContainerWidth(w);
     if (viewMode === "poster") {
       const cardMinWidth = Math.round(188 * (gridZoom / 100));
       const cols = Math.max(2, Math.min(8, Math.floor((w + 16) / (cardMinWidth + 16))));
@@ -463,17 +467,29 @@ export function LibraryView({
     [visibleWorkOrder],
   );
 
+  const posterRowHeight = useMemo(() => {
+    const gap = 16;
+    const captionHeight = 116;
+    if (containerWidth <= 0) {
+      return Math.round(360 * (gridZoom / 100));
+    }
+    const innerWidth = Math.max(0, containerWidth - gap * Math.max(0, gridColumns - 1));
+    const cardWidth = Math.max(120, innerWidth / Math.max(1, gridColumns));
+    const coverHeight = Math.round(cardWidth * 1.5);
+    return coverHeight + captionHeight + gap;
+  }, [containerWidth, gridColumns, gridZoom]);
+
   const rowVirtualizer = useVirtualizer({
     count: virtualRows.length,
     getScrollElement: () => scrollParentRef.current,
-    getItemKey: (index) => virtualRows[index]?.key ?? index,
+    getItemKey: (index) => `${viewMode}:${virtualRows[index]?.key ?? index}`,
     estimateSize: (index) => {
       const row = virtualRows[index];
       if (!row) return 100;
       if (row.kind === "header" || row.kind === "standaloneHeader") return 44;
       if (row.kind === "seriesHeader") return 88;
       if (row.kind === "listItem") return 108;
-      if (viewMode === "poster") return Math.round(360 * (gridZoom / 100));
+      if (viewMode === "poster") return posterRowHeight;
       return Math.round(248 * (gridZoom / 100));
     },
     overscan: 6,
@@ -488,6 +504,7 @@ export function LibraryView({
     viewMode,
     gridZoom,
     gridColumns,
+    posterRowHeight,
     groupMode,
     collapsedSeriesUids,
     virtualRows.length,
@@ -703,6 +720,35 @@ export function LibraryView({
     }));
   };
 
+  const availableSubcategories = useMemo(() => {
+    const byLower = new Map<string, string>();
+    for (const work of works) {
+      const trimmed = work.subcategory.trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (!byLower.has(lower)) {
+        byLower.set(lower, trimmed);
+      }
+    }
+    return Array.from(byLower.values()).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: "base" }),
+    );
+  }, [works]);
+
+  const toggleSubcategoryChip = (subcategory: string) => {
+    const targetLower = subcategory.trim().toLowerCase();
+    setFilterState((prev) => {
+      const current = prev.selectedSubcategories ?? [];
+      const exists = current.some((s) => s.trim().toLowerCase() === targetLower);
+      return {
+        ...prev,
+        selectedSubcategories: exists
+          ? current.filter((s) => s.trim().toLowerCase() !== targetLower)
+          : [...current, subcategory],
+      };
+    });
+  };
+
   const toggleStatusChip = (status: TrackingStatus) => {
     setFilterState((prev) => ({
       ...prev,
@@ -714,6 +760,7 @@ export function LibraryView({
 
   const activeFilterCount =
     filterState.selectedCategories.length +
+    (filterState.selectedSubcategories?.length ?? 0) +
     filterState.selectedTrackingStatuses.length +
     filterState.selectedTagUids.length +
     filterState.rules.length;
@@ -1191,48 +1238,8 @@ export function LibraryView({
             </div>
           </div>
 
-          {/* Row 2: Quick Category Pills + Connected View Switcher + Zoom + Group + Sort + Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap py-0.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setFilterState((prev) => ({ ...prev, selectedCategories: [] }))
-                }
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition cursor-pointer ${
-                  filterState.selectedCategories.length === 0
-                    ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
-                    : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-highest)] hover:text-[var(--m3-on-surface)]"
-                }`}
-              >
-                All
-              </button>
-              {CATEGORY_GROUP_ORDER.map((cat) => {
-                const active = filterState.selectedCategories.includes(cat);
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => toggleCategoryChip(cat)}
-                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition cursor-pointer ${
-                      active
-                        ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
-                        : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-highest)] hover:text-[var(--m3-on-surface)]"
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{
-                        backgroundColor:
-                          CATEGORY_THEME_COLORS[cat] ?? "var(--m3-primary)",
-                      }}
-                    />
-                    <span>{cat}</span>
-                  </button>
-                );
-              })}
-            </div>
-
+          {/* Row 2: Connected View Switcher + Zoom + Select + Group + Sort + Filters */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="m3-connected-group h-10 text-xs" role="group" aria-label="View mode">
                 <button
@@ -1424,6 +1431,8 @@ export function LibraryView({
                   <FilterBuilder
                     anchorRef={filterPopoverRef}
                     selectedCategories={filterState.selectedCategories}
+                    subcategories={availableSubcategories}
+                    selectedSubcategories={filterState.selectedSubcategories ?? []}
                     selectedTrackingStatuses={filterState.selectedTrackingStatuses}
                     selectedTagUids={filterState.selectedTagUids}
                     tags={tags}
@@ -1435,6 +1444,10 @@ export function LibraryView({
                     onToggleCategory={toggleCategoryChip}
                     onClearCategories={() =>
                       setFilterState((prev) => ({ ...prev, selectedCategories: [] }))
+                    }
+                    onToggleSubcategory={toggleSubcategoryChip}
+                    onClearSubcategories={() =>
+                      setFilterState((prev) => ({ ...prev, selectedSubcategories: [] }))
                     }
                     onToggleStatus={toggleStatusChip}
                     onClearStatuses={() =>
@@ -1476,6 +1489,17 @@ export function LibraryView({
                 className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-medium text-[var(--m3-on-primary-container)] cursor-pointer"
               >
                 <span>{cat}</span>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ))}
+            {(filterState.selectedSubcategories ?? []).map((medium) => (
+              <button
+                key={`med:${medium}`}
+                type="button"
+                onClick={() => toggleSubcategoryChip(medium)}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-medium text-[var(--m3-on-primary-container)] cursor-pointer"
+              >
+                <span>Medium: {medium}</span>
                 <X className="h-3.5 w-3.5" />
               </button>
             ))}
@@ -1896,8 +1920,9 @@ export function LibraryView({
                         height: `${virtualRow.size}px`,
                         transform: `translateY(${virtualRow.start}px)`,
                         gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+                        gridTemplateRows: "minmax(0, 1fr)",
                       }}
-                      className="grid gap-4 pb-4"
+                      className="grid items-start gap-4 overflow-hidden pb-4"
                     >
                       {row.works.map((work) => {
                         const mediaType = getWorkMediaType(work);
@@ -1926,16 +1951,17 @@ export function LibraryView({
                               setLatestEditedDetail(null);
                               setSelectedWorkUid(work.uid);
                             }}
-                            className={`group flex h-full min-w-0 flex-col text-left cursor-pointer ${
+                            className={`group flex min-w-0 flex-col text-left cursor-pointer ${
                               selectMode && isSelected ? "rounded-[24px] ring-2 ring-[var(--m3-primary)]" : ""
                             }`}
                           >
-                            <div className="relative min-h-0 w-full flex-1 overflow-hidden rounded-[22px] bg-[var(--m3-surface)] shadow-md">
+                            <div className="relative aspect-[2/3] w-full shrink-0 overflow-hidden rounded-[22px] bg-[var(--m3-surface-high)] shadow-md">
                               <CoverImage
                                 services={services}
                                 sha256={work.coverBlobSha256}
                                 title={work.title}
-                                className="h-full w-full rounded-none transition-transform duration-300 group-hover:scale-[1.03]"
+                                roundedClassName="rounded-none"
+                                className="absolute inset-0 h-full w-full text-2xl transition-transform duration-300 group-hover:scale-[1.03]"
                               />
                               {selectMode && (
                                 <span className="absolute left-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-lg bg-black/65 text-white backdrop-blur-xs">

@@ -55,7 +55,6 @@ import type {
   WorkSummary,
   WorkTelemetrySummary,
 } from "../services/types";
-import { useTheme } from "../theme/ThemeContext";
 import { CoverImage } from "./CoverImage";
 import { CreateVariantModal } from "./CreateVariantModal";
 import { getCategoryDefaultMismatch } from "./mediaCategoryDefaults";
@@ -140,7 +139,6 @@ export function WorkDetailView({
   onWorkDeleted,
   onTitleChange,
 }: WorkDetailViewProps) {
-  const { activateWorkCover, clearWorkCover } = useTheme();
   const [detail, setDetail] = useState<WorkDetail | null>(null);
   const [telemetry, setTelemetry] = useState<WorkTelemetrySummary | null>(null);
   const [workSessions, setWorkSessions] = useState<SessionSummary[]>([]);
@@ -222,24 +220,6 @@ export function WorkDetailView({
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
-
-  useEffect(() => {
-    if (!detail) return;
-    let cancelled = false;
-    if (detail.work.coverBlobSha256) {
-      void services.loadCoverUrl(detail.work.coverBlobSha256).then((url) => {
-        if (!cancelled) {
-          activateWorkCover(detail.work.uid, url);
-        }
-      });
-    } else {
-      activateWorkCover(detail.work.uid, null);
-    }
-    return () => {
-      cancelled = true;
-      clearWorkCover();
-    };
-  }, [detail, services, activateWorkCover, clearWorkCover]);
 
   // Synchronize immediately when parent edits work metadata/tags via WorkFormModal or quick actions.
   useEffect(() => {

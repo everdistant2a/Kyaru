@@ -6,6 +6,7 @@ interface CoverImageProps {
   sha256: string | null | undefined;
   title: string;
   className?: string;
+  roundedClassName?: string;
 }
 
 export function CoverImage({
@@ -13,6 +14,7 @@ export function CoverImage({
   sha256,
   title,
   className = "h-24 w-16",
+  roundedClassName = "rounded-2xl",
 }: CoverImageProps) {
   const [src, setSrc] = useState<string | null>(null);
 
@@ -41,7 +43,7 @@ export function CoverImage({
         src={src}
         alt={`${title} cover`}
         loading="lazy"
-        className={`shrink-0 rounded-2xl bg-[var(--m3-surface-high)] object-cover ${className}`}
+        className={`shrink-0 ${roundedClassName} bg-[var(--m3-surface-high)] object-cover ${className}`}
       />
     );
   }
@@ -50,7 +52,7 @@ export function CoverImage({
   return (
     <div
       aria-hidden="true"
-      className={`flex shrink-0 items-center justify-center rounded-2xl bg-[var(--m3-surface-high)] text-sm font-bold text-[var(--m3-on-surface-variant)] ${className}`}
+      className={`flex shrink-0 items-center justify-center ${roundedClassName} bg-[var(--m3-surface-high)] text-sm font-bold text-[var(--m3-on-surface-variant)] ${className}`}
     >
       {glyph}
     </div>
