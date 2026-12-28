@@ -822,25 +822,32 @@ jobs:
             )
 
             cat <<EOF > "${NOTES_FILE}"
-          Built natively by GitHub Actions from \`${GITHUB_SHA:0:7}\`.
+          Download Kyaru for Windows below. Everything is saved privately on your own device with no account required.
 
-          ### Windows (x64)
-          - **Installer (\`${WIN_SETUP_NAME}\`):** Per-user NSIS installer (no administrator privileges required; downloads WebView2 Runtime automatically on Windows 10 if missing).
-          - **Portable (\`${WIN_PORTABLE_NAME}\`):** Standalone \`kyaru.exe\` archive — extract and run without installing.
-          - Unsigned pre-release builds may trigger a Windows SmartScreen warning on first launch (**More info → Run anyway**).
-          - **Native anime playback (\`MKV\`, \`10-bit H.264\`, \`HEVC\`, \`ASS\` subtitles):** Drop \`libmpv-2.dll\` (e.g. from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` (or on \`PATH\`) and restart Kyaru. Without \`libmpv-2.dll\` (or with \`KYARU_DISABLE_LIBMPV=1\`), Watch falls back to HTML5 \`<video>\`.
-          - Optional tools for full Watch functionality (YouTube import & subtitle audio/screenshot mining):
+          ### Windows
+          - **Installer (\`${WIN_SETUP_NAME}\`)** — Standard installer, no admin rights required.
+          - **Portable (\`${WIN_PORTABLE_NAME}\`)** — Unzip anywhere and run \`kyaru.exe\` without installing.
+          - *First launch:* Because this is an unsigned test build, Windows SmartScreen may warn you — click **More info → Run anyway**.
+
+          **Optional video add-ons:**
+          - **Full anime playback & MPV plugins (\`.mkv\`, styled subtitles):** Place \`libmpv-2.dll\` (for example from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` and restart Kyaru. Without it, Kyaru automatically uses its built-in web video player.
+          - **YouTube import & Anki audio/screenshot clips:** Run in PowerShell:
             \`\`\`powershell
             winget install Gyan.FFmpeg yt-dlp.yt-dlp
             \`\`\`
 
-          ### SHA-256 Checksums
+          <details>
+          <summary>Checksums &amp; build info</summary>
+
+          Built from commit \`${GITHUB_SHA:0:7}\`.
+
           \`\`\`text
           $(cat release-artifacts/SHA256SUMS.txt)
           \`\`\`
+          </details>
           EOF
 
-            RELEASE_TITLE="Kyaru ${TAG_NAME} (Windows x64)"
+            RELEASE_TITLE="Kyaru ${TAG_NAME} (Windows)"
             RELEASE_FILES=(
               "${WIN_SETUP_FILE}"
               "${WIN_PORTABLE_FILE}"
@@ -860,50 +867,56 @@ jobs:
             APK_NAME="$(basename "${APK_FILE}")"
 
             if [ "${SIGNING_MODE}" = "release-signed" ]; then
-              SIGNING_NOTE="Signed with the repository's Android release keystore."
+              SIGNING_NOTE="If Android blocks the install, allow **Install unknown apps** for your browser or file manager."
             else
-              SIGNING_NOTE="Test-signed with an ephemeral keystore for sideloading. Enable **Install unknown apps** to install, and uninstall before installing a future production-signed build."
+              SIGNING_NOTE="This is a test-signed build — allow **Install unknown apps** to install it, and uninstall it before switching to a future release-signed build."
             fi
 
             cat <<EOF > "${NOTES_FILE}"
-          Built natively by GitHub Actions from \`${GITHUB_SHA:0:7}\`.
+          Download Kyaru for your device below. Everything is saved privately on your own device with no account required.
 
-          ### Windows (x64)
-          - **Installer (\`${WIN_SETUP_NAME}\`):** Per-user NSIS installer (no administrator privileges required; downloads WebView2 Runtime automatically on Windows 10 if missing).
-          - **Portable (\`${WIN_PORTABLE_NAME}\`):** Standalone \`kyaru.exe\` archive — extract and run without installing.
-          - Unsigned pre-release builds may trigger a Windows SmartScreen warning on first launch (**More info → Run anyway**).
-          - **Native anime playback (\`MKV\`, \`10-bit H.264\`, \`HEVC\`, \`ASS\` subtitles):** Drop \`libmpv-2.dll\` (e.g. from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` (or on \`PATH\`) and restart Kyaru. Without \`libmpv-2.dll\` (or with \`KYARU_DISABLE_LIBMPV=1\`), Watch falls back to HTML5 \`<video>\`.
-          - Optional tools for full Watch functionality (YouTube import & subtitle audio/screenshot mining):
-            \`\`\`powershell
-            winget install Gyan.FFmpeg yt-dlp.yt-dlp
-            \`\`\`
+          ### Windows
+          - **Installer (\`${WIN_SETUP_NAME}\`)** — Standard installer, no admin rights required.
+          - **Portable (\`${WIN_PORTABLE_NAME}\`)** — Unzip anywhere and run \`kyaru.exe\` without installing.
+          - *First launch:* Because this is an unsigned test build, Windows SmartScreen may warn you — click **More info → Run anyway**.
+          - **Optional video add-ons:**
+            - For full anime playback (\`.mkv\`, styled subtitles, MPV plugins), place \`libmpv-2.dll\` (for example from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` and restart Kyaru. *(Without it, Kyaru uses its built-in web video player.)*
+            - For YouTube videos and Anki audio/screenshot clips, run in PowerShell:
+              \`\`\`powershell
+              winget install Gyan.FFmpeg yt-dlp.yt-dlp
+              \`\`\`
 
-          ### Arch Linux (\`${ARCH_PKG_NAME}\` — x86_64)
-          - Install with pacman:
+          ### Android
+          - Download and open **\`${APK_NAME}\`** on your phone *(requires Android 7.0 or newer, 64-bit)*.
+          - ${SIGNING_NOTE}
+
+          ### Arch Linux
+          - Install **\`${ARCH_PKG_NAME}\`** with:
             \`\`\`bash
             sudo pacman -U ${ARCH_PKG_NAME}
             \`\`\`
-          - Dynamically detects system \`libmpv\` (\`libmpv.so.2\`) for the native GPU underlay and MPV plugins, falling back to HTML5 \`<video>\` when unavailable (or with \`KYARU_DISABLE_LIBMPV=1\`).
-          - Optional packages for full Watch functionality: \`mpv\`, \`ffmpeg\`, \`yt-dlp\`, \`python\`.
+          - **Optional add-ons:** Install \`mpv\` (native video playback & plugins), \`ffmpeg\` (Anki clips & phone streaming), \`yt-dlp\` (YouTube), and \`python\` (SponsorBlock). *(Without \`mpv\`, Kyaru automatically uses its built-in web video player.)*
 
-          ### Android (\`${APK_NAME}\` — arm64-v8a, minSdk 24, 16 KiB aligned)
-          - ${SIGNING_NOTE}
-          - Uses a loopback-only \`network_security_config.xml\` (\`127.0.0.1\`, \`localhost\`, and \`*.localhost\`) while keeping global external cleartext HTTP disabled (\`usesCleartextTraffic="false"\`).
-
-          ### Linux AppImage (\`${APPIMAGE_NAME}\` — x86_64)
-          - Make executable and run:
+          ### Other Linux Distros (AppImage)
+          - Download **\`${APPIMAGE_NAME}\`**, make it executable, and run it:
             \`\`\`bash
             chmod +x ${APPIMAGE_NAME}
             ./${APPIMAGE_NAME}
             \`\`\`
+          - Optional system tools (\`mpv\`, \`ffmpeg\`, \`yt-dlp\`, \`python3\`) unlock extra video features, just like on Arch.
 
-          ### SHA-256 Checksums
+          <details>
+          <summary>Checksums &amp; build info</summary>
+
+          Built from commit \`${GITHUB_SHA:0:7}\`.
+
           \`\`\`text
           $(cat release-artifacts/SHA256SUMS.txt)
           \`\`\`
+          </details>
           EOF
 
-            RELEASE_TITLE="Kyaru ${TAG_NAME} (Arch Package + Android APK + Linux AppImage + Windows)"
+            RELEASE_TITLE="Kyaru ${TAG_NAME}"
             RELEASE_FILES=(
               "${ARCH_PKG_FILE}"
               "${APK_FILE}"
