@@ -98,15 +98,26 @@ pub async fn delete_work(
     telemetry: State<'_, TelemetryRuntime>,
     media_assets: State<'_, crate::media_assets::MediaAssetStore>,
     work_uid: String,
+    local_only: Option<bool>,
 ) -> Result<(), DbError> {
     let uid_for_db = work_uid.clone();
     let store = media_assets.inner().clone();
-    db.write(DbPriority::High, move |conn| {
-        library::delete_work(conn, &uid_for_db)?;
-        let _ = store.prune_unreferenced_managed_from_db(conn);
-        Ok(())
-    })
-    .await?;
+    let suppress_tombstones = local_only.unwrap_or(false);
+    if suppress_tombstones {
+        db.write_internal(DbPriority::High, move |conn| {
+            library::delete_work_with_options(conn, &uid_for_db, true)?;
+            let _ = store.prune_unreferenced_managed_from_db(conn);
+            Ok(())
+        })
+        .await?;
+    } else {
+        db.write(DbPriority::High, move |conn| {
+            library::delete_work_with_options(conn, &uid_for_db, false)?;
+            let _ = store.prune_unreferenced_managed_from_db(conn);
+            Ok(())
+        })
+        .await?;
+    }
     telemetry.notify_work_deleted(&work_uid);
     let db_bg = db.inner().clone();
     tokio::spawn(async move {
@@ -156,14 +167,25 @@ pub async fn delete_unit(
     db: State<'_, DbHandle>,
     media_assets: State<'_, crate::media_assets::MediaAssetStore>,
     unit_uid: String,
+    local_only: Option<bool>,
 ) -> Result<(), DbError> {
     let store = media_assets.inner().clone();
-    db.write(DbPriority::High, move |conn| {
-        library::delete_unit(conn, &unit_uid)?;
-        let _ = store.prune_unreferenced_managed_from_db(conn);
-        Ok(())
-    })
-    .await
+    let suppress_tombstones = local_only.unwrap_or(false);
+    if suppress_tombstones {
+        db.write_internal(DbPriority::High, move |conn| {
+            library::delete_unit_with_options(conn, &unit_uid, true)?;
+            let _ = store.prune_unreferenced_managed_from_db(conn);
+            Ok(())
+        })
+        .await
+    } else {
+        db.write(DbPriority::High, move |conn| {
+            library::delete_unit_with_options(conn, &unit_uid, false)?;
+            let _ = store.prune_unreferenced_managed_from_db(conn);
+            Ok(())
+        })
+        .await
+    }
 }
 
 #[tauri::command]
@@ -2143,6 +2165,7 @@ pub async fn resolve_unit_video_stream_cmd(
     unit_uid: String,
     quality: Option<crate::connect::ConnectVideoQuality>,
     start_seconds: Option<f64>,
+    max_height: Option<u32>,
 ) -> Result<crate::video::ResolvedVideoStream, DbError> {
     let unit_opt = db
         .read({
@@ -2177,13 +2200,15 @@ pub async fn resolve_unit_video_stream_cmd(
                 is_live: false,
                 live_status: None,
                 youtube_video_id: None,
+                available_qualities: Vec::new(),
+                active_quality: None,
             });
         }
         return Err(DbError::Validation("Unit has no bound video asset".into()));
     }
 
     if crate::video::is_youtube_url(&uri) {
-        let info = crate::video::resolve_youtube_stream_info(&uri).await?;
+        let info = crate::video::resolve_youtube_stream_info(&uri, max_height, false).await?;
         let youtube_video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));
@@ -2197,6 +2222,8 @@ pub async fn resolve_unit_video_stream_cmd(
             is_live: info.is_live,
             live_status: info.live_status,
             youtube_video_id,
+            available_qualities: info.available_qualities,
+            active_quality: info.active_quality,
         });
     }
     if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -2210,6 +2237,8 @@ pub async fn resolve_unit_video_stream_cmd(
             is_live: false,
             live_status: None,
             youtube_video_id: None,
+            available_qualities: Vec::new(),
+            active_quality: None,
         });
     }
     let stream_url = media_server.unit_stream_url(&unit_uid).await?;
@@ -2223,6 +2252,8 @@ pub async fn resolve_unit_video_stream_cmd(
         is_live: false,
         live_status: None,
         youtube_video_id: None,
+        available_qualities: Vec::new(),
+        active_quality: None,
     })
 }
 
@@ -2359,6 +2390,7 @@ pub async fn native_video_load_cmd(
     torrents: State<'_, crate::torrent::TorrentController>,
     native_video: State<'_, crate::mpv::NativeVideoController>,
     unit_uid: String,
+    max_height: Option<u32>,
 ) -> Result<crate::mpv::NativeVideoLoadResult, DbError> {
     let mount_gen = native_video.current_mount_generation();
     let uid_lookup = unit_uid.clone();
@@ -2375,7 +2407,7 @@ pub async fn native_video_load_cmd(
         return native_video.load_source(&unit_uid, &stream_url, false, Some(mount_gen));
     }
     if crate::video::is_youtube_url(trimmed) {
-        let info = crate::video::resolve_youtube_stream_info(trimmed).await?;
+        let info = crate::video::resolve_youtube_stream_info(trimmed, max_height, true).await?;
         let video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(trimmed))
@@ -2389,10 +2421,13 @@ pub async fn native_video_load_cmd(
             false,
             Some(mount_gen),
             referer.as_deref(),
+            info.audio_url.as_deref(),
         )?;
         res.is_live = info.is_live;
         res.live_status = info.live_status;
         res.youtube_video_id = video_id;
+        res.available_qualities = info.available_qualities;
+        res.active_quality = info.active_quality;
         return Ok(res);
     }
     if let Ok(Some(path)) =

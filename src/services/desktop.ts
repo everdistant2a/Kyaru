@@ -142,8 +142,10 @@ export function createDesktopServices(): AppServices {
     applyMetadataImport(input: ApplyMetadataImportInput): Promise<WorkDetail> {
       return invoke<WorkDetail>("apply_metadata_import", { input });
     },
-    deleteWork(workUid: string): Promise<void> {
-      return invoke<void>("delete_work", { workUid });
+    deleteWork(workUid: string, options?: { localOnly?: boolean }): Promise<void> {
+      const args: Record<string, unknown> = { workUid };
+      if (options?.localOnly !== undefined) args.localOnly = options.localOnly;
+      return invoke<void>("delete_work", args);
     },
     mergeWorks(input: MergeWorksInput): Promise<MergeWorksResult> {
       return invoke<MergeWorksResult>("merge_works", { input });
@@ -180,8 +182,10 @@ export function createDesktopServices(): AppServices {
     upsertUnit(input: UpsertUnitInput): Promise<Unit> {
       return invoke<Unit>("upsert_unit", { input });
     },
-    deleteUnit(unitUid: string): Promise<void> {
-      return invoke<void>("delete_unit", { unitUid });
+    deleteUnit(unitUid: string, options?: { localOnly?: boolean }): Promise<void> {
+      const args: Record<string, unknown> = { unitUid };
+      if (options?.localOnly !== undefined) args.localOnly = options.localOnly;
+      return invoke<void>("delete_unit", args);
     },
     listTags(): Promise<Tag[]> {
       return invoke<Tag[]>("list_tags");
@@ -867,10 +871,13 @@ export function createDesktopServices(): AppServices {
     importYoutubeVideo(req) {
       return invoke("import_youtube_video_cmd", { req });
     },
-    resolveUnitVideoStream(unitUid, quality, startSeconds) {
+    resolveUnitVideoStream(unitUid, quality, startSeconds, maxHeight) {
       const args: Record<string, unknown> = { unitUid };
       if (quality !== undefined) args.quality = quality;
       if (startSeconds !== undefined) args.startSeconds = startSeconds;
+      if (maxHeight !== undefined && maxHeight !== null) {
+        args.maxHeight = maxHeight;
+      }
       return invoke("resolve_unit_video_stream_cmd", args);
     },
     initYoutubeChat(urlOrId) {
@@ -922,8 +929,12 @@ export function createDesktopServices(): AppServices {
     nativeVideoSetRect(rect) {
       return invoke("native_video_set_rect_cmd", { rect });
     },
-    nativeVideoLoad(unitUid) {
-      return invoke("native_video_load_cmd", { unitUid });
+    nativeVideoLoad(unitUid, maxHeight) {
+      const args: Record<string, unknown> = { unitUid };
+      if (maxHeight !== undefined && maxHeight !== null) {
+        args.maxHeight = maxHeight;
+      }
+      return invoke("native_video_load_cmd", args);
     },
     nativeVideoCommand(command) {
       return invoke("native_video_command_cmd", { command });

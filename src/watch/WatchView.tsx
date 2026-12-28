@@ -16,6 +16,10 @@ import {
   Tv,
   Youtube,
 } from "lucide-react";
+import {
+  DeleteItemsModal,
+  type DeleteScope,
+} from "../components/DeleteItemsModal";
 import { CoverImage } from "../library/CoverImage";
 import { formatTimestampSeconds } from "../reader/progress";
 import type {
@@ -34,6 +38,20 @@ import { VideoImportModal } from "./VideoImportModal";
 import { TorrentDownloadsDrawer } from "./TorrentDownloadsDrawer";
 
 type WatchStorageFilter = "all" | "on_device";
+type WatchContentTab = "all" | "anime" | "youtube" | "live";
+
+function isYoutubeWork(show: WatchShelfWork): boolean {
+  return (
+    show.subcategory.trim().toLowerCase() === "youtube" ||
+    show.units.some((u) => u.isYoutubeStream)
+  );
+}
+
+function isLiveStreamUnit(unit: WatchShelfUnit): boolean {
+  if (!unit.isYoutubeStream) return false;
+  if (/youtube\.com\/live\//i.test(unit.mediaAssetUri ?? "")) return true;
+  return unit.durationSeconds === 0;
+}
 
 function formatFileSize(bytes: number | null | undefined): string | null {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
@@ -92,12 +110,12 @@ export function WatchView({
   const [toast, setToast] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [storageFilter, setStorageFilter] = useState<WatchStorageFilter>("all");
+  const [contentTab, setContentTab] = useState<WatchContentTab>("all");
   const [selectedWorkUid, setSelectedWorkUid] = useState<string | null>(null);
   const [episodeSelectionMode, setEpisodeSelectionMode] = useState(false);
   const [selectedEpisodeUids, setSelectedEpisodeUids] = useState<Set<string>>(
     () => new Set(),
   );
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [removingEpisodes, setRemovingEpisodes] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [relinking, setRelinking] = useState(false);
@@ -222,7 +240,6 @@ export function WatchView({
   const resetEpisodeSelection = useCallback(() => {
     setEpisodeSelectionMode(false);
     setSelectedEpisodeUids(new Set());
-    setConfirmingRemove(false);
   }, []);
 
   useEffect(() => {
@@ -267,8 +284,7 @@ export function WatchView({
       if (!next) {
         setSelectedEpisodeUids(new Set());
       }
-      setConfirmingRemove(false);
-      return next;
+        return next;
     });
   }, []);
 
@@ -282,67 +298,111 @@ export function WatchView({
       }
       return next;
     });
-    setConfirmingRemove(false);
   }, []);
 
   const selectAllVisibleEpisodes = useCallback(() => {
     setSelectedEpisodeUids(new Set(visibleEpisodes.map((u) => u.uid)));
-    setConfirmingRemove(false);
   }, [visibleEpisodes]);
 
   const clearSelectedEpisodes = useCallback(() => {
     setSelectedEpisodeUids(new Set());
-    setConfirmingRemove(false);
   }, []);
 
-  const handleConfirmRemoveEpisodes = useCallback(async () => {
-    if (!selectedShow || selectedInShowUnits.length === 0 || removingEpisodes) {
-      return;
-    }
-    const workUid = selectedShow.uid;
-    const showTitle = selectedShow.title;
-    const uidsToDelete = selectedInShowUnits.map((u) => u.uid);
-    setRemovingEpisodes(true);
-    setError(null);
-    let deletedCount = 0;
-    try {
-      for (const uid of uidsToDelete) {
-        await services.deleteUnit(uid);
-        deletedCount += 1;
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "work"; workUid: string; title: string }
+    | {
+        kind: "units";
+        workUid: string;
+        showTitle: string;
+        unitUids: string[];
+        names: string[];
       }
-      const items = await services.listWatchShelf();
-      if (!mountedRef.current) return;
-      setShows(items);
-      const remainingShow = items.find((s) => s.uid === workUid) ?? null;
-      resetEpisodeSelection();
-      if (!remainingShow || remainingShow.units.length === 0) {
-        setSelectedWorkUid(null);
+    | null
+  >(null);
+
+  const handleConfirmDelete = useCallback(
+    async (scope: DeleteScope, driveConnected: boolean) => {
+      if (!deleteTarget || removingEpisodes) {
+        return;
       }
-      setToast(
-        `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${showTitle}".`,
-      );
-      onShelfMutated?.();
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-      if (deletedCount > 0) {
+      const localOnly = scope === "local_only";
+      setRemovingEpisodes(true);
+      setError(null);
+      let deletedCount = 0;
+      try {
+        if (deleteTarget.kind === "work") {
+          await services.deleteWork(deleteTarget.workUid, { localOnly });
+          deletedCount = 1;
+        } else {
+          for (const uid of deleteTarget.unitUids) {
+            await services.deleteUnit(uid, { localOnly });
+            deletedCount += 1;
+          }
+        }
+        let syncedDrive = false;
+        if (!localOnly && driveConnected) {
+          try {
+            await services.runSync();
+            syncedDrive = true;
+          } catch {
+            // Tombstones are recorded; next sync will propagate deletion
+          }
+        }
+        const items = await services.listWatchShelf();
+        if (!mountedRef.current) return;
+        setShows(items);
+        if (deleteTarget.kind === "work") {
+          if (selectedWorkUid === deleteTarget.workUid) {
+            setSelectedWorkUid(null);
+          }
+          resetEpisodeSelection();
+          setToast(
+            localOnly
+              ? `Deleted "${deleteTarget.title}" locally (kept on Google Drive).`
+              : syncedDrive
+                ? `Deleted "${deleteTarget.title}" from Kyaru and Google Drive.`
+                : `Deleted "${deleteTarget.title}" (Drive deletion queued for next sync).`,
+          );
+        } else {
+          const remainingShow =
+            items.find((s) => s.uid === deleteTarget.workUid) ?? null;
+          resetEpisodeSelection();
+          if (!remainingShow || remainingShow.units.length === 0) {
+            setSelectedWorkUid(null);
+          }
+          setToast(
+            localOnly
+              ? `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" locally (kept on Google Drive).`
+              : syncedDrive
+                ? `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" in Kyaru and Google Drive.`
+                : `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" (Drive deletion queued for next sync).`,
+          );
+        }
+        setDeleteTarget(null);
         onShelfMutated?.();
-        await loadShelf();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+        if (deletedCount > 0) {
+          onShelfMutated?.();
+          await loadShelf();
+        }
+      } finally {
+        if (mountedRef.current) {
+          setRemovingEpisodes(false);
+        }
       }
-    } finally {
-      if (mountedRef.current) {
-        setRemovingEpisodes(false);
-      }
-    }
-  }, [
-    selectedShow,
-    selectedInShowUnits,
-    removingEpisodes,
-    services,
-    resetEpisodeSelection,
-    onShelfMutated,
-    loadShelf,
-  ]);
+    },
+    [
+      deleteTarget,
+      removingEpisodes,
+      services,
+      selectedWorkUid,
+      resetEpisodeSelection,
+      onShelfMutated,
+      loadShelf,
+    ],
+  );
 
   const hasConnectHostEpisodes = useMemo(
     () => shows.some((s) => s.units.some((u) => Boolean(u.isConnectHostStream))),
@@ -361,10 +421,36 @@ export function WatchView({
       if (!q) return true;
       return (
         s.title.toLowerCase().includes(q) ||
-        s.subcategory.toLowerCase().includes(q)
+        s.subcategory.toLowerCase().includes(q) ||
+        s.units.some((u) => u.title.toLowerCase().includes(q))
       );
     });
   }, [shows, search, storageFilter]);
+
+  const animeShows = useMemo(
+    () => filteredShows.filter((s) => !isYoutubeWork(s)),
+    [filteredShows],
+  );
+
+  const youtubeShows = useMemo(
+    () =>
+      filteredShows.filter(
+        (s) => isYoutubeWork(s) && s.units.some((u) => !isLiveStreamUnit(u)),
+      ),
+    [filteredShows],
+  );
+
+  const liveStreamItems = useMemo(() => {
+    const out: Array<{ show: WatchShelfWork; unit: WatchShelfUnit }> = [];
+    for (const show of filteredShows) {
+      for (const unit of show.units) {
+        if (isLiveStreamUnit(unit)) {
+          out.push({ show, unit });
+        }
+      }
+    }
+    return out;
+  }, [filteredShows]);
 
   const continueWatching = useMemo(() => {
     const items: Array<{ show: WatchShelfWork; unit: WatchShelfUnit }> = [];
@@ -700,6 +786,24 @@ export function WatchView({
             </button>
           )}
 
+          {selectedShow && (
+            <button
+              type="button"
+              disabled={removingEpisodes}
+              onClick={() =>
+                setDeleteTarget({
+                  kind: "work",
+                  workUid: selectedShow.uid,
+                  title: selectedShow.title,
+                })
+              }
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete Show</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowImportModal(true)}
@@ -816,50 +920,27 @@ export function WatchView({
                 )}
               </div>
 
-              {confirmingRemove && selectedInShowCount > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium tabular-nums text-[var(--m3-on-surface)]">
-                    Remove {selectedInShowCount} episode
-                    {selectedInShowCount === 1 ? "" : "s"} from &ldquo;
-                    {selectedShow.title}&rdquo;?
-                  </span>
-                  <button
-                    type="button"
-                    disabled={removingEpisodes}
-                    onClick={() => setConfirmingRemove(false)}
-                    className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={removingEpisodes}
-                    onClick={() => void handleConfirmRemoveEpisodes()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-full bg-rose-500/85 px-3.5 font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
-                  >
-                    {removingEpisodes ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {removingEpisodes ? "Removing…" : "Confirm Remove"}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={selectedInShowCount === 0 || removingEpisodes}
-                    onClick={() => setConfirmingRemove(true)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 font-semibold tabular-nums text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Remove Selected ({selectedInShowCount})</span>
-                  </button>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedInShowCount === 0 || removingEpisodes}
+                  onClick={() =>
+                    setDeleteTarget({
+                      kind: "units",
+                      workUid: selectedShow.uid,
+                      showTitle: selectedShow.title,
+                      unitUids: selectedInShowUnits.map((u) => u.uid),
+                      names: selectedInShowUnits.map(
+                        (u) => u.title?.trim() || u.numberLabel,
+                      ),
+                    })
+                  }
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 font-semibold tabular-nums text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remove Selected ({selectedInShowCount})</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -1144,84 +1225,348 @@ export function WatchView({
             </section>
           )}
 
-          {/* Bound Shows Grid */}
-          <section className="space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
-              Shows
-            </h2>
-            {filteredShows.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-10 text-center text-xs">
-                <p className="font-medium text-[var(--m3-on-surface)]">
-                  No shows match your current filter
-                </p>
+          {/* Segmented Content Tabs */}
+          <div
+            role="tablist"
+            aria-label="Watch content type"
+            className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {(
+              [
+                {
+                  id: "all" as const,
+                  label: `All (${animeShows.length + youtubeShows.length + liveStreamItems.length})`,
+                },
+                {
+                  id: "anime" as const,
+                  label: `Anime & Shows (${animeShows.length})`,
+                },
+                {
+                  id: "youtube" as const,
+                  label: `YouTube Videos (${youtubeShows.length})`,
+                },
+                {
+                  id: "live" as const,
+                  label: `Live Streams (${liveStreamItems.length})`,
+                  isLive: liveStreamItems.length > 0,
+                },
+              ]
+            ).map((tab) => {
+              const active = contentTab === tab.id;
+              return (
                 <button
+                  key={tab.id}
                   type="button"
-                  onClick={() => {
-                    setSearch("");
-                    setStorageFilter("all");
-                  }}
-                  className="mt-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 py-1.5 font-semibold text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setContentTab(tab.id)}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold transition cursor-pointer ${
+                    active
+                      ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)]"
+                  }`}
                 >
-                  Clear filter
+                  {"isLive" in tab && tab.isLive && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                        active ? "bg-white" : "bg-rose-500"
+                      }`}
+                    />
+                  )}
+                  <span>{tab.label}</span>
                 </button>
-              </div>
-            ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-              {filteredShows.map((show) => {
-                const showHostName =
-                  show.connectHostName ||
-                  show.units.find((u) => u.isConnectHostStream)?.connectHostName ||
-                  (show.units.some((u) => u.isConnectHostStream) ? "Host" : null);
-                return (
-                <button
-                  key={show.uid}
-                  type="button"
-                  onClick={() => setSelectedWorkUid(show.uid)}
-                  className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-left transition hover:border-[var(--m3-primary)] hover:shadow-md cursor-pointer"
-                >
-                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--m3-surface-high)]">
-                    {show.coverBlobSha256 ? (
-                      <CoverImage
-                        services={services}
-                        sha256={show.coverBlobSha256}
-                        title={show.title}
-                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                      />
+              );
+            })}
+          </div>
+
+          {filteredShows.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-10 text-center text-xs">
+              <p className="font-medium text-[var(--m3-on-surface)]">
+                No shows match your current filter
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setStorageFilter("all");
+                }}
+                className="mt-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 py-1.5 font-semibold text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+              >
+                Clear filter
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {/* Live Streams Section */}
+              {(contentTab === "all" || contentTab === "live") &&
+                (liveStreamItems.length > 0 || contentTab === "live") && (
+                  <section className="space-y-3">
+                    <h2 className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-rose-400">
+                      <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                      <span>Live Streams</span>
+                    </h2>
+                    {liveStreamItems.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-8 text-center text-xs text-[var(--m3-on-surface-variant)]">
+                        No YouTube live streams added yet.
+                      </div>
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center text-[var(--m3-on-surface-variant)]/40">
-                        <Film className="h-10 w-10" />
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {liveStreamItems.map(({ show, unit }) => (
+                          <div
+                            key={unit.uid}
+                            className="group relative flex flex-col overflow-hidden rounded-2xl border border-rose-500/35 bg-[var(--m3-surface-low)] text-left transition hover:border-rose-400 hover:shadow-md"
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Delete ${unit.title || show.title}`}
+                              title={`Delete ${unit.title || show.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteTarget({
+                                  kind: "units",
+                                  workUid: show.uid,
+                                  showTitle: show.title,
+                                  unitUids: [unit.uid],
+                                  names: [unit.title || show.title],
+                                });
+                              }}
+                              className="absolute top-2 right-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white/85 opacity-0 backdrop-blur-sm transition hover:bg-rose-600 hover:text-white focus:opacity-100 group-hover:opacity-100 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onOpenPlayer(show.uid, unit.uid)}
+                              className="flex flex-1 flex-col text-left cursor-pointer"
+                            >
+                              <div className="relative aspect-video w-full overflow-hidden bg-[var(--m3-surface-high)]">
+                                {show.coverBlobSha256 ? (
+                                  <CoverImage
+                                    services={services}
+                                    sha256={show.coverBlobSha256}
+                                    title={unit.title || show.title}
+                                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                  />
+                                ) : (
+                                  <div className="flex h-full w-full items-center justify-center text-rose-400/50">
+                                    <Youtube className="h-10 w-10" />
+                                  </div>
+                                )}
+                                <span className="absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-rose-600/90 px-2.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
+                                  LIVE
+                                </span>
+                                {unit.hasSubtitles && (
+                                  <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+                                    JA Subs
+                                  </span>
+                                )}
+                              </div>
+                              <div className="space-y-1 p-3">
+                                <div className="line-clamp-1 text-sm font-semibold text-[var(--m3-on-surface)]">
+                                  {unit.title || show.title}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--m3-on-surface-variant)]">
+                                  {show.title} · YouTube Live
+                                </div>
+                              </div>
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     )}
-                    <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
-                      {show.subcategory || "Anime"}
-                    </span>
-                    <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
-                      {show.episodeCount} ep{show.episodeCount === 1 ? "" : "s"}
-                    </span>
-                  </div>
-                  <div className="space-y-1 p-3">
-                    <div className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
-                      {show.title}
-                    </div>
-                    <div className="text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
-                      {showHostName ? (
-                        <span className="font-medium text-[var(--m3-primary)]">
-                          Host · {showHostName} ·{" "}
-                        </span>
-                      ) : show.mediaServerKind ? (
-                        `${show.mediaServerKind === "jellyfin" ? "Jellyfin" : "Plex"} · `
-                      ) : (
-                        ""
-                      )}
-                      {show.subtitledCount}/{show.episodeCount} subtitles paired
-                    </div>
-                  </div>
-                </button>
-                );
-              })}
+                  </section>
+                )}
+
+              {/* Anime & Shows Section */}
+              {(contentTab === "all" || contentTab === "anime") &&
+                (animeShows.length > 0 || contentTab === "anime") && (
+                  <section className="space-y-3">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
+                      Anime &amp; Shows
+                    </h2>
+                    {animeShows.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-8 text-center text-xs text-[var(--m3-on-surface-variant)]">
+                        No anime or shows imported yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                        {animeShows.map((show) => {
+                          const showHostName =
+                            show.connectHostName ||
+                            show.units.find((u) => u.isConnectHostStream)
+                              ?.connectHostName ||
+                            (show.units.some((u) => u.isConnectHostStream)
+                              ? "Host"
+                              : null);
+                          return (
+                            <div
+                              key={show.uid}
+                              className="group relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-left transition hover:border-[var(--m3-primary)] hover:shadow-md"
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Delete ${show.title}`}
+                                title={`Delete ${show.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeleteTarget({
+                                    kind: "work",
+                                    workUid: show.uid,
+                                    title: show.title,
+                                  });
+                                }}
+                                className="absolute top-2 right-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white/85 opacity-0 backdrop-blur-sm transition hover:bg-rose-600 hover:text-white focus:opacity-100 group-hover:opacity-100 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedWorkUid(show.uid)}
+                                className="flex flex-1 flex-col text-left cursor-pointer"
+                              >
+                                <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--m3-surface-high)]">
+                                  {show.coverBlobSha256 ? (
+                                    <CoverImage
+                                      services={services}
+                                      sha256={show.coverBlobSha256}
+                                      title={show.title}
+                                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                    />
+                                  ) : (
+                                    <div className="flex h-full w-full items-center justify-center text-[var(--m3-on-surface-variant)]/40">
+                                      <Film className="h-10 w-10" />
+                                    </div>
+                                  )}
+                                  <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                                    {show.subcategory || "Anime"}
+                                  </span>
+                                  <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
+                                    {show.episodeCount} ep
+                                    {show.episodeCount === 1 ? "" : "s"}
+                                  </span>
+                                </div>
+                                <div className="space-y-1 p-3">
+                                  <div className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                                    {show.title}
+                                  </div>
+                                  <div className="text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                                    {showHostName ? (
+                                      <span className="font-medium text-[var(--m3-primary)]">
+                                        Host · {showHostName} ·{" "}
+                                      </span>
+                                    ) : show.mediaServerKind ? (
+                                      `${show.mediaServerKind === "jellyfin" ? "Jellyfin" : "Plex"} · `
+                                    ) : (
+                                      ""
+                                    )}
+                                    {show.subtitledCount}/{show.episodeCount}{" "}
+                                    subtitles paired
+                                  </div>
+                                </div>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+              {/* YouTube Videos Section */}
+              {(contentTab === "all" || contentTab === "youtube") &&
+                (youtubeShows.length > 0 || contentTab === "youtube") && (
+                  <section className="space-y-3">
+                    <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
+                      <Youtube className="h-3.5 w-3.5 text-rose-400" />
+                      <span>YouTube Videos</span>
+                    </h2>
+                    {youtubeShows.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-8 text-center text-xs text-[var(--m3-on-surface-variant)]">
+                        No YouTube videos imported yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                        {youtubeShows.map((show) => {
+                          const vodUnits = show.units.filter(
+                            (u) => !isLiveStreamUnit(u),
+                          );
+                          const singleVod =
+                            vodUnits.length === 1 ? vodUnits[0] : null;
+                          return (
+                            <div
+                              key={show.uid}
+                              className="group relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-left transition hover:border-[var(--m3-primary)] hover:shadow-md"
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Delete ${show.title}`}
+                                title={`Delete ${show.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDeleteTarget({
+                                    kind: "work",
+                                    workUid: show.uid,
+                                    title: show.title,
+                                  });
+                                }}
+                                className="absolute top-2 right-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white/85 opacity-0 backdrop-blur-sm transition hover:bg-rose-600 hover:text-white focus:opacity-100 group-hover:opacity-100 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedWorkUid(show.uid)}
+                                className="flex flex-1 flex-col text-left cursor-pointer"
+                              >
+                                <div className="relative aspect-video w-full overflow-hidden bg-[var(--m3-surface-high)]">
+                                  {show.coverBlobSha256 ? (
+                                    <CoverImage
+                                      services={services}
+                                      sha256={show.coverBlobSha256}
+                                      title={show.title}
+                                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                    />
+                                  ) : (
+                                    <div className="flex h-full w-full items-center justify-center text-rose-400/45">
+                                      <Youtube className="h-10 w-10" />
+                                    </div>
+                                  )}
+                                  <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                                    YouTube
+                                  </span>
+                                  <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
+                                    {singleVod && singleVod.durationSeconds > 0
+                                      ? formatTimestampSeconds(
+                                          singleVod.durationSeconds,
+                                        )
+                                      : `${vodUnits.length} video${vodUnits.length === 1 ? "" : "s"}`}
+                                  </span>
+                                </div>
+                                <div className="space-y-1 p-3">
+                                  <div className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                                    {show.title}
+                                  </div>
+                                  {singleVod && (
+                                    <div className="truncate text-xs text-[var(--m3-on-surface-variant)]">
+                                      {singleVod.title}
+                                    </div>
+                                  )}
+                                  <div className="truncate text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                                    {show.subtitledCount}/{show.episodeCount}{" "}
+                                    subtitles paired
+                                  </div>
+                                </div>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
             </div>
-            )}
-          </section>
+          )}
         </div>
       )}
 
@@ -1269,6 +1614,33 @@ export function WatchView({
           onClose={() => setJimakuTarget(null)}
         />
       )}
+
+      <DeleteItemsModal
+        open={deleteTarget !== null}
+        services={services}
+        title={
+          deleteTarget?.kind === "work"
+            ? `Delete "${deleteTarget.title}"?`
+            : deleteTarget
+              ? `Remove ${deleteTarget.unitUids.length} episode${deleteTarget.unitUids.length === 1 ? "" : "s"}?`
+              : "Delete from Watch?"
+        }
+        itemSummary={
+          deleteTarget?.kind === "work"
+            ? "Removes this show and its episodes from Watch."
+            : deleteTarget
+              ? `From "${deleteTarget.showTitle}"`
+              : ""
+        }
+        itemNames={
+          deleteTarget?.kind === "work"
+            ? [deleteTarget.title]
+            : deleteTarget?.names
+        }
+        busy={removingEpisodes}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }

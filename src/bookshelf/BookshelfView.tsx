@@ -25,8 +25,13 @@ import {
   Play,
   Plus,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
+import {
+  DeleteItemsModal,
+  type DeleteScope,
+} from "../components/DeleteItemsModal";
 import { CoverImage } from "../library/CoverImage";
 import { SeriesLinkModal } from "../library/SeriesLinkModal";
 import { EpubImportModal } from "../reader/EpubImportModal";
@@ -846,6 +851,89 @@ export function BookshelfView({
     [loadBookshelf, onShelfMutated, seriesLinkPayload.candidates.length],
   );
 
+  const [deleteTarget, setDeleteTarget] = useState<{
+    workUids: string[];
+    names: string[];
+  } | null>(null);
+  const [deletingWorks, setDeletingWorks] = useState(false);
+
+  const openDeleteModalForBooks = useCallback((targets: BookshelfWork[]) => {
+    const workUids = Array.from(
+      new Set(
+        targets.flatMap((book) => {
+          const fromUnits = book.units
+            .map((u) => u.workUid?.trim())
+            .filter((uid): uid is string => Boolean(uid));
+          return fromUnits.length > 0 ? fromUnits : [book.uid];
+        }),
+      ),
+    );
+    if (workUids.length === 0) return;
+    setDeleteTarget({
+      workUids,
+      names: targets.map((b) => b.title),
+    });
+  }, []);
+
+  const handleConfirmDeleteWorks = useCallback(
+    async (scope: DeleteScope, driveConnected: boolean) => {
+      if (!deleteTarget || deletingWorks) return;
+      setDeletingWorks(true);
+      setError(null);
+      const localOnly = scope === "local_only";
+      let deletedCount = 0;
+      try {
+        for (const uid of deleteTarget.workUids) {
+          await services.deleteWork(uid, { localOnly });
+          deletedCount += 1;
+        }
+        let syncedDrive = false;
+        if (!localOnly && driveConnected) {
+          try {
+            await services.runSync();
+            syncedDrive = true;
+          } catch {
+            // Tombstones are recorded; next sync will propagate deletion
+          }
+        }
+        setDeleteTarget(null);
+        setSelectionMode(false);
+        setSelectedWorkUids(new Set());
+        if (
+          selectedSeriesUid &&
+          deleteTarget.workUids.includes(selectedSeriesUid)
+        ) {
+          setSelectedSeriesUid(null);
+        }
+        await loadBookshelf();
+        onShelfMutated?.();
+        setRelinkNotice(
+          localOnly
+            ? `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} locally (kept on Google Drive).`
+            : syncedDrive
+              ? `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} from Kyaru and Google Drive.`
+              : `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} (Drive deletion queued for next sync).`,
+        );
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        if (deletedCount > 0) {
+          await loadBookshelf();
+          onShelfMutated?.();
+        }
+      } finally {
+        setDeletingWorks(false);
+      }
+    },
+    [
+      deleteTarget,
+      deletingWorks,
+      loadBookshelf,
+      onShelfMutated,
+      selectedSeriesUid,
+      services,
+    ],
+  );
+
   const sharedModals = (
     <>
       {importModalMode !== null && (
@@ -881,6 +969,25 @@ export function BookshelfView({
           }}
         />
       )}
+
+      <DeleteItemsModal
+        open={deleteTarget !== null}
+        services={services}
+        title={
+          deleteTarget && deleteTarget.names.length > 1
+            ? `Delete ${deleteTarget.names.length} items from Library?`
+            : "Delete from Library?"
+        }
+        itemSummary={
+          deleteTarget && deleteTarget.workUids.length > 1
+            ? `${deleteTarget.workUids.length} works will be removed.`
+            : "This item will be removed from your Library."
+        }
+        itemNames={deleteTarget?.names}
+        busy={deletingWorks}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDeleteWorks}
+      />
     </>
   );
 
@@ -1850,6 +1957,19 @@ export function BookshelfView({
               <Layers className="h-3.5 w-3.5" />
               <span>Link to Series</span>
             </button>
+            <button
+              type="button"
+              disabled={selectedCount < 1}
+              onClick={() =>
+                openDeleteModalForBooks(
+                  books.filter((b) => selectedWorkUids.has(b.uid)),
+                )
+              }
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete Selected ({selectedCount})</span>
+            </button>
           </div>
         </div>
       )}
@@ -2213,6 +2333,19 @@ export function BookshelfView({
                                 )}
                               </>
                             )}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenMenuWorkUid(null);
+                                openDeleteModalForBooks([book]);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-error)] transition hover:bg-[var(--m3-error-container)]/40 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
                           </div>
                         )}
                       </div>

@@ -937,6 +937,14 @@ pub fn update_work(
 }
 
 pub fn delete_work(conn: &mut Connection, work_uid: &str) -> Result<(), DbError> {
+    delete_work_with_options(conn, work_uid, false)
+}
+
+pub fn delete_work_with_options(
+    conn: &mut Connection,
+    work_uid: &str,
+    suppress_tombstones: bool,
+) -> Result<(), DbError> {
     let tx = conn.transaction()?;
     let work_id: i64 = tx
         .query_row(
@@ -947,7 +955,21 @@ pub fn delete_work(conn: &mut Connection, work_uid: &str) -> Result<(), DbError>
         .optional()?
         .ok_or_else(|| DbError::NotFound(format!("Work {work_uid} not found")))?;
     invalidate_work_rollup_dates(&tx, work_id)?;
-    tx.execute("DELETE FROM works WHERE id = ?1", params![work_id])?;
+    if suppress_tombstones {
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at, device_id)
+             VALUES ('__sync_suppress_tombstones', '1', ?1, 'local')",
+            params![now_ms()],
+        )?;
+    }
+    let res = tx.execute("DELETE FROM works WHERE id = ?1", params![work_id]);
+    if suppress_tombstones {
+        let _ = tx.execute(
+            "DELETE FROM settings WHERE key = '__sync_suppress_tombstones'",
+            [],
+        );
+    }
+    res?;
     tx.commit()?;
     Ok(())
 }
@@ -1665,10 +1687,34 @@ pub fn upsert_unit(
 }
 
 pub fn delete_unit(conn: &mut Connection, unit_uid: &str) -> Result<(), DbError> {
-    let deleted = conn.execute("DELETE FROM units WHERE uid = ?1", params![unit_uid])?;
+    delete_unit_with_options(conn, unit_uid, false)
+}
+
+pub fn delete_unit_with_options(
+    conn: &mut Connection,
+    unit_uid: &str,
+    suppress_tombstones: bool,
+) -> Result<(), DbError> {
+    let tx = conn.transaction()?;
+    if suppress_tombstones {
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at, device_id)
+             VALUES ('__sync_suppress_tombstones', '1', ?1, 'local')",
+            params![now_ms()],
+        )?;
+    }
+    let deleted = tx.execute("DELETE FROM units WHERE uid = ?1", params![unit_uid]);
+    if suppress_tombstones {
+        let _ = tx.execute(
+            "DELETE FROM settings WHERE key = '__sync_suppress_tombstones'",
+            [],
+        );
+    }
+    let deleted = deleted?;
     if deleted == 0 {
         return Err(DbError::NotFound(format!("Unit {unit_uid} not found")));
     }
+    tx.commit()?;
     Ok(())
 }
 

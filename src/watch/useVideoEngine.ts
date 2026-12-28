@@ -52,6 +52,9 @@ export interface VideoEngineApi {
   connectVideoQuality: ConnectVideoQuality;
   supportsTranscode: boolean;
   changingQuality: boolean;
+  availableQualities: number[];
+  selectedQualityHeight: number | null;
+  activeQualityHeight: number | null;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -81,6 +84,7 @@ export interface VideoEngineApi {
   toggleMute: () => void;
   setVideoEnabled: (enabled: boolean) => void;
   setConnectQuality: (quality: ConnectVideoQuality) => Promise<void>;
+  setYoutubeQuality: (maxHeight: number | null) => Promise<void>;
   setAudioTrack: (trackId: number) => void;
   setNativeSubtitleTrack: (trackId: number | null) => void;
   sendKeypress: (key: string) => void;
@@ -165,8 +169,16 @@ export function useVideoEngine({
     useState<ConnectVideoQuality>("original");
   const [supportsTranscode, setSupportsTranscode] = useState(isConnectUnit);
   const [changingQuality, setChangingQuality] = useState(false);
+  const [availableQualities, setAvailableQualities] = useState<number[]>([]);
+  const [selectedQualityHeight, setSelectedQualityHeight] = useState<number | null>(
+    null,
+  );
+  const [activeQualityHeight, setActiveQualityHeight] = useState<number | null>(
+    null,
+  );
   const qualityResumePosRef = useRef<number | null>(null);
   const qualityResumePlayRef = useRef(false);
+  const qualityResumePendingRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialPlayback?.positionSeconds ?? 0);
@@ -264,8 +276,12 @@ export function useVideoEngine({
     setConnectVideoQuality("original");
     setSupportsTranscode(isConnectUnit);
     setChangingQuality(false);
+    setAvailableQualities([]);
+    setSelectedQualityHeight(null);
+    setActiveQualityHeight(null);
     qualityResumePosRef.current = null;
     qualityResumePlayRef.current = false;
+    qualityResumePendingRef.current = false;
     setIsPlaying(false);
     setEofReached(false);
     setCurrentTime(unitInitialPlayback?.positionSeconds ?? 0);
@@ -401,6 +417,25 @@ export function useVideoEngine({
         onCueTickRef.current?.(st.timePos, nextIsPlaying);
       }
 
+      // Restore position & play/pause state after a native quality switch
+      if (st.loaded && qualityResumePendingRef.current) {
+        qualityResumePendingRef.current = false;
+        const target = qualityResumePosRef.current;
+        qualityResumePosRef.current = null;
+        const shouldPlay = qualityResumePlayRef.current;
+        qualityResumePlayRef.current = false;
+        if (target != null && target > 0.5) {
+          void services
+            .nativeVideoCommand({ type: "seek", seconds: target })
+            .catch(() => {});
+        }
+        if (!shouldPlay) {
+          void services
+            .nativeVideoCommand({ type: "pause" })
+            .catch(() => {});
+        }
+      }
+
       // Restore initial playback position, speed & audio track once loaded
       const initPlayback = initialPlaybackRef.current;
       if (st.loaded && !initialSeekDoneRef.current) {
@@ -495,6 +530,8 @@ export function useVideoEngine({
           setIsLive(Boolean(loaded.isLive));
           setLiveStatus(loaded.liveStatus ?? null);
           setYoutubeVideoId(loaded.youtubeVideoId ?? null);
+          setAvailableQualities(loaded.availableQualities ?? []);
+          setActiveQualityHeight(loaded.activeQuality ?? null);
           applyNativeState(loaded.state);
           return;
         } catch {
@@ -521,6 +558,8 @@ export function useVideoEngine({
         setIsLive(Boolean(resolved.isLive));
         setLiveStatus(resolved.liveStatus ?? null);
         setYoutubeVideoId(resolved.youtubeVideoId ?? null);
+        setAvailableQualities(resolved.availableQualities ?? []);
+        setActiveQualityHeight(resolved.activeQuality ?? null);
         setConnectVideoQuality(resolved.connectVideoQuality ?? "original");
         setSupportsTranscode(
           Boolean(resolved.supportsTranscode ?? resolved.isConnectHostStream),
@@ -880,6 +919,56 @@ export function useVideoEngine({
     [currentTime, isPlaying, services, unitUid],
   );
 
+  const setYoutubeQuality = useCallback(
+    async (maxHeight: number | null): Promise<void> => {
+      setChangingQuality(true);
+      setError(null);
+      const pos = Math.max(0, currentTime);
+      const wasPlaying = isPlaying;
+      try {
+        if (backend === "libmpv") {
+          qualityResumePendingRef.current = true;
+          qualityResumePosRef.current = isLive ? null : pos;
+          qualityResumePlayRef.current = wasPlaying;
+          const loaded = await services.nativeVideoLoad(unitUid, maxHeight);
+          setSelectedQualityHeight(maxHeight);
+          if (loaded.availableQualities && loaded.availableQualities.length > 0) {
+            setAvailableQualities(loaded.availableQualities);
+          }
+          setActiveQualityHeight(loaded.activeQuality ?? maxHeight);
+          setIsLive(Boolean(loaded.isLive));
+          setLiveStatus(loaded.liveStatus ?? null);
+        } else {
+          const resolved = await services.resolveUnitVideoStream(
+            unitUid,
+            undefined,
+            undefined,
+            maxHeight,
+          );
+          setSelectedQualityHeight(maxHeight);
+          if (
+            resolved.availableQualities &&
+            resolved.availableQualities.length > 0
+          ) {
+            setAvailableQualities(resolved.availableQualities);
+          }
+          setActiveQualityHeight(resolved.activeQuality ?? maxHeight);
+          if (resolved.streamUrl) {
+            qualityResumePosRef.current = isLive ? null : pos;
+            qualityResumePlayRef.current = wasPlaying;
+            setStreamUrl(resolved.streamUrl);
+          }
+        }
+      } catch (err) {
+        qualityResumePendingRef.current = false;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setChangingQuality(false);
+      }
+    },
+    [backend, currentTime, isLive, isPlaying, services, unitUid],
+  );
+
   const html5Handlers = useMemo(
     () => ({
       onLoadedMetadata: (v: HTMLVideoElement) => {
@@ -987,6 +1076,9 @@ export function useVideoEngine({
     connectVideoQuality,
     supportsTranscode,
     changingQuality,
+    availableQualities,
+    selectedQualityHeight,
+    activeQualityHeight,
     isPlaying,
     currentTime,
     duration,
@@ -1017,6 +1109,7 @@ export function useVideoEngine({
     toggleMute,
     setVideoEnabled,
     setConnectQuality,
+    setYoutubeQuality,
     setAudioTrack,
     setNativeSubtitleTrack,
     sendKeypress,

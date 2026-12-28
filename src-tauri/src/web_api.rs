@@ -1147,20 +1147,40 @@ async fn apply_metadata_import(
     Ok(Json(detail))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteScopeQuery {
+    #[serde(default)]
+    local_only: Option<bool>,
+}
+
 async fn delete_work(
     State(state): State<AppState>,
     Path(uid): Path<String>,
+    Query(query): Query<DeleteScopeQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let uid_for_db = uid.clone();
     let store = state.media_assets.clone();
-    state
-        .db
-        .write(DbPriority::High, move |conn| {
-            library::delete_work(conn, &uid_for_db)?;
-            let _ = store.prune_unreferenced_managed_from_db(conn);
-            Ok(())
-        })
-        .await?;
+    let suppress_tombstones = query.local_only.unwrap_or(false);
+    if suppress_tombstones {
+        state
+            .db
+            .write_internal(DbPriority::High, move |conn| {
+                library::delete_work_with_options(conn, &uid_for_db, true)?;
+                let _ = store.prune_unreferenced_managed_from_db(conn);
+                Ok(())
+            })
+            .await?;
+    } else {
+        state
+            .db
+            .write(DbPriority::High, move |conn| {
+                library::delete_work_with_options(conn, &uid_for_db, false)?;
+                let _ = store.prune_unreferenced_managed_from_db(conn);
+                Ok(())
+            })
+            .await?;
+    }
     state.telemetry.notify_work_deleted(&uid);
     let db_bg = state.db.clone();
     tokio::spawn(async move {
@@ -1220,16 +1240,29 @@ async fn upsert_unit(
 async fn delete_unit(
     State(state): State<AppState>,
     Path(uid): Path<String>,
+    Query(query): Query<DeleteScopeQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let store = state.media_assets.clone();
-    state
-        .db
-        .write(DbPriority::High, move |conn| {
-            library::delete_unit(conn, &uid)?;
-            let _ = store.prune_unreferenced_managed_from_db(conn);
-            Ok(())
-        })
-        .await?;
+    let suppress_tombstones = query.local_only.unwrap_or(false);
+    if suppress_tombstones {
+        state
+            .db
+            .write_internal(DbPriority::High, move |conn| {
+                library::delete_unit_with_options(conn, &uid, true)?;
+                let _ = store.prune_unreferenced_managed_from_db(conn);
+                Ok(())
+            })
+            .await?;
+    } else {
+        state
+            .db
+            .write(DbPriority::High, move |conn| {
+                library::delete_unit_with_options(conn, &uid, false)?;
+                let _ = store.prune_unreferenced_managed_from_db(conn);
+                Ok(())
+            })
+            .await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3905,6 +3938,8 @@ struct ResolveVideoStreamQuery {
     quality: Option<String>,
     #[serde(default)]
     start: Option<f64>,
+    #[serde(default)]
+    max_height: Option<u32>,
 }
 
 async fn resolve_unit_video_stream_handler(
@@ -3949,6 +3984,8 @@ async fn resolve_unit_video_stream_handler(
                 is_live: false,
                 live_status: None,
                 youtube_video_id: None,
+                available_qualities: Vec::new(),
+                active_quality: None,
             }));
         }
         return Err(ApiError(DbError::Validation(
@@ -3956,7 +3993,8 @@ async fn resolve_unit_video_stream_handler(
         )));
     }
     if crate::video::is_youtube_url(&uri) {
-        let info = crate::video::resolve_youtube_stream_info(&uri).await?;
+        let info =
+            crate::video::resolve_youtube_stream_info(&uri, query.max_height, false).await?;
         let youtube_video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));
@@ -3970,6 +4008,8 @@ async fn resolve_unit_video_stream_handler(
             is_live: info.is_live,
             live_status: info.live_status,
             youtube_video_id,
+            available_qualities: info.available_qualities,
+            active_quality: info.active_quality,
         }));
     }
     if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -3983,6 +4023,8 @@ async fn resolve_unit_video_stream_handler(
             is_live: false,
             live_status: None,
             youtube_video_id: None,
+            available_qualities: Vec::new(),
+            active_quality: None,
         }));
     }
     Ok(Json(crate::video::ResolvedVideoStream {
@@ -3995,6 +4037,8 @@ async fn resolve_unit_video_stream_handler(
         is_live: false,
         live_status: None,
         youtube_video_id: None,
+        available_qualities: Vec::new(),
+        active_quality: None,
     }))
 }
 

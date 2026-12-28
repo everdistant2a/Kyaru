@@ -209,6 +209,12 @@ pub struct LibMpv {
     ) -> c_int,
     pub set_option_string:
         unsafe extern "C" fn(ctx: *mut mpv_handle, name: *const c_char, data: *const c_char) -> c_int,
+    pub set_property: unsafe extern "C" fn(
+        ctx: *mut mpv_handle,
+        name: *const c_char,
+        format: mpv_format,
+        data: *mut c_void,
+    ) -> c_int,
     pub set_property_string:
         unsafe extern "C" fn(ctx: *mut mpv_handle, name: *const c_char, data: *const c_char) -> c_int,
     pub set_property_async: unsafe extern "C" fn(
@@ -410,6 +416,7 @@ impl LibMpv {
             terminate_destroy: sym!(b"mpv_terminate_destroy\0"),
             set_option: sym!(b"mpv_set_option\0"),
             set_option_string: sym!(b"mpv_set_option_string\0"),
+            set_property: sym!(b"mpv_set_property\0"),
             set_property_string: sym!(b"mpv_set_property_string\0"),
             set_property_async: sym!(b"mpv_set_property_async\0"),
             get_property: sym!(b"mpv_get_property\0"),

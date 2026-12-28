@@ -68,7 +68,8 @@ export function createAutoWebServices(options?: {
     updateWork: (input) => resolveBackend().then((s) => s.updateWork(input)),
     applyMetadataImport: (input) =>
       resolveBackend().then((s) => s.applyMetadataImport(input)),
-    deleteWork: (workUid) => resolveBackend().then((s) => s.deleteWork(workUid)),
+    deleteWork: (workUid, options) =>
+      resolveBackend().then((s) => s.deleteWork(workUid, options)),
     mergeWorks: (input) => resolveBackend().then((s) => s.mergeWorks(input)),
     listSeries: () => resolveBackend().then((s) => s.listSeries()),
     getSeries: (seriesUid) => resolveBackend().then((s) => s.getSeries(seriesUid)),
@@ -83,7 +84,8 @@ export function createAutoWebServices(options?: {
     splitWorkUnitsIntoSeries: (input) =>
       resolveBackend().then((s) => s.splitWorkUnitsIntoSeries(input)),
     upsertUnit: (input) => resolveBackend().then((s) => s.upsertUnit(input)),
-    deleteUnit: (unitUid) => resolveBackend().then((s) => s.deleteUnit(unitUid)),
+    deleteUnit: (unitUid, options) =>
+      resolveBackend().then((s) => s.deleteUnit(unitUid, options)),
     listTags: () => resolveBackend().then((s) => s.listTags()),
     createTag: (input) => resolveBackend().then((s) => s.createTag(input)),
     deleteTag: (tagUid) => resolveBackend().then((s) => s.deleteTag(tagUid)),
@@ -507,10 +509,15 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.importYoutubeVideo(req);
       }),
-    resolveUnitVideoStream: (unitUid, quality, startSeconds) =>
+    resolveUnitVideoStream: (unitUid, quality, startSeconds, maxHeight) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
-        return s.resolveUnitVideoStream(unitUid, quality, startSeconds);
+        return s.resolveUnitVideoStream(
+          unitUid,
+          quality,
+          startSeconds,
+          maxHeight,
+        );
       }),
     initYoutubeChat: (urlOrId) =>
       resolveBackend().then((s) => {
@@ -594,10 +601,10 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.nativeVideoSetRect(rect);
       }),
-    nativeVideoLoad: (unitUid) =>
+    nativeVideoLoad: (unitUid, maxHeight) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
-        return s.nativeVideoLoad(unitUid);
+        return s.nativeVideoLoad(unitUid, maxHeight);
       }),
     nativeVideoCommand: (command) =>
       resolveBackend().then((s) => {

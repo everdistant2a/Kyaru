@@ -578,7 +578,10 @@ export interface AppServices {
   createWork(input: CreateWorkInput): Promise<WorkDetail>;
   updateWork(input: UpdateWorkInput): Promise<WorkDetail>;
   applyMetadataImport(input: ApplyMetadataImportInput): Promise<WorkDetail>;
-  deleteWork(workUid: string): Promise<void>;
+  deleteWork(
+    workUid: string,
+    options?: { localOnly?: boolean },
+  ): Promise<void>;
   mergeWorks(input: MergeWorksInput): Promise<MergeWorksResult>;
   listSeries(): Promise<SeriesSummary[]>;
   getSeries(seriesUid: string): Promise<Series>;
@@ -591,7 +594,10 @@ export interface AppServices {
     input: SplitWorkUnitsIntoSeriesInput,
   ): Promise<SplitWorkUnitsIntoSeriesResult>;
   upsertUnit(input: UpsertUnitInput): Promise<Unit>;
-  deleteUnit(unitUid: string): Promise<void>;
+  deleteUnit(
+    unitUid: string,
+    options?: { localOnly?: boolean },
+  ): Promise<void>;
   listTags(): Promise<Tag[]>;
   createTag(input: CreateTagInput): Promise<Tag>;
   deleteTag(tagUid: string): Promise<void>;
@@ -809,6 +815,7 @@ export interface AppServices {
     unitUid: string,
     quality?: ConnectVideoQuality,
     startSeconds?: number,
+    maxHeight?: number | null,
   ): Promise<ResolvedVideoStream>;
   initYoutubeChat(urlOrId: string): Promise<YoutubeChatSession>;
   pollYoutubeChat(input: PollYoutubeChatInput): Promise<PollYoutubeChatResult>;
@@ -830,7 +837,10 @@ export interface AppServices {
   getVideoBackendCapabilities(): Promise<VideoBackendCapabilities>;
   nativeVideoMount(rect: NativeSurfaceRect): Promise<NativeVideoState>;
   nativeVideoSetRect(rect: NativeSurfaceRect): Promise<void>;
-  nativeVideoLoad(unitUid: string): Promise<NativeVideoLoadResult>;
+  nativeVideoLoad(
+    unitUid: string,
+    maxHeight?: number | null,
+  ): Promise<NativeVideoLoadResult>;
   nativeVideoCommand(command: NativeVideoCommand): Promise<NativeVideoState>;
   nativeVideoUnmount(): Promise<void>;
   subscribeNativeVideoState(
@@ -2672,6 +2682,8 @@ export interface ResolvedVideoStream {
   isLive?: boolean;
   liveStatus?: string | null;
   youtubeVideoId?: string | null;
+  availableQualities?: number[];
+  activeQuality?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2934,6 +2946,8 @@ export interface NativeVideoLoadResult {
   isLive?: boolean;
   liveStatus?: string | null;
   youtubeVideoId?: string | null;
+  availableQualities?: number[];
+  activeQuality?: number | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -143,10 +143,14 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify(input),
       });
     },
-    deleteWork(workUid: string): Promise<void> {
-      return requestJson<void>(api(`/works/${encodeURIComponent(workUid)}`), {
-        method: "DELETE",
-      });
+    deleteWork(workUid: string, options?: { localOnly?: boolean }): Promise<void> {
+      const qs = options?.localOnly ? "?localOnly=true" : "";
+      return requestJson<void>(
+        api(`/works/${encodeURIComponent(workUid)}${qs}`),
+        {
+          method: "DELETE",
+        },
+      );
     },
     mergeWorks(input: MergeWorksInput): Promise<MergeWorksResult> {
       return requestJson<MergeWorksResult>(api("/works/merge"), {
@@ -206,10 +210,14 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify(input),
       });
     },
-    deleteUnit(unitUid: string): Promise<void> {
-      return requestJson<void>(api(`/units/${encodeURIComponent(unitUid)}`), {
-        method: "DELETE",
-      });
+    deleteUnit(unitUid: string, options?: { localOnly?: boolean }): Promise<void> {
+      const qs = options?.localOnly ? "?localOnly=true" : "";
+      return requestJson<void>(
+        api(`/units/${encodeURIComponent(unitUid)}${qs}`),
+        {
+          method: "DELETE",
+        },
+      );
     },
     listTags(): Promise<Tag[]> {
       return requestJson<Tag[]>(api("/tags"));
@@ -1181,11 +1189,14 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify(req),
       });
     },
-    async resolveUnitVideoStream(unitUid, quality, startSeconds) {
+    async resolveUnitVideoStream(unitUid, quality, startSeconds, maxHeight) {
       const params = new URLSearchParams();
       if (quality) params.set("quality", quality);
       if (startSeconds !== undefined && startSeconds !== null && startSeconds > 0) {
         params.set("start", String(startSeconds));
+      }
+      if (maxHeight !== undefined && maxHeight !== null && maxHeight > 0) {
+        params.set("maxHeight", String(maxHeight));
       }
       const qs = params.toString();
       const res = await requestJson<import("./types").ResolvedVideoStream>(

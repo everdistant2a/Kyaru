@@ -1474,4 +1474,86 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
       );
     });
   });
+
+  it("exposes YouTube quality selector when availableQualities are returned and reloads at chosen height", async () => {
+    const { services, emit, nativeVideoCommand } = makeLibmpvHarness();
+    const nativeVideoLoad = vi.spyOn(services, "nativeVideoLoad").mockImplementation(
+      async (unitUid, maxHeight) => ({
+        unitUid,
+        sourceUri: maxHeight
+          ? `https://cdn.example/yt-${maxHeight}.mp4`
+          : "https://cdn.example/yt-1080.mp4",
+        isTorrentStream: false,
+        availableQualities: [2160, 1080, 720, 480, 360],
+        activeQuality: maxHeight ?? 1080,
+        youtubeVideoId: "dQw4w9WgXcQ",
+        state: {
+          mounted: true,
+          loaded: true,
+          unitUid,
+          sourceUri: maxHeight
+            ? `https://cdn.example/yt-${maxHeight}.mp4`
+            : "https://cdn.example/yt-1080.mp4",
+          isTorrentStream: false,
+          paused: false,
+          timePos: 42,
+          duration: 600,
+          speed: 1,
+          volume: 100,
+          muted: false,
+          eofReached: false,
+          bufferingPercent: 100,
+          pausedForCache: false,
+          tracks: [],
+          audioTrackId: 1,
+          subtitleTrackId: null,
+          liveSubText: null,
+          error: null,
+        },
+      }),
+    );
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-yt"
+        workTitle="YouTube Test"
+        workCategory="Watching"
+        workSubcategory="YouTube"
+        unit={{
+          ...SAMPLE_UNIT,
+          uid: "unit-yt-1",
+          mediaAssetUri: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        }}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const qualitySelect = (await screen.findByLabelText("Video quality")) as HTMLSelectElement;
+    expect(qualitySelect.value).toBe("auto");
+    expect(qualitySelect.textContent).toContain("Auto (1080p)");
+    expect(qualitySelect.textContent).toContain("2160p (4K)");
+    expect(qualitySelect.textContent).toContain("720p");
+
+    nativeVideoCommand.mockClear();
+    fireEvent.change(qualitySelect, { target: { value: "720" } });
+
+    await waitFor(() => {
+      expect(nativeVideoLoad).toHaveBeenCalledWith("unit-yt-1", 720);
+      expect(qualitySelect.value).toBe("720");
+    });
+
+    // When mpv emits loaded for the switched stream, it seeks back to the previous position (42s)
+    act(() => {
+      emit({
+        unitUid: "unit-yt-1",
+        loaded: true,
+        paused: false,
+        timePos: 0,
+        duration: 600,
+      });
+    });
+    expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "seek", seconds: 42 });
+  });
 });

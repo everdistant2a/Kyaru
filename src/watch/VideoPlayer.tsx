@@ -554,6 +554,9 @@ export function VideoPlayer({
     connectVideoQuality,
     supportsTranscode,
     changingQuality,
+    availableQualities,
+    selectedQualityHeight,
+    activeQualityHeight,
     isPlaying,
     currentTime,
     duration,
@@ -583,6 +586,7 @@ export function VideoPlayer({
     toggleMute: engineToggleMute,
     setVideoEnabled: engineSetVideoEnabled,
     setConnectQuality,
+    setYoutubeQuality,
     setAudioTrack,
     setNativeSubtitleTrack,
     sendKeypress,
@@ -4073,7 +4077,7 @@ export function VideoPlayer({
                   </span>
                 </div>
 
-                {isConnectHostStream && (
+                {isConnectHostStream ? (
                   <label className="flex items-center gap-1.5 text-[var(--m3-on-surface-variant)]">
                     <span>Quality</span>
                     <select
@@ -4095,7 +4099,39 @@ export function VideoPlayer({
                       </option>
                     </select>
                   </label>
-                )}
+                ) : availableQualities.length > 0 ? (
+                  <label className="flex items-center gap-1.5 text-[var(--m3-on-surface-variant)]">
+                    <span>Quality</span>
+                    <select
+                      aria-label="Video quality"
+                      disabled={changingQuality}
+                      value={
+                        selectedQualityHeight === null
+                          ? "auto"
+                          : String(selectedQualityHeight)
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const next = raw === "auto" ? null : Number(raw);
+                        void setYoutubeQuality(
+                          next != null && Number.isFinite(next) ? next : null,
+                        );
+                      }}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--m3-on-surface)] disabled:opacity-50"
+                    >
+                      <option value="auto">
+                        {activeQualityHeight
+                          ? `Auto (${activeQualityHeight}p)`
+                          : "Auto"}
+                      </option>
+                      {availableQualities.map((h) => (
+                        <option key={h} value={String(h)}>
+                          {h >= 2160 ? `${h}p (4K)` : `${h}p`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
 
                 <label className="flex items-center gap-1.5 text-[var(--m3-on-surface-variant)]">
                   <span>Speed</span>

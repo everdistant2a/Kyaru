@@ -197,6 +197,10 @@ pub struct NativeVideoLoadResult {
     pub live_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub youtube_video_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_qualities: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_quality: Option<u32>,
 }
 
 // =========================================================================
@@ -746,6 +750,7 @@ impl NativeVideoController {
             ("keep-open", "yes"),
             ("idle", "yes"),
             ("audio-display", "no"),
+            ("volume-max", "150"),
         ];
         for (k, v) in options {
             let kc = CString::new(k).unwrap();
@@ -989,7 +994,14 @@ impl NativeVideoController {
         is_torrent_stream: bool,
         expected_generation: Option<u64>,
     ) -> Result<NativeVideoLoadResult, DbError> {
-        self.load_source_with_referer(unit_uid, source_uri, is_torrent_stream, expected_generation, None)
+        self.load_source_with_referer(
+            unit_uid,
+            source_uri,
+            is_torrent_stream,
+            expected_generation,
+            None,
+            None,
+        )
     }
 
     pub fn load_source_with_referer(
@@ -999,6 +1011,7 @@ impl NativeVideoController {
         is_torrent_stream: bool,
         expected_generation: Option<u64>,
         referer_url: Option<&str>,
+        audio_url: Option<&str>,
     ) -> Result<NativeVideoLoadResult, DbError> {
         if let Some(expected) = expected_generation {
             if !self.inner.surface.is_mounted()
@@ -1035,6 +1048,13 @@ impl NativeVideoController {
         } else {
             let _ = self.set_prop_string(&inst.lib, inst.handle, "http-header-fields", "");
         }
+        // Attach separate DASH audio stream when present (e.g. YouTube 1080p/1440p/4K),
+        // or clear previous audio-files so switching to muxed/local sources does not leak audio.
+        if let Some(aurl) = audio_url.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = self.set_prop_string_list(&inst.lib, inst.handle, "audio-files", &[aurl]);
+        } else {
+            let _ = self.set_prop_string_list(&inst.lib, inst.handle, "audio-files", &[]);
+        }
         let _ = self.set_prop_string(&inst.lib, inst.handle, "pause", "no");
         self.send_command(&inst.lib, inst.handle, &["loadfile", source_uri, "replace"])?;
         self.emit_state();
@@ -1046,6 +1066,8 @@ impl NativeVideoController {
             is_live: false,
             live_status: None,
             youtube_video_id: None,
+            available_qualities: Vec::new(),
+            active_quality: None,
         })
     }
 
@@ -1064,8 +1086,10 @@ impl NativeVideoController {
                 self.send_command(lib, handle, &["cycle", "pause"])?;
             }
             NativeVideoCommand::Seek { seconds } => {
-                let s = format!("{:.3}", seconds.max(0.0));
-                self.send_command(lib, handle, &["seek", &s, "absolute"])?;
+                if seconds.is_finite() {
+                    let s = format!("{:.3}", seconds.max(0.0));
+                    self.send_command(lib, handle, &["seek", &s, "absolute"])?;
+                }
             }
             NativeVideoCommand::SeekLive => {
                 // Jump to the live edge of a seekable HLS/DASH livestream and resume playback.
@@ -1073,12 +1097,14 @@ impl NativeVideoController {
                 let _ = self.set_prop_string(lib, handle, "pause", "no");
             }
             NativeVideoCommand::SetSpeed { speed } => {
-                let s = format!("{:.3}", speed.clamp(0.25, 4.0));
-                self.set_prop_string(lib, handle, "speed", &s)?;
+                if speed.is_finite() {
+                    self.set_prop_double(lib, handle, "speed", speed.clamp(0.25, 4.0))?;
+                }
             }
             NativeVideoCommand::SetVolume { volume } => {
-                let v = format!("{:.1}", volume.clamp(0.0, 150.0));
-                self.set_prop_string(lib, handle, "volume", &v)?;
+                if volume.is_finite() {
+                    self.set_prop_double(lib, handle, "volume", volume.clamp(0.0, 150.0))?;
+                }
             }
             NativeVideoCommand::SetMute { muted } => {
                 self.set_prop_string(lib, handle, "mute", if muted { "yes" } else { "no" })?;
@@ -1315,6 +1341,85 @@ impl NativeVideoController {
         let cname = CString::new(name).unwrap();
         let cval = CString::new(value).unwrap();
         let rc = unsafe { (lib.set_property_string)(handle, cname.as_ptr(), cval.as_ptr()) };
+        if rc < 0 {
+            return Err(DbError::Validation(format!(
+                "mpv set_property '{name}' failed: {}",
+                lib.err_to_string(rc)
+            )));
+        }
+        Ok(())
+    }
+
+    fn set_prop_double(
+        &self,
+        lib: &LibMpv,
+        handle: *mut mpv_handle,
+        name: &str,
+        value: f64,
+    ) -> Result<(), DbError> {
+        let cname = CString::new(name).unwrap();
+        let mut val: std::os::raw::c_double = value;
+        let rc = unsafe {
+            (lib.set_property)(
+                handle,
+                cname.as_ptr(),
+                MPV_FORMAT_DOUBLE,
+                (&mut val as *mut std::os::raw::c_double) as *mut c_void,
+            )
+        };
+        if rc < 0 {
+            return Err(DbError::Validation(format!(
+                "mpv set_property '{name}' failed: {}",
+                lib.err_to_string(rc)
+            )));
+        }
+        Ok(())
+    }
+
+    fn set_prop_string_list(
+        &self,
+        lib: &LibMpv,
+        handle: *mut mpv_handle,
+        name: &str,
+        values: &[&str],
+    ) -> Result<(), DbError> {
+        let cname = CString::new(name).unwrap();
+        let cstrings: Vec<CString> = values
+            .iter()
+            .filter_map(|v| CString::new(*v).ok())
+            .collect();
+        let mut elem_nodes: Vec<mpv_node> = cstrings
+            .iter()
+            .map(|cs| mpv_node {
+                u: mpv_node_u {
+                    string: cs.as_ptr() as *mut c_char,
+                },
+                format: MPV_FORMAT_STRING,
+            })
+            .collect();
+        let mut list = ffi::mpv_node_list {
+            num: elem_nodes.len() as c_int,
+            values: if elem_nodes.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                elem_nodes.as_mut_ptr()
+            },
+            keys: std::ptr::null_mut(),
+        };
+        let mut root_node = mpv_node {
+            u: mpv_node_u {
+                list: &mut list as *mut ffi::mpv_node_list,
+            },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        let rc = unsafe {
+            (lib.set_property)(
+                handle,
+                cname.as_ptr(),
+                MPV_FORMAT_NODE,
+                (&mut root_node as *mut mpv_node) as *mut c_void,
+            )
+        };
         if rc < 0 {
             return Err(DbError::Validation(format!(
                 "mpv set_property '{name}' failed: {}",
