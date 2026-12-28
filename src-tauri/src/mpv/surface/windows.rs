@@ -426,7 +426,8 @@ fn run_wgl_render_loop(
             while !guard.shutdown && !guard.needs_render && !guard.resized {
                 match signal.1.wait(guard) {
                     Ok(g) => guard = g,
-                    Err(_) => {
+                    Err(poisoned) => {
+                        guard = poisoned.into_inner();
                         guard.shutdown = true;
                         break;
                     }
