@@ -1,198 +1,207 @@
 # Kyaru
 
-Kyaru is a local-first Japanese immersion tracker, language analysis tool, and media player. It uses Tauri v2, Rust, React 19, TypeScript, Vite, and Tailwind CSS v4. Kyaru saves your library, progress, and stats in one local SQLite database (`kyaru.db`) in WAL mode with a 3-lane priority writer (`High`, `Normal`, `Low`). You can run Kyaru as a desktop app, an Android app, or a standalone web server (`web_server`).
+**Kyaru** is an all-in-one app for learning Japanese through immersion. Read novels and manga, watch shows and videos with interactive Japanese subtitles, look up words on the spot, make Anki flashcards, and track your progress — all in one place.
 
-## Main Views
+Everything is saved privately on your own device with no account required, and you can optionally sync across your computer and Android phone.
 
-Kyaru divides its interface into 3 main views in a left desktop rail or a mobile bottom bar. The bar also includes a Light/Dark toggle, `Settings`, and `Kyaru Logo Studio`.
+---
 
-- **Library (`Bookshelf`)**: Shows a stat-free shelf for `Reading` works (`EPUB` novels and `Manga`). You import books, bind or relink files, group series, and open the reader here.
-- **Watch**: Shows a stat-free video shelf and a `Continue Watching` strip. You import local video folders, YouTube links, `Jellyfin` or `Plex` shows, and desktop BitTorrent files here.
-- **Stats**: Contains 6 analytics and catalog tabs (`Overview`, `Media`, `Goals`, `Vocab`, `Sentences`, and `Anki Stats`). You check progress, edit the 4-category catalog, set goals, and inspect Japanese vocabulary here.
+## Download & Install
+
+Pre-built downloads are available on the **Releases** page:
+
+- **Arch Linux** — `kyaru-<version>-1-x86_64.pkg.tar.zst`
+- **Other Linux distros** — `Kyaru_<version>_amd64.AppImage` *(download, make executable, and run)*
+- **Android** — `Kyaru_<version>_arm64-v8a.apk` *(requires Android 7.0 or newer, 64-bit)*
+- **Windows (Test Build)** — `Kyaru_<version>_x64-setup.exe` *(installer, no admin rights required)* or `Kyaru_<version>_x64-portable.zip` *(unzip and run)*
+  - *Note: Because this is an unsigned test build, Windows SmartScreen may warn you on first launch — click **More info → Run anyway**.*
+
+> **Note:** Pre-built installers for macOS, `.deb`, and `.rpm` are not published automatically yet. Advanced users can build Kyaru from source (see [For Developers](#for-developers) below).
+
+### Optional Add-ons on Linux
+
+Kyaru works out of the box, but installing a few common system tools unlocks extra video features on Linux:
+
+- **`mpv`** — Enables hardware-accelerated native video playback and MPV plugins. *(Without it, Kyaru automatically falls back to its built-in web video player.)*
+- **`ffmpeg`** — Lets Kyaru clip audio and screenshots/animated clips for Anki cards, and stream transcoded video to your phone.
+- **`yt-dlp`** — Lets you stream or download YouTube videos with Japanese subtitles.
+- **`python3`** — Needed if you want to use the SponsorBlock video plugin.
+
+---
+
+## How Kyaru Is Organized
+
+Kyaru keeps reading, watching, and tracking cleanly separated into three main tabs (plus **Settings** and a **Light / Dark** theme toggle):
+
+- **Library (Bookshelf)** — A calm, distraction-free shelf for your novels and manga, with no stats clutter.
+- **Watch** — A clean video shelf with a *Continue Watching* strip for anime, shows, and YouTube videos.
+- **Stats** — Your full immersion dashboard, media catalog, goals, vocabulary & kanji insights, sentence search, and Anki stats.
+
+---
 
 ## Features
 
-### Bookshelf and Reading
+### Reading Novels & Manga (`Library`)
 
-`Bookshelf` keeps your `Reading` shelf free of statistics. You can filter works by format (`All`, `Novel`, `Manga`), progress (`All`, `Reading`, `Unread`, `Finished`), and storage (`All`, `On Device`). You can search, sort (`Recent`, `Title`), zoom the grid (`75%–150%`), and download books on demand from cloud sync or a `Kyaru Connect` host.
+Organize your books by format (Novel or Manga), reading status, or whether they are downloaded on your device. Group volumes into series with custom cover art, or reconnect moved folders with **Relink Folder**.
 
-You can select two or more books and group them into a new or current series with an auto-detected name stem and cover choice. `Media Asset Bind` binds a file to the managed vault (`managed://<sha256>.<ext>`), a local path, or an `http(s)://` URL. `Relink Folder` reconnects moved local files.
+- **Japanese Novel Reader (EPUB)**
+  - Read vertically (traditional Japanese layout) or horizontally, page-by-page or continuous scroll.
+  - Customize themes, fonts (*Mincho*, *Gothic*, or system), margins, and furigana display (*always visible*, *dimmed*, *show on hover*, or *hidden*).
+  - Save bookmarks, 5-color highlights with notes, browse the table of contents and image gallery, and search inside books.
+  - Automatically cleans messy store and publisher tags from book titles on import (without altering your original files).
+  - Counts Japanese characters accurately (ignoring furigana and blank spaces) and stays compatible with **Hoshi Reader** progress and **Sasayaki** audio sync.
+- **Web Novel Downloader**
+  - Download novels directly from **Shousetsuka ni Narou** (including R18) and **Hameln** as readable EPUB books with images and optional author notes.
+  - Pause, resume, or check for new chapters anytime.
+- **Manga Reader (CBZ / ZIP & Mokuro)**
+  - Read in single-page, two-page spread, or vertical long-strip mode (right-to-left or left-to-right) with flexible zoom presets.
+  - Supports **Mokuro** text overlays so you can hover, select, search, and look up Japanese text right on manga pages. Automatically pairs matching `.cbz` and `.mokuro` files when importing.
+  - Browse and download manga directly from the **mokuro.moe** catalog (or your own WebDAV catalog), with genre, tag, and title filters.
 
-- **EPUB reader**: Kyaru parses `EPUB 2` and `EPUB 3` files and removes unsafe HTML and CSS. It counts Japanese characters without `<rt>`/`<rp>` furigana or ideographic spaces. `Import Novel` imports single or batch `EPUB` files and removes publisher, imprint, and store tags from titles without edits to the raw bytes.
-- **EPUB layouts and tools**: You can read in `vertical-rl` or `horizontal-tb` orientation with paginated or continuous flow. You can set `kyaru-light` or `kyaru-dark` themes, `mincho`/`gothic`/`system` fonts, 4 furigana modes (`visible`, `dimmed`, `hover`, `hidden`), custom margins, and progress readouts. The reader saves `Hoshi-Reader`-compatible bookmarks, 5-color highlights (`yellow`, `green`, `blue`, `pink`, `purple`) with notes, and audio sync data for Sasayaki. It also includes a table of contents, an image gallery, and full-text search.
-- **Web Novel downloader**: `Import Novel` downloads novels from `Hameln` (`syosetu.org`) and `Shousetsuka ni Narou` (`ncode.syosetu.com` and R18 `novel18.syosetu.com`). Kyaru builds managed `EPUB 3` files with embedded images, optional author notes, cancel/resume controls, and a `Check for New Chapters` update button.
-- **Manga and Mokuro viewer**: `Import Manga` pairs `.cbz` or `.zip` archives with `.mokuro` files by filename stem, and reads legacy `_ocr/*.json` data. You can read in `single`, `spread`, or `long_strip` mode with `RTL` or `LTR` direction and zoom presets (`fit_screen`, `fit_height`, `fit_width`, `original`). You can turn selectable OCR overlays from `Mokuro` (`hover`, `always`, `outline`) on or off. You can also search OCR text and attach, replace, or remove sidecar files.
-- **Mokuro Catalog**: Inside `Import Manga`, you can browse `mokuro.moe` or a custom `WebDAV` catalog. You can filter by genre, tag, or title style (native, romaji, or English). You can also download volumes in sequence or resolve direct `.cbz` and `.mokuro` URLs.
+---
 
-### Watch and Video
+### Watching Videos & Anime (`Watch`)
 
-`Watch` has 4 import tabs for video inside `VideoImportModal` plus a desktop `Downloads` drawer.
+Bring your video library together in one player designed specifically for Japanese study:
 
-- **Local Folder Scan**: Scans folders and subfolders and groups shows and episodes with paired subtitles so you can select items to import.
-- **YouTube (`yt-dlp`)**: Inspects URLs and streams or downloads videos with Japanese subtitles.
-- **Media Servers**: Connects to `Jellyfin` and `Plex`, browses libraries and seasons, streams episodes, and syncs watch progress in both directions.
-- **BitTorrent and Nyaa (Desktop only)**: Searches `Nyaa.si` RSS feeds or opens magnet links, URLs, and `.torrent` files with `librqbit`. Kyaru compiles `librqbit` with `disable-upload`, pauses finished jobs, and never uploads pieces to peers. It also streams incomplete files live and keeps `jobs.json` local to the device.
+- **Import from Anywhere**
+  - **Local Folders**: Scan folders and subfolders — Kyaru automatically groups shows, episodes, and matching subtitle files.
+  - **YouTube**: Paste a link to stream or download videos along with their Japanese subtitles.
+  - **Jellyfin & Plex**: Connect your media server to browse shows, stream episodes, and sync watch progress both ways.
+  - **Nyaa & Torrents (Desktop only)**: Search Nyaa or open magnet/torrent links to stream while downloading. Kyaru is strictly download-only — it never uploads or seeds files.
+- **Interactive Subtitles & Study Tools**
+  - Supports `SRT`, `ASS`, `SSA`, and `VTT` subtitles, with optional dual subtitles (e.g., Japanese + English) and independent timing offsets.
+  - Search and download Japanese subtitles directly from **Jimaku**.
+  - **Blur or Hide Subtitles**: Keep subtitles blurred or hidden until you hover, tap, pause, or look up a word.
+  - **Smart Playback Controls**: Auto-pause when looking up a word or at the end of a line, replay the current line, loop a tricky line 3 times, or set custom A–B loops.
+  - Switch audio tracks, adjust playback speed (`0.5×`–`2×`), boost volume up to `150%`, listen in **Audio-Only** mode, or use **Up Next** auto-play.
+- **Live Transcript & Mobile-Friendly Player**
+  - Follow along with a searchable transcript sidebar that highlights words you frequently look up, lapsed Anki words, and good `i+1` learning targets.
+  - On phones, portrait mode places the video cleanly above the transcript with touch gestures for seeking, brightness, volume, and hold-to-speed-up.
+- **Desktop Video Plugins**
+  - Install built-in MPV plugins like **Videoclip** and **SponsorBlock**, or add your own custom scripts.
 
-On Linux, Kyaru embeds a single-window `libmpv` GPU underlay (`mpv_render_context` with `libloading`) behind the React interface. If the system does not have `libmpv` or if you set `KYARU_DISABLE_LIBMPV=1`, Kyaru uses HTML5 `<video>` instead. The player switches embedded audio tracks, extracts embedded `MKV` text subtitles (`matroska-demuxer`), and shows chapters. It boosts volume up to `150%` and changes playback speed in steps (`0.5×–2×`). It also includes `Audio-Only` mode with cover art, an `Up Next` countdown, and OS `MediaSession` controls.
+---
 
-- **Subtitles and study tools**: Kyaru parses `SRT`, `ASS`, `SSA`, and `VTT` files and removes duplicate cues. You can load primary and secondary subtitles with separate offsets, custom styles, and 3-state obscure modes (`none`, `blur`, `hide` with `B` and `Shift+B`). Kyaru shows obscured lines when you hover, tap, pause, or look up a word. Study tools include auto-pause on lookup, auto-pause at cue end, cue replay, replay-and-pause, A-B loop, and finite `3×` cue loop. You can also search `Jimaku` subtitles and select files from `.zip` archives.
-- **Mobile layout and touch gestures**: On narrow portrait screens, the player places a 16:9 video above the transcript pane. Touch gestures handle double-tap seek or cue jump, horizontal drag seek, and long-press (`450ms`) speed boost (`1.25×–4×`). Vertical drags adjust brightness (`30%–150%`) on the left and volume (`0–150%`) on the right.
-- **Transcript and Anki cards**: A virtualized transcript sidebar (`@tanstack/react-virtual`) searches cues, follows playback, and underlines `lindera` tokens (`lapsed_anki`, `lookup_leech`, `i1_target`). You can select cue ranges to loop or create Anki cards with cue audio from `ffmpeg` and WebP or animated AVIF frames. `Shift+M` runs `Update Last Card` to add media to your most recent Anki card.
-- **MPV plugins**: Desktop users can install curated `libmpv` plugins (`Videoclip` and `SponsorBlock`) and add custom Lua or JS scripts. You can also edit `script-opts/*.conf` files and forward unbound keys to active scripts.
+### Built-In Japanese Dictionary & Anki Cards
 
-### Statistics, Media Catalog, and Goals
+Look up words anywhere — in novels, manga, or video subtitles — using the same popup dictionary:
 
-Kyaru saves UTC timestamps and groups daily stats by a configurable day rollover hour (default `04:00`). It separates active read time from lookup time and applies a `2.5×` median-speed cap to text-paced sessions.
+- **Works Out of the Box**: Includes a built-in dictionary engine where you can install recommended dictionaries or import your own **Yomitan** `.zip` dictionaries.
+- **Flexible Backends**: You can also connect an external Yomitan/Hachidori relay, or let your phone use your desktop computer's dictionary via Kyaru Connect.
+- **Rich Lookups**: Trigger lookups by hovering (with or without a modifier key) or clicking. See pitch accent badges, copy definitions, and automatically skip furigana.
+- **One-Click Anki Mining**: Send flashcards straight to **Anki** (via AnkiConnect) with the sentence, definition, video screenshot or animated clip, and line audio. While watching, press `Shift+M` to attach audio and a screenshot to the last card you created.
 
-- **Overview**: Shows daily summary cards, an `Activity Flow` chart (`day`, `week`, `month`, `year`), `Activity Mix`, and a clickable yearly `Calendar Heatmap`. It also shows hourly and weekday `Rhythm` cards, primary `Goal` progress, and `Recent Sessions`.
-- **Media**: Embeds the 4-category catalog (`Watching`, `Listening`, `Reading`, `Playing`) in `poster`, `grid`, or `list` layout (`75%–150%` zoom). You can filter with a DNF Filter Builder (`AND`, `OR`, negation, tags, and `extra_data` facets) and sort with Multi-Stage Sort (12 fields plus `extra_data`). You can add works, create variants, merge works, and detect mismatches in default categories. You can also log sessions, set manual speed overrides, upload covers, and edit child units.
-- **Goals**: Tracks custom targets (`immersion_hours`, `characters`, `cards_mined`, `works_completed`, `units_completed`, `custom`) with media filters and date ranges. It also applies per-weekday `Easy Days` weights and calculates 30-day velocity projections.
-- **Vocab**: Runs the background `lindera` (IPADIC) tokenizer, shows `i+1` comprehension stats, and lists `Mining Candidates` (repeat lookup leeches). It shows a virtualized `Kanji Grid` (JLPT N5–N1 and Non-JLPT) and plots novelty and lookup density curves (`10k`, `25k`, `50k`, `100k` characters).
-- **Sentences**: Searches your text corpus with SQLite `FTS5` across categories and works, and groups lines by readability. You can open adjacent lines in a context drawer and run batch cleanup of text.
-- **Anki Stats**: Mirrors your local `AnkiConnect` database (`http://127.0.0.1:8765`). It calculates total, mature, and young retention by work and tag, and tracks relookup leeches after card creation.
+---
 
-### Dictionary
+### Tracking Progress & Stats (`Stats`)
 
-All readers and the video player share one `DictionaryPopup` that uses `Hachidori`. You can select from 3 backends:
+Kyaru automatically tracks your reading and watching time (keeping active reading time separate from dictionary lookup time) and lets you set when your "day" resets (default: **4:00 AM** for late-night study).
 
-- **Embedded Hachidori**: Runs a local `hoshidicts` WebAssembly runtime on loopback port `19638` with recommended dictionary installation and `Yomitan` ZIP import.
-- **External Relay**: Connects to an external `Hachidori` or `Yomitan` relay (default `http://127.0.0.1:19633`).
-- **Kyaru Connect Host Dictionary**: Queries a paired desktop host (`prefer_host`, `auto_fallback`, or `off`).
+- **Overview**: Daily summaries, activity charts, a yearly calendar heatmap, your study rhythm by hour and day of the week, goal progress, and recent sessions.
+- **Media Catalog**: Track everything you **Watch**, **Listen** to, **Read**, or **Play**. Filter, sort, log manual sessions, and fetch covers and details automatically from 10 sources (**Jiten.moe**, **AniList**, **VNDB**, **Bookmeter**, **BookWalker**, **Comic C'moA**, **Shonen Jump+**, **IMDb**, **Backloggd**, and **DMM**). You always review changes before anything is saved.
+- **Goals**: Set goals for immersion hours, characters read, Anki cards mined, or finished titles — complete with lighter "Easy Days" for busy weekdays and 30-day projections.
+- **Vocab & Kanji**: Discover **Mining Candidates** (words you look up repeatedly), view a **Kanji Grid** organized by JLPT level (N5–N1), and see how your vocabulary grows over time.
+- **Sentences**: Search every Japanese sentence you've encountered across your books and shows, and open surrounding context.
+- **Anki Stats**: Mirrors your Anki review history (via AnkiConnect) to show retention rates by book, show, or tag, and highlight cards you still look up during immersion.
 
-You can start lookups with `shift_hover`, `alt_hover`, `ctrl_hover`, `hover`, or `click` while Kyaru skips `<rt>` and `<rp>` furigana. The popup shows pitch accent badges, copies definitions, and logs lookup and dwell-time telemetry. It also sends new cards with sentence, screenshot, and audio attachments to Anki.
+---
 
-### Metadata Providers
+### Syncing Across Devices & Backups
 
-Kyaru includes 10 metadata providers: `Jiten.moe`, `AniList`, `VNDB`, `Bookmeter`, `BookWalker`, `Comic C'moA`, `Shonen Jump+`, `IMDb`, `Backloggd`, and `DMM`. All external requests pass through the DNS-pinned SSRF proxy in Rust (`remote_fetch.rs`). Kyaru checks the bytes and dimensions of cover images, then saves covers by SHA-256 hash (`covers/<sha256>.<ext>`). You review every change in a Diff-Merge modal before Kyaru updates work fields or creates child units for volumes from `Jiten.moe`.
+- **Google Drive & Shared Folders**: Sync your library, reading/watching progress, and stats across devices using **Google Drive** or a shared folder (like **Syncthing**). Choose whether books download automatically or on demand to save storage.
+- **Kyaru Connect (Phone ↔ PC)**: Pair your phone and computer directly by scanning a QR code and confirming a 6-digit PIN. Sync data, stream videos from your PC (with optional quality reduction for mobile), and share your PC's dictionary.
+- **Hoshi Reader Sync**: Sync book progress with **Hoshi Reader Android** via Google Drive, Syncthing/local folders, or `.hoshi`/`.zip` backups.
+- **GameSentenceMiner Support**: Connects out of the box with **GameSentenceMiner** and can import your existing `gsm.db` history.
+- **Safe Backups**: Export or restore full `.zip` backups or CSV spreadsheets anytime. Kyaru automatically saves an emergency backup before any major sync or restore.
 
-### Multi-Device Sync and Kyaru Connect
-
-Kyaru includes 3-way multi-device sync, `Hoshi-Reader-Android` adapters, and direct peer sync through `Kyaru Connect`.
-
-- **Cloud and folder sync**: Kyaru syncs across devices through `Google Drive` or a `Shared Folder` (local path or `Syncthing`). `Google Drive` uses OAuth 2.0 PKCE `S256` and a visible `Kyaru Sync/` folder. Kyaru merges duplicate works with deterministic rules and syncs 23 portable settings keys plus opt-in media server and `Jimaku` settings.
-- **Media blob policies**: You can select `Auto-Download Novels · On-Demand Manga`, `Auto-Download All`, or `Progress, Covers & Stats Only`.
-- **Hoshi-Reader-Android adapters**: Kyaru syncs book progress with `Hoshi-Reader-Android` through `Google Drive` (`Hoshi Reader/state/<syncKey>.json`), a local or `Syncthing` folder, or `.hoshi`/`.zip` backup archives.
-- **Kyaru Connect**: Pairs devices directly over TLS (ECDSA P-256 with SHA-256 pins for certificates on default port `19640`). It uses LAN discovery with mDNS (`_kyaru-connect._tcp.local.`) and `Tailscale`, LAN, or public route tiers. Devices pair through `kyaru://pair` QR codes and a 6-digit HMAC PIN. Clients sync data, stream video directly or with `ffmpeg` transcode (`Original / Auto Remux`, `720p`, `480p`), and query the host dictionary.
-
-### Local HTTP API, Import, and Backup
-
-Desktop Kyaru runs a local `Axum` HTTP server on `127.0.0.1:3031` with `Safe` (`Automation`) or `Full` scope and optional path protection for `Allow LAN`. It serves `/api/v1/*` and a compatibility shim for `Kechimochi` (`/api/version`, `/api/media`, `/api/logs`, `/api/covers/{media_id}`) so `GameSentenceMiner` connects without extra setup. You can also run the standalone `web_server` binary with `KYARU_DB_PATH`, `KYARU_ADDR`, and `KYARU_CORS_ORIGINS`.
-
-Kyaru imports `GameSentenceMiner` `gsm.db` databases and creates atomic ZIP backups (`kyaru.db`, covers, and manifest). It also exports and imports Media and Activity CSV files and uses `review_token` for two-phase conflict checks. Before any destructive sync or restore action, Kyaru saves an emergency ZIP backup and keeps up to 5 copies.
-
-### Settings and Themes
-
-`Settings` groups 13 tabs into 3 areas:
-
-- **Appearance and Reader**: `Theme`, `Tracking`, `Reader`, and `Dictionary (Hachidori)`
-- **Integrations and Video**: `GSM (Local HTTP API)`, `Media Servers`, `Jimaku`, `MPV Plugins`, and `Downloads` (Desktop only)
-- **Sync and Data**: `Sync`, `Kyaru Connect`, `Backup`, and `Delete (Bulk)`
-
-Kyaru includes 3 themes: `kyaru-dark`, `kyaru-light`, and `noctalia`. The `noctalia` theme reads Linux `Hyprland` and `Noctalia` palette files (`gtk-4.0/noctalia.css`, `hypr/noctalia.lua`, `noctalia/config.toml`) and uses dark colors if those files do not exist. Work detail views also extract Material 3 accent colors from cover art.
+---
 
 ## Keyboard Shortcuts
+
+<details>
+<summary><strong>Click to view Video, Novel, and Manga shortcuts</strong></summary>
 
 ### Video Player
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Space` | Play or pause video |
-| `ArrowLeft` / `ArrowRight` | Go to previous or next subtitle cue |
-| `R` | Replay current subtitle cue |
-| `Shift+R` | Replay current cue and pause at cue end |
-| `L` | Turn A-B loop on or off |
-| `Shift+L` | Loop current cue 3 times |
-| `B` | Switch obscure mode for primary subtitles (`none` -> `blur` -> `hide`) |
-| `Shift+B` | Switch obscure mode for secondary subtitles (`none` -> `blur` -> `hide`) |
-| `P` or `Ctrl+Shift+P` | Turn auto-pause at cue end on or off |
-| `M` | Mute or unmute audio |
-| `Shift+M` | Run `Update Last Card` for Anki |
-| `[` / `]` | Decrease or increase playback speed by `0.1×` |
-| `F` | Enter or exit fullscreen |
-| `Escape` | Close lookup, exit fullscreen, or cancel `Up Next` countdown |
+| `Space` | Play / pause |
+| `←` / `→` | Previous / next subtitle line |
+| `R` | Replay current subtitle line |
+| `Shift+R` | Replay current line and pause at the end |
+| `L` | Toggle A–B loop |
+| `Shift+L` | Loop current line 3 times |
+| `B` | Cycle primary subtitle mode (visible → blurred → hidden) |
+| `Shift+B` | Cycle secondary subtitle mode (visible → blurred → hidden) |
+| `P` or `Ctrl+Shift+P` | Toggle auto-pause at the end of each line |
+| `M` | Mute / unmute |
+| `Shift+M` | Update last Anki card with current line's audio & screenshot |
+| `[` / `]` | Slower / faster playback (`0.1×` steps) |
+| `F` | Fullscreen |
+| `Escape` | Close dictionary popup, exit fullscreen, or cancel *Up Next* |
 
-### EPUB Reader
+### Novel (EPUB) Reader
 
 | Shortcut | Action |
 | :--- | :--- |
-| `ArrowLeft` / `ArrowRight` | Go to previous or next page (follows text direction) |
-| `Space` / `PageDown` | Go to next page |
-| `Shift+Space` / `PageUp` | Go to previous page |
-| `Escape` | Close image viewer, sheet, menu, lookup, selection, or focus mode |
+| `←` / `→` | Previous / next page (adapts to vertical or horizontal text) |
+| `Space` / `PageDown` | Next page |
+| `Shift+Space` / `PageUp` | Previous page |
+| `Escape` | Close popups, menus, image viewer, or focus mode |
 
 ### Manga Reader
 
 | Shortcut | Action |
 | :--- | :--- |
-| `ArrowLeft` / `A` and `ArrowRight` / `D` | Go to previous or next spread (follows `RTL` or `LTR` direction) |
-| `Space` / `PageDown` | Go to next spread |
-| `PageUp` | Go to previous spread |
-| `Home` / `End` | Jump to first or last page |
-| `M` | Turn `Mokuro` OCR overlay on or off |
-| `S` | Switch between `single` and `spread` layout |
-| `+` / `=` | Zoom in |
-| `-` | Zoom out |
-| `0` | Reset zoom |
-| `F` | Turn focus mode on or off |
-| `Escape` | Close lookup, sheet, menu, or focus mode |
+| `←` / `A` and `→` / `D` | Previous / next page or spread (adapts to RTL / LTR) |
+| `Space` / `PageDown` | Next page or spread |
+| `PageUp` | Previous page or spread |
+| `Home` / `End` | Jump to first / last page |
+| `M` | Toggle Mokuro text overlay |
+| `S` | Switch between single-page and two-page spread |
+| `+` / `-` / `0` | Zoom in / zoom out / reset zoom |
+| `F` | Toggle focus mode |
+| `Escape` | Close popups, menus, or focus mode |
 
-`Escape` also closes `DictionaryPopup` in all readers and the video player.
+</details>
 
-## Supported Platforms and Dependencies
+---
 
-### CI Release Artifacts
+## For Developers
 
-The release workflow in GitHub Actions (`.github/workflows/release.yml`) builds 3 packages and `SHA256SUMS.txt`:
+<details>
+<summary><strong>Building from source, running tests, and technical documentation</strong></summary>
 
-- **Arch Linux (`x86_64`)**: `kyaru-<ver>-1-x86_64.pkg.tar.zst`
-- **Linux AppImage (`x86_64`)**: `Kyaru_<ver>_amd64.AppImage`
-- **Android APK (`arm64-v8a`)**: `Kyaru_<ver>_arm64-v8a.apk` (`minSdk 24`)
+Kyaru is built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS v4**, storing data in a local SQLite database (`kyaru.db`).
 
-CI does not publish Windows, macOS, `.deb`, or `.rpm` packages. `src-tauri/tauri.conf.json` sets `bundle.targets` to `"all"` for local Tauri builds.
+### Prerequisites
+- Node.js 22+ and `npm`
+- Rust toolchain (edition 2021)
+- Linux system libraries: `webkit2gtk-4.1`, `gtk3`, `openssl`, `hicolor-icon-theme` (plus `librsvg2`, `libxdo`, `patchelf`, `squashfs-tools`, `libfuse2t64` for AppImage bundling)
 
-### Linux Runtime Dependencies
+### Common Commands
 
-- **Necessary**: `webkit2gtk-4.1`, `gtk3`, `openssl`, `hicolor-icon-theme`.
-- **AppImage build tools**: `librsvg2`, `libxdo`, `patchelf`, `squashfs-tools`, `libfuse2t64`.
-- **Optional**:
-  - `mpv` (`libmpv.so.2`): Runs the GPU video underlay on Linux and MPV plugins. Kyaru uses HTML5 `<video>` instead if the system does not have `mpv` or if you set `KYARU_DISABLE_LIBMPV=1`.
-  - `ffmpeg`: Captures cue audio and WebP or animated AVIF frames, runs the `Videoclip` plugin, and transcodes `Kyaru Connect` streams.
-  - `yt-dlp`: Inspects, streams, and downloads YouTube videos.
-  - `python3`: Runs the `SponsorBlock` MPV plugin.
+```bash
+# Install frontend dependencies
+npm install
 
-## Build and Run from Source
+# Run the desktop app in development mode
+npm run tauri dev
 
-Install Node.js 22+, npm, Rust (edition 2021 toolchain), and the necessary Linux runtime packages before you start.
+# Run the frontend only (port 1420) or in browser mock mode
+npm run dev
+npm run dev:mock
 
-1. Clone this repository and open the `Kyaru` directory.
-2. Install frontend packages:
-   ```bash
-   npm install
-   ```
-3. Start the desktop app in development mode:
-   ```bash
-   npm run tauri dev
-   ```
-4. Start only the Vite development server for the frontend on port `1420`:
-   ```bash
-   npm run dev
-   ```
-5. Start browser mock mode without Tauri:
-   ```bash
-   npm run dev:mock
-   ```
-6. Build the frontend bundle:
-   ```bash
-   npm run build
-   ```
-7. Run the standalone web server. Set `KYARU_DB_PATH`, `KYARU_ADDR`, and `KYARU_CORS_ORIGINS` if you need custom settings:
-   ```bash
-   cargo run --manifest-path src-tauri/Cargo.toml --bin web_server
-   ```
+# Build the frontend bundle
+npm run build
 
-### Test and Check Commands
+# Run the standalone web server (optional env: KYARU_DB_PATH, KYARU_ADDR, KYARU_CORS_ORIGINS)
+cargo run --manifest-path src-tauri/Cargo.toml --bin web_server
+```
 
-Run these commands from the repository root to check code health:
+### Verification & Tests
 
 ```bash
 npm run typecheck
@@ -202,26 +211,29 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-## Documentation
+### Technical Documentation
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Full technical architecture and SQLite schema
+- [AGENTS.md](AGENTS.md) — Repository map, subsystem overview, and design invariants
+- [docs/core-beliefs.md](docs/core-beliefs.md) — Documentation and repository guidelines
+- [docs/planning.md](docs/planning.md) — Task planning guidelines
+- [docs/testing-guidelines.md](docs/testing-guidelines.md) — Rust and TypeScript testing guidelines
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Full technical architecture and SQLite v2 schema.
-- [AGENTS.md](AGENTS.md) — Repository map, subsystem list, and design invariants.
-- [docs/core-beliefs.md](docs/core-beliefs.md) — Documentation and repository navigation rules.
-- [docs/planning.md](docs/planning.md) — Plan guidelines for small and large tasks.
-- [docs/testing-guidelines.md](docs/testing-guidelines.md) — Behavioral test rules for Rust (`cargo test`, `proptest`) and TypeScript (`vitest`).
+</details>
+
+---
 
 ## Acknowledgments
 
-Kyaru uses ideas and open formats from these Japanese immersion projects:
+Kyaru is inspired by and integrates with many wonderful projects from the Japanese immersion community:
 
-- **[Kechimochi](https://github.com/Morgawr/kechimochi)**: Guided the hexagonal service layer, `(title, variant)` catalog, `extra_data` DNF filters, metadata importers, and `/api/*` shim.
-- **[GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner)**: Guided fine-grained line telemetry, the `2.5×` speed cap, Kanji Grid stats, `AnkiConnect` mirror data, and `Update Last Card`.
-- **[Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)** and **[Hoshi Reader Desktop](https://github.com/Manhhao/Hoshi-Reader-Desktop)**: Guided the EPUB reader layout, 5-color highlights, progress schema, and sync adapters.
-- **[ttu-ebook-reader](https://github.com/ttu-ttu/ebook-reader)**: Guided Japanese EPUB character count rules and vertical layout controls.
-- **[Mokuro](https://github.com/kha-white/mokuro)** and **[mokuro-reader](https://github.com/Gnathonic/mokuro-reader)**: Guided selectable manga OCR overlays, `.mokuro` archive support, and `mokuro.moe` catalog search.
-- **[Fushi](https://github.com/hajisensai/Fushi)**: Guided `Kyaru Connect` and Watch tools (dual subtitles, obscure modes, auto-pause, touch gestures, portrait layout, and audio-only mode).
-- **[SubMiner](https://github.com/ksyasuda/SubMiner)**: Guided `libmpv` subtitle workflows, cue audio offsets, and `ffmpeg` media capture for Anki cards.
-- **[Hachidori](https://github.com/bee-san/hachidori)** and **[Yomitan](https://github.com/yomidevs/yomitan)**: Supply the dictionary runtime (`hoshidicts` WebAssembly and relay bridge) and dictionary archive format.
-- **[AnkiConnect](https://github.com/FooSoft/anki-connect)**: Supplies the local Anki API for card creation, media updates, and review history sync.
-- **[Videoclip](https://github.com/Ajatt-Tools/videoclip)** and **[mpv_sponsorblock](https://github.com/po5/mpv_sponsorblock)**: Supply the curated `libmpv` plugins in the desktop video player.
-- **[Jiten.moe](https://jiten.moe)** and **[Jimaku.cc](https://jimaku.cc)**: Supply Japanese media metadata decks, volume character counts, and Japanese subtitle search.
+- **[Kechimochi](https://github.com/Morgawr/kechimochi)** — Inspired the media catalog, filtering, metadata importers, and local API compatibility.
+- **[GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner)** — Inspired detailed session tracking, the Kanji Grid, Anki stats, and *Update Last Card*.
+- **[Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)** & **[Hoshi Reader Desktop](https://github.com/Manhhao/Hoshi-Reader-Desktop)** — Inspired the EPUB reader layout, 5-color highlights, and progress sync.
+- **[ttu-ebook-reader](https://github.com/ttu-ttu/ebook-reader)** — Inspired Japanese character counting and vertical reading controls.
+- **[Mokuro](https://github.com/kha-white/mokuro)** & **[mokuro-reader](https://github.com/Gnathonic/mokuro-reader)** — Inspired selectable manga text overlays and `mokuro.moe` catalog browsing.
+- **[Fushi](https://github.com/hajisensai/Fushi)** — Inspired Kyaru Connect and video study features (dual subtitles, blur/hide modes, auto-pause, mobile gestures, and audio-only mode).
+- **[SubMiner](https://github.com/ksyasuda/SubMiner)** — Inspired subtitle workflows and audio/image clipping for Anki cards.
+- **[Hachidori](https://github.com/bee-san/hachidori)** & **[Yomitan](https://github.com/yomidevs/yomitan)** — Power the built-in dictionary engine and dictionary archive format.
+- **[AnkiConnect](https://github.com/FooSoft/anki-connect)** — Powers Anki card creation, media updates, and review stats.
+- **[Videoclip](https://github.com/Ajatt-Tools/videoclip)** & **[mpv_sponsorblock](https://github.com/po5/mpv_sponsorblock)** — Curated video player plugins on desktop.
+- **[Jiten.moe](https://jiten.moe)** & **[Jimaku.cc](https://jimaku.cc)** — Provide Japanese media metadata, volume character counts, and subtitle search.
