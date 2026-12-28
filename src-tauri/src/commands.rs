@@ -2174,20 +2174,29 @@ pub async fn resolve_unit_video_stream_cmd(
                 is_connect_host_stream: true,
                 connect_video_quality: Some(eff_quality),
                 supports_transcode: host.ffmpeg_available,
+                is_live: false,
+                live_status: None,
+                youtube_video_id: None,
             });
         }
         return Err(DbError::Validation("Unit has no bound video asset".into()));
     }
 
     if crate::video::is_youtube_url(&uri) {
-        let resolved = crate::video::resolve_youtube_stream_url(&uri).await?;
+        let info = crate::video::resolve_youtube_stream_info(&uri).await?;
+        let youtube_video_id = info
+            .video_id
+            .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));
         return Ok(crate::video::ResolvedVideoStream {
             unit_uid,
-            stream_url: resolved,
+            stream_url: info.stream_url,
             is_external: true,
             is_connect_host_stream: false,
             connect_video_quality: None,
             supports_transcode: false,
+            is_live: info.is_live,
+            live_status: info.live_status,
+            youtube_video_id,
         });
     }
     if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -2198,6 +2207,9 @@ pub async fn resolve_unit_video_stream_cmd(
             is_connect_host_stream: false,
             connect_video_quality: None,
             supports_transcode: false,
+            is_live: false,
+            live_status: None,
+            youtube_video_id: None,
         });
     }
     let stream_url = media_server.unit_stream_url(&unit_uid).await?;
@@ -2208,7 +2220,24 @@ pub async fn resolve_unit_video_stream_cmd(
         is_connect_host_stream: false,
         connect_video_quality: None,
         supports_transcode: false,
+        is_live: false,
+        live_status: None,
+        youtube_video_id: None,
     })
+}
+
+#[tauri::command]
+pub async fn init_youtube_chat_cmd(
+    url_or_id: String,
+) -> Result<crate::youtube_chat::YoutubeChatSession, DbError> {
+    crate::youtube_chat::init_youtube_chat(&url_or_id).await
+}
+
+#[tauri::command]
+pub async fn poll_youtube_chat_cmd(
+    input: crate::youtube_chat::PollYoutubeChatInput,
+) -> Result<crate::youtube_chat::PollYoutubeChatResult, DbError> {
+    crate::youtube_chat::poll_youtube_chat(input).await
 }
 
 
@@ -2346,16 +2375,25 @@ pub async fn native_video_load_cmd(
         return native_video.load_source(&unit_uid, &stream_url, false, Some(mount_gen));
     }
     if crate::video::is_youtube_url(trimmed) {
-        let resolved = crate::video::resolve_youtube_stream_url(trimmed).await?;
-        let referer = crate::mpv::plugins::extract_youtube_video_id(trimmed)
+        let info = crate::video::resolve_youtube_stream_info(trimmed).await?;
+        let video_id = info
+            .video_id
+            .or_else(|| crate::youtube_chat::extract_youtube_video_id(trimmed))
+            .or_else(|| crate::mpv::plugins::extract_youtube_video_id(trimmed));
+        let referer = video_id
+            .as_deref()
             .map(|id| format!("https://www.youtube.com/watch?v={id}"));
-        return native_video.load_source_with_referer(
+        let mut res = native_video.load_source_with_referer(
             &unit_uid,
-            &resolved,
+            &info.stream_url,
             false,
             Some(mount_gen),
             referer.as_deref(),
-        );
+        )?;
+        res.is_live = info.is_live;
+        res.live_status = info.live_status;
+        res.youtube_video_id = video_id;
+        return Ok(res);
     }
     if let Ok(Some(path)) =
         crate::media_assets::resolve_unit_backing_file(&unit, media_store.inner())

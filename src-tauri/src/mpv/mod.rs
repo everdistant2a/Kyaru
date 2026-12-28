@@ -108,6 +108,8 @@ pub struct NativeVideoState {
     pub loaded: bool,
     pub time_pos: f64,
     pub duration: f64,
+    #[serde(default)]
+    pub demuxer_cache_time: f64,
     pub paused: bool,
     pub eof_reached: bool,
     pub paused_for_cache: bool,
@@ -140,6 +142,7 @@ impl Default for NativeVideoState {
             loaded: false,
             time_pos: 0.0,
             duration: 0.0,
+            demuxer_cache_time: 0.0,
             paused: true,
             eof_reached: false,
             paused_for_cache: false,
@@ -168,6 +171,7 @@ pub enum NativeVideoCommand {
     Pause,
     TogglePause,
     Seek { seconds: f64 },
+    SeekLive,
     SetSpeed { speed: f64 },
     SetVolume { volume: f64 },
     SetMute { muted: bool },
@@ -187,6 +191,12 @@ pub struct NativeVideoLoadResult {
     pub source_uri: String,
     pub is_torrent_stream: bool,
     pub state: NativeVideoState,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_video_id: Option<String>,
 }
 
 // =========================================================================
@@ -822,6 +832,15 @@ impl NativeVideoController {
         let _ = unsafe {
             (lib.observe_property)(handle, 0, c"input-bindings".as_ptr(), MPV_FORMAT_NODE)
         };
+        // Best-effort observe `demuxer-cache-time` so live HLS/DASH streams can compute live-edge lag.
+        let _ = unsafe {
+            (lib.observe_property)(
+                handle,
+                0,
+                c"demuxer-cache-time".as_ptr(),
+                MPV_FORMAT_DOUBLE,
+            )
+        };
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_lib = Arc::clone(&lib);
@@ -999,6 +1018,7 @@ impl NativeVideoController {
             st.paused = false;
             st.time_pos = 0.0;
             st.duration = 0.0;
+            st.demuxer_cache_time = 0.0;
             st.eof_reached = false;
             st.live_sub_text = None;
             st.live_sub_start = None;
@@ -1023,6 +1043,9 @@ impl NativeVideoController {
             source_uri: source_uri.to_string(),
             is_torrent_stream,
             state: self.snapshot(),
+            is_live: false,
+            live_status: None,
+            youtube_video_id: None,
         })
     }
 
@@ -1043,6 +1066,11 @@ impl NativeVideoController {
             NativeVideoCommand::Seek { seconds } => {
                 let s = format!("{:.3}", seconds.max(0.0));
                 self.send_command(lib, handle, &["seek", &s, "absolute"])?;
+            }
+            NativeVideoCommand::SeekLive => {
+                // Jump to the live edge of a seekable HLS/DASH livestream and resume playback.
+                let _ = self.send_command(lib, handle, &["seek", "100", "absolute-percent"]);
+                let _ = self.set_prop_string(lib, handle, "pause", "no");
             }
             NativeVideoCommand::SetSpeed { speed } => {
                 let s = format!("{:.3}", speed.clamp(0.25, 4.0));
@@ -1379,6 +1407,11 @@ unsafe fn apply_property_change(
                 st.forced_script_keys.clear();
                 changed
             }
+            "demuxer-cache-time" => {
+                let changed = st.demuxer_cache_time != 0.0;
+                st.demuxer_cache_time = 0.0;
+                changed
+            }
             _ => false,
         };
     }
@@ -1394,6 +1427,13 @@ unsafe fn apply_property_change(
             let v = *(data as *const c_double);
             if v.is_finite() {
                 st.duration = v.max(0.0);
+                return true;
+            }
+        }
+        ("demuxer-cache-time", MPV_FORMAT_DOUBLE) => {
+            let v = *(data as *const c_double);
+            if v.is_finite() {
+                st.demuxer_cache_time = v.max(0.0);
                 return true;
             }
         }

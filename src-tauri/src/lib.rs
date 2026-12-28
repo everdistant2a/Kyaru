@@ -30,6 +30,7 @@ pub mod video;
 pub mod watch_mining;
 pub mod web_api;
 pub mod webnovel;
+pub mod youtube_chat;
 
 use tauri::http::{header, Method, Request, Response, StatusCode};
 use tauri::{Emitter, Manager, UriSchemeContext, UriSchemeResponder};
@@ -1097,6 +1098,8 @@ pub fn run() {
             commands::download_connect_video_cmd,
             commands::lookup_connect_host_dictionary_cmd,
             commands::respond_connect_dictionary_lookup_cmd,
+            commands::init_youtube_chat_cmd,
+            commands::poll_youtube_chat_cmd,
             commands::open_external_url,
         ])
         .build(tauri::generate_context!())

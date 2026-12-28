@@ -576,7 +576,16 @@ export function VideoImportModal({
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--m3-on-surface-variant)]">
                     <span>{inspected.channel}</span>
-                    {inspected.durationSeconds > 0 && (
+                    {inspected.isLive && (
+                      <>
+                        <span>·</span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-400">
+                          <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+                          LIVE
+                        </span>
+                      </>
+                    )}
+                    {!inspected.isLive && inspected.durationSeconds > 0 && (
                       <>
                         <span>·</span>
                         <span className="font-mono">

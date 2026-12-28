@@ -70,6 +70,7 @@ import { useTouchGestures } from "./useTouchGestures";
 import { useVideoEngine } from "./useVideoEngine";
 import { VideoSubtitleOverlay } from "./VideoSubtitleOverlay";
 import { VirtualizedTranscriptSidebar } from "./VirtualizedTranscriptSidebar";
+import { YoutubeChatSidebar } from "./YoutubeChatSidebar";
 import {
   loadWatchDevicePrefs,
   loadWatchPortablePrefs,
@@ -542,6 +543,10 @@ export function VideoPlayer({
     streamUrl,
     isTorrentStream,
     isConnectHostStream,
+    isLive,
+    youtubeVideoId,
+    liveLagSeconds,
+    isAtLiveEdge,
     connectVideoQuality,
     supportsTranscode,
     changingQuality,
@@ -568,6 +573,7 @@ export function VideoPlayer({
     play: enginePlay,
     pause: enginePause,
     seekTo: engineSeekTo,
+    jumpToLive,
     setSpeed,
     setVolume: engineSetVolume,
     toggleMute: engineToggleMute,
@@ -580,6 +586,30 @@ export function VideoPlayer({
     captureFrame,
     html5Handlers,
   } = engine;
+
+  const effectiveYoutubeVideoId = useMemo(() => {
+    if (youtubeVideoId) return youtubeVideoId;
+    const uri = unit.mediaAssetUri?.trim() ?? "";
+    const m = uri.match(
+      /(?:youtube\.com\/(?:watch\?v=|live\/|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/,
+    );
+    return m ? m[1] : null;
+  }, [unit.mediaAssetUri, youtubeVideoId]);
+
+  const [sidebarTab, setSidebarTab] = useState<"transcript" | "chat">("transcript");
+  const autoSwitchedChatRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!effectiveYoutubeVideoId) {
+      setSidebarTab("transcript");
+      autoSwitchedChatRef.current = null;
+      return;
+    }
+    if (isLive && autoSwitchedChatRef.current !== unit.uid) {
+      autoSwitchedChatRef.current = unit.uid;
+      setSidebarTab("chat");
+    }
+  }, [effectiveYoutubeVideoId, isLive, unit.uid]);
 
   const [html5PlaybackError, setHtml5PlaybackError] = useState<string | null>(
     null,
@@ -4167,6 +4197,33 @@ export function VideoPlayer({
                   {isPlaying ? "Pause" : "Play"}
                 </button>
 
+                {isLive && (
+                  <button
+                    type="button"
+                    data-testid="jump-to-live-btn"
+                    onClick={() => void jumpToLive()}
+                    title={
+                      isAtLiveEdge
+                        ? "Watching live"
+                        : `Jump to live edge (${formatTimestampSeconds(Math.round(liveLagSeconds))} behind)`
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-semibold tabular-nums cursor-pointer transition-colors ${
+                      isAtLiveEdge
+                        ? "border border-red-500/40 bg-red-600/20 text-red-400"
+                        : "border border-[var(--border-subtle)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:border-red-500/50 hover:text-red-400"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isAtLiveEdge ? "bg-red-500 animate-pulse" : "bg-neutral-400"
+                      }`}
+                    />
+                    {isAtLiveEdge
+                      ? "LIVE"
+                      : `LIVE (-${formatTimestampSeconds(Math.round(liveLagSeconds))})`}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleJumpPrevCue}
@@ -4364,13 +4421,58 @@ export function VideoPlayer({
           </div>
         </div>
 
-        {/* Virtualized Transcript Sidebar (full-width stacked below video in Portrait Study Layout) */}
-        {portraitLayoutActive ? (
-          showSidebar && (
+        {/* Virtualized Transcript / YouTube Live Chat Sidebar (full-width stacked below video in Portrait Study Layout) */}
+        {(() => {
+          const sidebarHeaderSlot = effectiveYoutubeVideoId ? (
             <div
-              data-testid="portrait-transcript-pane"
-              className="min-h-0 w-full flex-1 overflow-hidden border-t border-[var(--border-subtle)] [&>aside]:w-full [&>aside]:border-l-0"
+              data-testid="video-sidebar-tabs"
+              className="grid grid-cols-2 border-b border-[var(--border-subtle)] bg-[var(--m3-surface-lowest)] p-1 text-xs"
             >
+              <button
+                type="button"
+                data-testid="sidebar-tab-transcript"
+                onClick={() => setSidebarTab("transcript")}
+                className={`rounded-md py-1.5 font-semibold transition-colors cursor-pointer ${
+                  sidebarTab === "transcript"
+                    ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                    : "text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)]"
+                }`}
+              >
+                Transcript
+              </button>
+              <button
+                type="button"
+                data-testid="sidebar-tab-chat"
+                onClick={() => setSidebarTab("chat")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 font-semibold transition-colors cursor-pointer ${
+                  sidebarTab === "chat"
+                    ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                    : "text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)]"
+                }`}
+              >
+                {isLive && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+                )}
+                Live Chat
+              </button>
+            </div>
+          ) : undefined;
+
+          const activeSidebarNode =
+            effectiveYoutubeVideoId && sidebarTab === "chat" ? (
+              <YoutubeChatSidebar
+                services={services}
+                videoUrlOrId={effectiveYoutubeVideoId}
+                currentTime={currentTime}
+                isPlaying={isPlaying}
+                open={showSidebar}
+                onLookupText={(query, sentence) =>
+                  openLookup(query, sentence, null)
+                }
+                onClose={() => setShowSidebar(false)}
+                headerSlot={sidebarHeaderSlot}
+              />
+            ) : (
               <VirtualizedTranscriptSidebar
                 cues={cues}
                 annotationsByCue={annotationsByCue}
@@ -4385,30 +4487,26 @@ export function VideoPlayer({
                 onUpdateLastCardRange={handleUpdateLastCardRange}
                 onClearRange={() => setSelectedRange(null)}
                 formatTime={formatTimestampSeconds}
+                headerSlot={sidebarHeaderSlot}
                 open={showSidebar}
                 onClose={() => setShowSidebar(false)}
               />
-            </div>
-          )
-        ) : (
-          <VirtualizedTranscriptSidebar
-            cues={cues}
-            annotationsByCue={annotationsByCue}
-            activeCueIndex={activeCue?.index ?? null}
-            searchQuery={transcriptQuery}
-            onSearchChange={setTranscriptQuery}
-            selectedRange={selectedRange}
-            onCueClick={handleCueRowClick}
-            onTokenClick={handleTokenClick}
-            onLoopRange={handleLoopSelectedCues}
-            onMineRange={handleMineSelectedCues}
-            onUpdateLastCardRange={handleUpdateLastCardRange}
-            onClearRange={() => setSelectedRange(null)}
-            formatTime={formatTimestampSeconds}
-            open={showSidebar}
-            onClose={() => setShowSidebar(false)}
-          />
-        )}
+            );
+
+          if (portraitLayoutActive) {
+            return (
+              showSidebar && (
+                <div
+                  data-testid="portrait-transcript-pane"
+                  className="min-h-0 w-full flex-1 overflow-hidden border-t border-[var(--border-subtle)] [&>aside]:w-full [&>aside]:border-l-0"
+                >
+                  {activeSidebarNode}
+                </div>
+              )
+            );
+          }
+          return activeSidebarNode;
+        })()}
       </div>
 
       {showJimakuSearch && (

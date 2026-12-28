@@ -754,6 +754,14 @@ pub fn build_router_with_connect(
             )
             .route("/api/v1/watch/shelf", get(list_watch_shelf_handler))
             .route(
+                "/api/v1/watch/youtube/chat/init",
+                post(init_youtube_chat_handler),
+            )
+            .route(
+                "/api/v1/watch/youtube/chat/poll",
+                post(poll_youtube_chat_handler),
+            )
+            .route(
                 "/api/v1/watch/annotate-cues",
                 post(annotate_subtitle_cues_handler),
             )
@@ -3938,6 +3946,9 @@ async fn resolve_unit_video_stream_handler(
                 is_connect_host_stream: true,
                 connect_video_quality: Some(eff_quality),
                 supports_transcode: host.ffmpeg_available,
+                is_live: false,
+                live_status: None,
+                youtube_video_id: None,
             }));
         }
         return Err(ApiError(DbError::Validation(
@@ -3945,14 +3956,20 @@ async fn resolve_unit_video_stream_handler(
         )));
     }
     if crate::video::is_youtube_url(&uri) {
-        let resolved = crate::video::resolve_youtube_stream_url(&uri).await?;
+        let info = crate::video::resolve_youtube_stream_info(&uri).await?;
+        let youtube_video_id = info
+            .video_id
+            .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));
         return Ok(Json(crate::video::ResolvedVideoStream {
             unit_uid: uid,
-            stream_url: resolved,
+            stream_url: info.stream_url,
             is_external: true,
             is_connect_host_stream: false,
             connect_video_quality: None,
             supports_transcode: false,
+            is_live: info.is_live,
+            live_status: info.live_status,
+            youtube_video_id,
         }));
     }
     if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -3963,6 +3980,9 @@ async fn resolve_unit_video_stream_handler(
             is_connect_host_stream: false,
             connect_video_quality: None,
             supports_transcode: false,
+            is_live: false,
+            live_status: None,
+            youtube_video_id: None,
         }));
     }
     Ok(Json(crate::video::ResolvedVideoStream {
@@ -3972,7 +3992,30 @@ async fn resolve_unit_video_stream_handler(
         is_connect_host_stream: false,
         connect_video_quality: None,
         supports_transcode: false,
+        is_live: false,
+        live_status: None,
+        youtube_video_id: None,
     }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitYoutubeChatPayload {
+    url_or_id: String,
+}
+
+async fn init_youtube_chat_handler(
+    Json(payload): Json<InitYoutubeChatPayload>,
+) -> Result<Json<crate::youtube_chat::YoutubeChatSession>, ApiError> {
+    let session = crate::youtube_chat::init_youtube_chat(&payload.url_or_id).await?;
+    Ok(Json(session))
+}
+
+async fn poll_youtube_chat_handler(
+    Json(input): Json<crate::youtube_chat::PollYoutubeChatInput>,
+) -> Result<Json<crate::youtube_chat::PollYoutubeChatResult>, ApiError> {
+    let res = crate::youtube_chat::poll_youtube_chat(input).await?;
+    Ok(Json(res))
 }
 
 async fn get_video_backend_capabilities_handler() -> Json<crate::mpv::VideoBackendCapabilities> {

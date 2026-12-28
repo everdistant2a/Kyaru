@@ -1196,6 +1196,18 @@ export function createWebServices(baseUrl = ""): AppServices {
       }
       return res;
     },
+    initYoutubeChat(urlOrId) {
+      return requestJson(api("/watch/youtube/chat/init"), {
+        method: "POST",
+        body: JSON.stringify({ urlOrId }),
+      });
+    },
+    pollYoutubeChat(input) {
+      return requestJson(api("/watch/youtube/chat/poll"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
     kind: "web",
     torrentsSupported: false,
     searchNyaa: () => Promise.reject(new Error(TORRENTS_DESKTOP_ONLY)),

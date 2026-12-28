@@ -803,6 +803,8 @@ export interface AppServices {
     quality?: ConnectVideoQuality,
     startSeconds?: number,
   ): Promise<ResolvedVideoStream>;
+  initYoutubeChat(urlOrId: string): Promise<YoutubeChatSession>;
+  pollYoutubeChat(input: PollYoutubeChatInput): Promise<PollYoutubeChatResult>;
   /** Runtime adapter discriminator (`"desktop"` Tauri IPC, `"web"` HTTP API, `"mock"` in-memory). */
   kind: "desktop" | "web" | "mock";
   /** Torrent downloads are desktop-only; the web adapter reports `torrentsSupported = false`. */
@@ -2535,6 +2537,8 @@ export interface YoutubeInspectResult {
   manualJaSubs: boolean;
   autoJaSubs: boolean;
   availableJaLangs: string[];
+  isLive?: boolean;
+  liveStatus?: string | null;
 }
 
 export interface YoutubeImportRequest {
@@ -2658,6 +2662,58 @@ export interface ResolvedVideoStream {
   isConnectHostStream?: boolean;
   connectVideoQuality?: ConnectVideoQuality | null;
   supportsTranscode?: boolean;
+  isLive?: boolean;
+  liveStatus?: string | null;
+  youtubeVideoId?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// YouTube Live Chat & VOD Chat Replay (read-only InnerTube)
+// ---------------------------------------------------------------------------
+
+export type YoutubeChatRun =
+  | { kind: "text"; text: string }
+  | { kind: "emoji"; label: string; imageUrl?: string | null };
+
+export interface YoutubeChatMessage {
+  id: string;
+  authorName: string;
+  authorPhotoUrl?: string | null;
+  isOwner: boolean;
+  isModerator: boolean;
+  isMember: boolean;
+  runs: YoutubeChatRun[];
+  plainText: string;
+  superchatAmount?: string | null;
+  timestampText?: string | null;
+  timestampUsec?: number | null;
+  videoOffsetMs?: number | null;
+}
+
+export interface YoutubeChatSession {
+  videoId: string;
+  apiKey: string;
+  clientVersion: string;
+  isReplay: boolean;
+  continuation: string | null;
+  available: boolean;
+  unavailableReason?: string | null;
+}
+
+export interface PollYoutubeChatInput {
+  apiKey: string;
+  clientVersion: string;
+  continuation: string;
+  isReplay?: boolean;
+  playerOffsetMs?: number | null;
+}
+
+export interface PollYoutubeChatResult {
+  messages: YoutubeChatMessage[];
+  nextContinuation: string | null;
+  timeoutMs: number;
+  isReplay: boolean;
+  ended: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -2826,6 +2882,7 @@ export interface NativeVideoState {
   loaded: boolean;
   timePos: number;
   duration: number;
+  demuxerCacheTime?: number;
   paused: boolean;
   eofReached: boolean;
   pausedForCache: boolean;
@@ -2850,6 +2907,7 @@ export type NativeVideoCommand =
   | { type: "pause" }
   | { type: "togglePause" }
   | { type: "seek"; seconds: number }
+  | { type: "seekLive" }
   | { type: "setSpeed"; speed: number }
   | { type: "setVolume"; volume: number }
   | { type: "setMute"; muted: boolean }
@@ -2866,6 +2924,9 @@ export interface NativeVideoLoadResult {
   sourceUri: string;
   isTorrentStream: boolean;
   state: NativeVideoState;
+  isLive?: boolean;
+  liveStatus?: string | null;
+  youtubeVideoId?: string | null;
 }
 
 // ---------------------------------------------------------------------------

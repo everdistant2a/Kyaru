@@ -182,6 +182,10 @@ pub struct YoutubeInspectResult {
     pub manual_ja_subs: bool,
     pub auto_ja_subs: bool,
     pub available_ja_langs: Vec<String>,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +244,12 @@ pub struct ResolvedVideoStream {
     pub connect_video_quality: Option<crate::connect::ConnectVideoQuality>,
     #[serde(default)]
     pub supports_transcode: bool,
+    #[serde(default)]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_video_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2980,6 +2990,17 @@ pub async fn inspect_youtube_url(raw_url: &str) -> Result<YoutubeInspectResult, 
         }
     }
 
+    let live_status = val
+        .get("live_status")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let is_live = val
+        .get("is_live")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| live_status.as_deref() == Some("is_live"));
+
     Ok(YoutubeInspectResult {
         video_id,
         title,
@@ -2990,6 +3011,82 @@ pub async fn inspect_youtube_url(raw_url: &str) -> Result<YoutubeInspectResult, 
         manual_ja_subs,
         auto_ja_subs,
         available_ja_langs,
+        is_live,
+        live_status,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedYoutubeStream {
+    pub stream_url: String,
+    pub is_live: bool,
+    pub live_status: Option<String>,
+    pub video_id: Option<String>,
+}
+
+pub async fn resolve_youtube_stream_info(raw_url: &str) -> Result<ResolvedYoutubeStream, DbError> {
+    let url = validate_video_url(raw_url)?;
+    let fallback_vid = crate::youtube_chat::extract_youtube_video_id(&url);
+    let output = run_ytdlp(
+        vec![
+            "-f".to_string(),
+            "best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best"
+                .to_string(),
+            "--print".to_string(),
+            "%(is_live)s\t%(live_status)s\t%(id)s\t%(urls)s".to_string(),
+            "--no-playlist".to_string(),
+            "--no-warnings".to_string(),
+            "--".to_string(),
+            url.clone(),
+        ],
+        YTDLP_INSPECT_TIMEOUT_SECS,
+    )
+    .await?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(DbError::Validation(format!(
+            "yt-dlp failed to resolve stream URL: {}",
+            stderr.lines().last().unwrap_or("unknown error")
+        )));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 4 {
+            let live_flag = parts[0].trim();
+            let raw_status = parts[1].trim();
+            let raw_id = parts[2].trim();
+            let stream_url = parts[3]
+                .split_whitespace()
+                .find(|s| s.starts_with("http://") || s.starts_with("https://"))
+                .map(ToString::to_string);
+            if let Some(stream_url) = stream_url {
+                let live_status = (!raw_status.is_empty() && raw_status != "NA")
+                    .then(|| raw_status.to_string());
+                let is_live = live_flag.eq_ignore_ascii_case("true")
+                    || live_status.as_deref() == Some("is_live");
+                let video_id = (!raw_id.is_empty() && raw_id != "NA")
+                    .then(|| raw_id.to_string())
+                    .or(fallback_vid);
+                return Ok(ResolvedYoutubeStream {
+                    stream_url,
+                    is_live,
+                    live_status,
+                    video_id,
+                });
+            }
+        }
+    }
+
+    // Fallback to plain URL scan if `--print` format varied
+    let stream_url = resolve_youtube_stream_url(&url).await?;
+    Ok(ResolvedYoutubeStream {
+        stream_url,
+        is_live: false,
+        live_status: None,
+        video_id: fallback_vid,
     })
 }
 

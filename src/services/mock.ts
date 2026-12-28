@@ -7968,10 +7968,55 @@ export function createMockServices(): AppServices {
           supportsTranscode: true,
         };
       }
+      const ytMatch = streamUrl.match(
+        /(?:youtube\.com\/(?:watch\?v=|live\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/,
+      );
       return {
         unitUid,
         streamUrl,
         isExternal: /^https?:\/\//i.test(streamUrl),
+        isLive: /\/live\//i.test(streamUrl),
+        liveStatus: /\/live\//i.test(streamUrl) ? "is_live" : undefined,
+        youtubeVideoId: ytMatch ? ytMatch[1] : null,
+      };
+    },
+    async initYoutubeChat(urlOrId) {
+      const m = urlOrId.match(
+        /(?:youtube\.com\/(?:watch\?v=|live\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/,
+      );
+      const videoId = m ? m[1] : urlOrId.trim().slice(0, 11) || "mockvideo01";
+      return {
+        videoId,
+        apiKey: "mock-innertube-key",
+        clientVersion: "2.20250101.00.00",
+        isReplay: false,
+        continuation: `mock-cont-${videoId}-1`,
+        available: true,
+        unavailableReason: null,
+      };
+    },
+    async pollYoutubeChat(input) {
+      return {
+        messages: [
+          {
+            id: `mock-msg-${Date.now()}`,
+            authorName: "視聴者A",
+            authorPhotoUrl: null,
+            isOwner: false,
+            isModerator: false,
+            isMember: true,
+            runs: [{ kind: "text", text: "待機してました！今日も楽しみ！" }],
+            plainText: "待機してました！今日も楽しみ！",
+            superchatAmount: null,
+            timestampText: "0:05",
+            timestampUsec: Date.now() * 1000,
+            videoOffsetMs: input.isReplay ? (input.playerOffsetMs ?? 5000) : null,
+          },
+        ],
+        nextContinuation: input.continuation,
+        timeoutMs: 5000,
+        isReplay: Boolean(input.isReplay),
+        ended: false,
       };
     },
     kind: "mock",

@@ -512,6 +512,16 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.resolveUnitVideoStream(unitUid, quality, startSeconds);
       }),
+    initYoutubeChat: (urlOrId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.initYoutubeChat(urlOrId);
+      }),
+    pollYoutubeChat: (input) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.pollYoutubeChat(input);
+      }),
     get kind() {
       return resolvedBackend?.kind ?? "web";
     },

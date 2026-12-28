@@ -43,6 +43,12 @@ export interface VideoEngineApi {
   streamUrl: string | null;
   isTorrentStream: boolean;
   isConnectHostStream: boolean;
+  isLive: boolean;
+  liveStatus: string | null;
+  youtubeVideoId: string | null;
+  liveEdgeSeconds: number;
+  liveLagSeconds: number;
+  isAtLiveEdge: boolean;
   connectVideoQuality: ConnectVideoQuality;
   supportsTranscode: boolean;
   changingQuality: boolean;
@@ -69,6 +75,7 @@ export interface VideoEngineApi {
   play: () => void;
   pause: () => void;
   seekTo: (seconds: number) => void;
+  jumpToLive: () => Promise<void>;
   setSpeed: (speed: number) => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
@@ -149,6 +156,11 @@ export function useVideoEngine({
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [isTorrentStream, setIsTorrentStream] = useState(false);
   const [isConnectHostStream, setIsConnectHostStream] = useState(isConnectUnit);
+  const [isLive, setIsLive] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
+  const [demuxerCacheTime, setDemuxerCacheTime] = useState(0);
+  const [html5SeekableEnd, setHtml5SeekableEnd] = useState(0);
   const [connectVideoQuality, setConnectVideoQuality] =
     useState<ConnectVideoQuality>("original");
   const [supportsTranscode, setSupportsTranscode] = useState(isConnectUnit);
@@ -244,6 +256,11 @@ export function useVideoEngine({
     setStreamUrl(null);
     setIsTorrentStream(false);
     setIsConnectHostStream(isConnectUnit);
+    setIsLive(false);
+    setLiveStatus(null);
+    setYoutubeVideoId(null);
+    setDemuxerCacheTime(0);
+    setHtml5SeekableEnd(0);
     setConnectVideoQuality("original");
     setSupportsTranscode(isConnectUnit);
     setChangingQuality(false);
@@ -292,6 +309,13 @@ export function useVideoEngine({
 
       if (Number.isFinite(st.duration) && st.duration > 0) {
         setDuration(st.duration);
+      }
+      if (
+        typeof st.demuxerCacheTime === "number" &&
+        Number.isFinite(st.demuxerCacheTime) &&
+        st.demuxerCacheTime > 0
+      ) {
+        setDemuxerCacheTime(st.demuxerCacheTime);
       }
       setPausedForCache(st.pausedForCache);
       setBufferingPercent(st.bufferingPercent);
@@ -468,6 +492,9 @@ export function useVideoEngine({
           const loaded = await services.nativeVideoLoad(unitUid);
           if (!active) return;
           setIsTorrentStream(loaded.isTorrentStream);
+          setIsLive(Boolean(loaded.isLive));
+          setLiveStatus(loaded.liveStatus ?? null);
+          setYoutubeVideoId(loaded.youtubeVideoId ?? null);
           applyNativeState(loaded.state);
           return;
         } catch {
@@ -491,6 +518,9 @@ export function useVideoEngine({
         setIsConnectHostStream(
           Boolean(resolved.isConnectHostStream ?? isConnectUnit),
         );
+        setIsLive(Boolean(resolved.isLive));
+        setLiveStatus(resolved.liveStatus ?? null);
+        setYoutubeVideoId(resolved.youtubeVideoId ?? null);
         setConnectVideoQuality(resolved.connectVideoQuality ?? "original");
         setSupportsTranscode(
           Boolean(resolved.supportsTranscode ?? resolved.isConnectHostStream),
@@ -636,6 +666,64 @@ export function useVideoEngine({
     },
     [backend, currentAudioLabel, duration, playbackRate, selectedAudioTrackId, sendNative, videoRef],
   );
+
+  const liveEdgeSeconds = useMemo(() => {
+    if (backend === "libmpv") {
+      return Math.max(demuxerCacheTime, duration, currentTime);
+    }
+    return Math.max(html5SeekableEnd, duration, currentTime);
+  }, [backend, currentTime, demuxerCacheTime, duration, html5SeekableEnd]);
+
+  const liveLagSeconds = useMemo(() => {
+    if (!isLive) return 0;
+    return Math.max(0, liveEdgeSeconds - currentTime);
+  }, [currentTime, isLive, liveEdgeSeconds]);
+
+  const isAtLiveEdge = !isLive || liveLagSeconds <= 20;
+
+  const jumpToLive = useCallback(async () => {
+    setEofReached(false);
+    eofFiredRef.current = false;
+    prevNativeEofRef.current = false;
+    if (backend === "libmpv") {
+      try {
+        await services.nativeVideoCommand({ type: "seekLive" });
+      } catch {
+        // Fallback: reload the live stream at the current live edge if seeking fails.
+        try {
+          const reloaded = await services.nativeVideoLoad(unitUid);
+          setIsLive(Boolean(reloaded.isLive ?? isLive));
+          setLiveStatus(reloaded.liveStatus ?? liveStatus);
+          if (reloaded.youtubeVideoId) {
+            setYoutubeVideoId(reloaded.youtubeVideoId);
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    let target = liveEdgeSeconds;
+    if (v.seekable && v.seekable.length > 0) {
+      const end = v.seekable.end(v.seekable.length - 1);
+      if (Number.isFinite(end) && end > 0) {
+        target = end;
+        setHtml5SeekableEnd(end);
+      }
+    }
+    if (Number.isFinite(target) && target > 0) {
+      const seekTarget = Math.max(0, target - 1);
+      try {
+        v.currentTime = seekTarget;
+        setCurrentTime(seekTarget);
+      } catch {
+        // Ignore seek errors on non-seekable live streams
+      }
+    }
+    void v.play().catch(() => {});
+  }, [backend, isLive, liveEdgeSeconds, liveStatus, services, unitUid, videoRef]);
 
   const setSpeed = useCallback(
     (speed: number) => {
@@ -798,6 +886,12 @@ export function useVideoEngine({
         if (Number.isFinite(v.duration) && v.duration > 0) {
           setDuration(v.duration);
         }
+        if (v.seekable && v.seekable.length > 0) {
+          const end = v.seekable.end(v.seekable.length - 1);
+          if (Number.isFinite(end) && end > 0) {
+            setHtml5SeekableEnd(end);
+          }
+        }
         v.playbackRate = playbackRate;
         v.volume = Math.max(0, Math.min(1, volumeRef.current / 100));
         v.muted = mutedRef.current;
@@ -844,6 +938,12 @@ export function useVideoEngine({
       onTimeUpdate: (v: HTMLVideoElement) => {
         const t = v.currentTime;
         const playing = !v.paused && !v.ended;
+        if (v.seekable && v.seekable.length > 0) {
+          const end = v.seekable.end(v.seekable.length - 1);
+          if (Number.isFinite(end) && end > 0) {
+            setHtml5SeekableEnd(end);
+          }
+        }
         if (duration > 0 && t < duration - 0.5 && eofFiredRef.current) {
           eofFiredRef.current = false;
           setEofReached(false);
@@ -878,6 +978,12 @@ export function useVideoEngine({
     streamUrl,
     isTorrentStream,
     isConnectHostStream,
+    isLive,
+    liveStatus,
+    youtubeVideoId,
+    liveEdgeSeconds,
+    liveLagSeconds,
+    isAtLiveEdge,
     connectVideoQuality,
     supportsTranscode,
     changingQuality,
@@ -905,6 +1011,7 @@ export function useVideoEngine({
     play,
     pause,
     seekTo,
+    jumpToLive,
     setSpeed,
     setVolume,
     toggleMute,

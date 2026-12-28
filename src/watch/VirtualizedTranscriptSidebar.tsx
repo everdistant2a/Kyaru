@@ -30,6 +30,7 @@ export interface VirtualizedTranscriptSidebarProps {
   onClearRange: () => void;
   formatTime: (seconds: number) => string;
   lookupSlot?: ReactNode;
+  headerSlot?: ReactNode;
   open: boolean;
   onClose: () => void;
 }
@@ -131,6 +132,7 @@ export function VirtualizedTranscriptSidebar({
   onClearRange,
   formatTime,
   lookupSlot,
+  headerSlot,
   open,
   onClose,
 }: VirtualizedTranscriptSidebarProps) {
@@ -212,6 +214,7 @@ export function VirtualizedTranscriptSidebar({
       aria-label="Transcript sidebar"
       className="flex h-full w-80 shrink-0 flex-col border-l border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface)] lg:w-96"
     >
+      {headerSlot}
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[var(--m3-outline-variant)]/50 px-3 py-2.5">
         <div className="flex items-center gap-2">

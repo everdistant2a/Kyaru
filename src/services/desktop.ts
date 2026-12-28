@@ -873,6 +873,12 @@ export function createDesktopServices(): AppServices {
       if (startSeconds !== undefined) args.startSeconds = startSeconds;
       return invoke("resolve_unit_video_stream_cmd", args);
     },
+    initYoutubeChat(urlOrId) {
+      return invoke("init_youtube_chat_cmd", { urlOrId });
+    },
+    pollYoutubeChat(input) {
+      return invoke("poll_youtube_chat_cmd", { input });
+    },
     kind: "desktop",
     torrentsSupported: true,
     searchNyaa(input) {
