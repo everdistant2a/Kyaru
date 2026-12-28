@@ -32,6 +32,9 @@
   --m3-on-surface-variant: #b0b4cc;
   --m3-outline-variant: #444c6e;
   --m3-error: #f06a8a;
+  --m3-on-error: #2b0612;
+  --m3-error-container: color-mix(in srgb, var(--m3-error) 20%, var(--m3-surface));
+  --m3-on-error-container: #ffd9e2;
   --m3-success: #7fd670;
   --m3-warning: #e6bf6a;
 
@@ -80,6 +83,9 @@
   --m3-on-surface-variant: #5d4b70;
   --m3-outline-variant: #d5c0e2;
   --m3-error: #c4295b;
+  --m3-on-error: #ffffff;
+  --m3-error-container: color-mix(in srgb, var(--m3-error) 14%, var(--m3-surface-lowest));
+  --m3-on-error-container: #881337;
   --m3-success: #2c8a56;
   --m3-warning: #7c2d12;
 }
@@ -102,6 +108,35 @@
 [data-theme="kyaru-light"] [class*="text-yellow-300/"],
 [data-theme="kyaru-light"] [class*="text-yellow-400/"] {
   color: var(--m3-warning) !important;
+}
+
+/* Light mode: ensure error messages and danger text have high contrast on light surfaces */
+[data-theme="kyaru-light"] .text-rose-100,
+[data-theme="kyaru-light"] .text-rose-200,
+[data-theme="kyaru-light"] .text-rose-300,
+[data-theme="kyaru-light"] .text-rose-400,
+[data-theme="kyaru-light"] [class*="text-rose-100/"],
+[data-theme="kyaru-light"] [class*="text-rose-200/"],
+[data-theme="kyaru-light"] [class*="text-rose-300/"],
+[data-theme="kyaru-light"] [class*="text-rose-400/"],
+[data-theme="kyaru-light"] .text-red-100,
+[data-theme="kyaru-light"] .text-red-200,
+[data-theme="kyaru-light"] .text-red-300,
+[data-theme="kyaru-light"] .text-red-400,
+[data-theme="kyaru-light"] [class*="text-red-100/"],
+[data-theme="kyaru-light"] [class*="text-red-200/"],
+[data-theme="kyaru-light"] [class*="text-red-300/"],
+[data-theme="kyaru-light"] [class*="text-red-400/"] {
+  color: color-mix(in srgb, var(--m3-error) 84%, #1a050d) !important;
+}
+
+/* Keep light error text legible inside always-dark video overlays */
+[data-theme="kyaru-light"] .bg-black\/85.text-rose-200,
+[data-theme="kyaru-light"] .bg-black\/85 .text-rose-100,
+[data-theme="kyaru-light"] .bg-black\/85 .text-rose-200,
+[data-theme="kyaru-light"] .bg-black\/85 [class*="text-rose-100/"],
+[data-theme="kyaru-light"] .bg-black\/85 [class*="text-rose-200/"] {
+  color: #fecdd3 !important;
 }
 
 * {

@@ -166,7 +166,7 @@ export function DeleteItemsModal({
               <HardDrive className="mt-0.5 h-4 w-4 shrink-0 text-[var(--m3-on-surface-variant)]" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[var(--m3-on-surface)]">
-                  Local Kyaru only
+                  Local
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--m3-on-surface-variant)]">
                   Removes from this device without deleting from Google Drive or

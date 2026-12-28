@@ -957,7 +957,7 @@ pub fn delete_work_with_options(
     invalidate_work_rollup_dates(&tx, work_id)?;
     if suppress_tombstones {
         tx.execute(
-            "INSERT OR REPLACE INTO settings (key, value, updated_at, device_id)
+            "INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by_device_id)
              VALUES ('__sync_suppress_tombstones', '1', ?1, 'local')",
             params![now_ms()],
         )?;
@@ -1698,7 +1698,7 @@ pub fn delete_unit_with_options(
     let tx = conn.transaction()?;
     if suppress_tombstones {
         tx.execute(
-            "INSERT OR REPLACE INTO settings (key, value, updated_at, device_id)
+            "INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by_device_id)
              VALUES ('__sync_suppress_tombstones', '1', ?1, 'local')",
             params![now_ms()],
         )?;
@@ -5303,5 +5303,94 @@ mod tests {
             .read(move |conn| get_work_detail(conn, &kept_src_uid))
             .await;
         assert!(still_exists.is_ok());
+    }
+
+    #[tokio::test]
+    async fn local_only_delete_unit_and_work_suppresses_tombstones_and_cleans_flag() {
+        let dir = tempdir().expect("tempdir");
+        let db = DbHandle::open(&dir.path().join("kyaru.db")).expect("open db");
+        let dev = db.device_id().to_string();
+
+        let (work_uid, unit_uid) = db
+            .write(DbPriority::High, {
+                let dev = dev.clone();
+                move |conn| {
+                    let w = create_work(conn, &dev, sample_work("Local Delete Stream", ""))?;
+                    let u = upsert_unit(
+                        conn,
+                        &dev,
+                        UpsertUnitInput {
+                            uid: None,
+                            work_uid: w.work.uid.clone(),
+                            unit_kind: UnitKind::Episode,
+                            sort_index: 0,
+                            number_label: "1".into(),
+                            title: "Stream Ep 1".into(),
+                            character_count: 0,
+                            page_count: 0,
+                            duration_seconds: 3600,
+                            cover_blob_sha256: None,
+                            tracking_status: TrackingStatus::Ongoing,
+                        },
+                    )?;
+                    Ok((w.work.uid, u.uid))
+                }
+            })
+            .await
+            .expect("seed work and unit");
+
+        // Local-only unit delete must succeed without SQL error and without recording a tombstone.
+        db.write(DbPriority::High, {
+            let unit_uid = unit_uid.clone();
+            move |conn| delete_unit_with_options(conn, &unit_uid, true)
+        })
+        .await
+        .expect("local-only delete_unit_with_options should succeed");
+
+        let (tombstone_count, flag_count): (i64, i64) = db
+            .read(|conn| {
+                let t: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sync_tombstones",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let f: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM settings WHERE key = '__sync_suppress_tombstones'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((t, f))
+            })
+            .await
+            .expect("query tombstones and settings");
+        assert_eq!(tombstone_count, 0, "local-only unit delete must not record tombstones");
+        assert_eq!(flag_count, 0, "__sync_suppress_tombstones flag must be cleaned up");
+
+        // Local-only work delete must also succeed without SQL error and without recording a tombstone.
+        db.write(DbPriority::High, {
+            let work_uid = work_uid.clone();
+            move |conn| delete_work_with_options(conn, &work_uid, true)
+        })
+        .await
+        .expect("local-only delete_work_with_options should succeed");
+
+        let (tombstone_count, flag_count): (i64, i64) = db
+            .read(|conn| {
+                let t: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sync_tombstones",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let f: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM settings WHERE key = '__sync_suppress_tombstones'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((t, f))
+            })
+            .await
+            .expect("query tombstones and settings after work delete");
+        assert_eq!(tombstone_count, 0, "local-only work delete must not record tombstones");
+        assert_eq!(flag_count, 0, "__sync_suppress_tombstones flag must be cleaned up");
     }
 }
