@@ -779,11 +779,6 @@ export function BookshelfView({
     });
   }, [cancelRenameWork]);
 
-  const exitSelectionMode = useCallback(() => {
-    setSelectionMode(false);
-    setSelectedWorkUids(new Set());
-  }, []);
-
   const toggleBookSelected = useCallback((workUid: string) => {
     setSelectedWorkUids((prev) => {
       const next = new Set(prev);
@@ -849,6 +844,44 @@ export function BookshelfView({
       onShelfMutated?.();
     },
     [loadBookshelf, onShelfMutated, seriesLinkPayload.candidates.length],
+  );
+
+  const sharedModals = (
+    <>
+      {importModalMode !== null && (
+        <EpubImportModal
+          services={services}
+          existingWorks={importExistingWorks}
+          mode={importModalMode}
+          onImported={() => {
+            void loadBookshelf();
+            onShelfMutated?.();
+          }}
+          onOpenReader={(wUid, uUid) => {
+            setImportModalMode(null);
+            onOpenReader(wUid, uUid);
+          }}
+          onClose={() => setImportModalMode(null)}
+        />
+      )}
+
+      {bindTarget && (
+        <MediaAssetBindModal
+          services={services}
+          work={{ ...bindTarget.work, category: "Reading" }}
+          unit={bindTarget.unit}
+          onClose={() => setBindTarget(null)}
+          onUnitUpdated={() => {
+            void loadBookshelf();
+            onShelfMutated?.();
+          }}
+          onOpenReader={(wUid, uUid) => {
+            setBindTarget(null);
+            onOpenReader(wUid, uUid);
+          }}
+        />
+      )}
+    </>
   );
 
   if (selectedSeries) {
@@ -1375,20 +1408,22 @@ export function BookshelfView({
                           {statusSubtitle}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setBindTarget({
-                            work: { uid: unit.workUid, title: unitWorkTitle },
-                            unit,
-                          })
-                        }
-                        title={`Bind file for ${volumeTitle}`}
-                        aria-label={`Bind File for ${volumeTitle}`}
-                        className="mt-0.5 shrink-0 rounded-full p-1 text-[var(--m3-on-surface-variant)] opacity-70 transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] hover:opacity-100 cursor-pointer"
-                      >
-                        <Link2 className="h-3.5 w-3.5" />
-                      </button>
+                      {(unit.isBound || unitCloudAvailable) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBindTarget({
+                              work: { uid: unit.workUid, title: unitWorkTitle },
+                              unit,
+                            })
+                          }
+                          title={`Bind file for ${volumeTitle}`}
+                          aria-label={`Bind File for ${volumeTitle}`}
+                          className="mt-0.5 shrink-0 rounded-full p-1 text-[var(--m3-on-surface-variant)] opacity-70 transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] hover:opacity-100 cursor-pointer"
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1522,21 +1557,16 @@ export function BookshelfView({
                               : "Download & Read"}
                           </span>
                         </button>
-                      ) : (
+                      ) : unit.isBound && selectedSeries.units.length > 1 ? (
                         <button
                           type="button"
-                          disabled={!unit.isBound}
                           onClick={() => onOpenReader(unit.workUid, unit.uid)}
-                          className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
-                            unit.isBound
-                              ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
-                              : "bg-[var(--m3-surface-highest)] text-[var(--m3-on-surface-variant)] opacity-50 cursor-not-allowed"
-                          }`}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 cursor-pointer"
                         >
                           <Play className="h-3.5 w-3.5" />
                           <span>Read</span>
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -1545,39 +1575,7 @@ export function BookshelfView({
           )}
         </section>
 
-        {importModalMode !== null && (
-          <EpubImportModal
-            services={services}
-            existingWorks={importExistingWorks}
-            mode={importModalMode}
-            onImported={() => {
-              void loadBookshelf();
-              onShelfMutated?.();
-            }}
-            onOpenReader={(wUid, uUid) => {
-              setImportModalMode(null);
-              onOpenReader(wUid, uUid);
-            }}
-            onClose={() => setImportModalMode(null)}
-          />
-        )}
-
-        {bindTarget && (
-          <MediaAssetBindModal
-            services={services}
-            work={{ ...bindTarget.work, category: "Reading" }}
-            unit={bindTarget.unit}
-            onClose={() => setBindTarget(null)}
-            onUnitUpdated={() => {
-              void loadBookshelf();
-              onShelfMutated?.();
-            }}
-            onOpenReader={(wUid, uUid) => {
-              setBindTarget(null);
-              onOpenReader(wUid, uUid);
-            }}
-          />
-        )}
+        {sharedModals}
       </div>
     );
   }
@@ -1652,7 +1650,7 @@ export function BookshelfView({
                 }`}
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                <span>Select</span>
+                <span>{selectionMode ? "Done" : "Select"}</span>
               </button>
             )}
 
@@ -1852,13 +1850,6 @@ export function BookshelfView({
               <Layers className="h-3.5 w-3.5" />
               <span>Link to Series</span>
             </button>
-            <button
-              type="button"
-              onClick={exitSelectionMode}
-              className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              Done
-            </button>
           </div>
         </div>
       )}
@@ -1915,27 +1906,25 @@ export function BookshelfView({
             </p>
             <p className="text-xs text-[var(--m3-on-surface-variant)]">
               {books.length === 0
-                ? "Import .epub novels or .cbz / .mokuro manga to start reading."
+                ? "Use Import Novel or Import Manga above to add .epub novels or .cbz / .mokuro manga."
                 : "Try clearing search terms or switching your format and bookmark filters."}
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => void openImportModal("novel")}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 cursor-pointer"
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>Import Novel</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void openImportModal("manga")}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 cursor-pointer"
-              >
-                <Images className="h-3.5 w-3.5" />
-                <span>Import Manga</span>
-              </button>
-            </div>
+            {books.length > 0 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setStorageFilter("all");
+                    updatePrefs({ formatFilter: "all", progressFilter: "all" });
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary-container)] px-4 text-xs font-semibold text-[var(--m3-on-primary-container)] transition hover:opacity-90 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Clear search &amp; filters</span>
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div
@@ -2181,7 +2170,7 @@ export function BookshelfView({
                               <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
                               <span>Add to Series...</span>
                             </button>
-                            {isSingle && singleUnit ? (
+                            {isSingle && singleUnit && (
                               <>
                                 {book.webnovelUrl && (
                                   <button
@@ -2199,43 +2188,30 @@ export function BookshelfView({
                                     <span>Details &amp; Chapters</span>
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setOpenMenuWorkUid(null);
-                                    setBindTarget({
-                                      work: {
-                                        uid: singleUnit.workUid || book.uid,
-                                        title:
-                                          singleUnit.workTitle?.trim() ||
-                                          book.title,
-                                      },
-                                      unit: singleUnit,
-                                    });
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                                >
-                                  <Link2 className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
-                                  <span>Bind media file</span>
-                                </button>
+                                {(singleUnit.isBound || singleCloudAvailable) && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setOpenMenuWorkUid(null);
+                                      setBindTarget({
+                                        work: {
+                                          uid: singleUnit.workUid || book.uid,
+                                          title:
+                                            singleUnit.workTitle?.trim() ||
+                                            book.title,
+                                        },
+                                        unit: singleUnit,
+                                      });
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                                  >
+                                    <Link2 className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
+                                    <span>Bind media file</span>
+                                  </button>
+                                )}
                               </>
-                            ) : (
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenMenuWorkUid(null);
-                                  cancelRenameWork();
-                                  setSelectedSeriesUid(book.uid);
-                                }}
-                                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                              >
-                                <BookOpen className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
-                                <span>Open Volumes</span>
-                              </button>
                             )}
                           </div>
                         )}
@@ -2355,39 +2331,7 @@ export function BookshelfView({
         />
       )}
 
-      {importModalMode !== null && (
-        <EpubImportModal
-          services={services}
-          existingWorks={importExistingWorks}
-          mode={importModalMode}
-          onImported={() => {
-            void loadBookshelf();
-            onShelfMutated?.();
-          }}
-          onOpenReader={(wUid, uUid) => {
-            setImportModalMode(null);
-            onOpenReader(wUid, uUid);
-          }}
-          onClose={() => setImportModalMode(null)}
-        />
-      )}
-
-      {bindTarget && (
-        <MediaAssetBindModal
-          services={services}
-          work={{ ...bindTarget.work, category: "Reading" }}
-          unit={bindTarget.unit}
-          onClose={() => setBindTarget(null)}
-          onUnitUpdated={() => {
-            void loadBookshelf();
-            onShelfMutated?.();
-          }}
-          onOpenReader={(wUid, uUid) => {
-            setBindTarget(null);
-            onOpenReader(wUid, uUid);
-          }}
-        />
-      )}
+      {sharedModals}
     </div>
   );
 }

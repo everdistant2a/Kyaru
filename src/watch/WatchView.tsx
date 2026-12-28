@@ -74,6 +74,7 @@ export interface WatchViewProps {
   onOpenPlayer: (workUid: string, unitUid: string) => void;
   onShelfMutated?: () => void;
   onOpenMediaServerSettings?: () => void;
+  onOpenJimakuSettings?: () => void;
 }
 
 export function WatchView({
@@ -83,6 +84,7 @@ export function WatchView({
   onOpenPlayer,
   onShelfMutated,
   onOpenMediaServerSettings,
+  onOpenJimakuSettings,
 }: WatchViewProps) {
   const [shows, setShows] = useState<WatchShelfWork[]>([]);
   const [loading, setLoading] = useState(true);
@@ -269,10 +271,6 @@ export function WatchView({
       return next;
     });
   }, []);
-
-  const exitEpisodeSelectionMode = useCallback(() => {
-    resetEpisodeSelection();
-  }, [resetEpisodeSelection]);
 
   const toggleEpisodeSelected = useCallback((unitUid: string) => {
     setSelectedEpisodeUids((prev) => {
@@ -698,7 +696,7 @@ export function WatchView({
               }`}
             >
               <CheckSquare className="h-3.5 w-3.5" />
-              <span>Select Episodes</span>
+              <span>{episodeSelectionMode ? "Done" : "Select Episodes"}</span>
             </button>
           )}
 
@@ -714,7 +712,7 @@ export function WatchView({
       </header>
 
       {/* Unified Search & Storage Filter Row */}
-      {!selectedShow && (
+      {!selectedShow && shows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative flex min-w-[200px] max-w-md flex-1 items-center">
             <Search className="pointer-events-none absolute left-3.5 h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
@@ -859,14 +857,6 @@ export function WatchView({
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>Remove Selected ({selectedInShowCount})</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={removingEpisodes}
-                    onClick={exitEpisodeSelectionMode}
-                    className="h-8 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
-                  >
-                    Done
                   </button>
                 </div>
               )}
@@ -1089,16 +1079,9 @@ export function WatchView({
           </h2>
           <p className="mt-1 max-w-md text-xs text-[var(--m3-on-surface-variant)]">
             Import from Jellyfin or Plex, a YouTube URL, a torrent, or local
-            episode videos to start watching with interactive subtitles.
+            episode videos using Import Video above to start watching with
+            interactive subtitles.
           </p>
-          <button
-            type="button"
-            onClick={() => setShowImportModal(true)}
-            className="mt-5 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Import Video</span>
-          </button>
         </div>
       ) : (
         <div className="space-y-7">
@@ -1166,6 +1149,23 @@ export function WatchView({
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
               Shows
             </h2>
+            {filteredShows.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-10 text-center text-xs">
+                <p className="font-medium text-[var(--m3-on-surface)]">
+                  No shows match your current filter
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setStorageFilter("all");
+                  }}
+                  className="mt-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 py-1.5 font-semibold text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  Clear filter
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
               {filteredShows.map((show) => {
                 const showHostName =
@@ -1220,6 +1220,7 @@ export function WatchView({
                 );
               })}
             </div>
+            )}
           </section>
         </div>
       )}
@@ -1257,6 +1258,7 @@ export function WatchView({
           unitUid={jimakuTarget.unitUid}
           workTitle={jimakuTarget.workTitle}
           unitLabel={jimakuTarget.unitLabel}
+          onOpenSettings={onOpenJimakuSettings}
           onAttached={(track) => {
             setToast(
               `Attached "${track.fileName ?? "subtitles"}" (${track.cues.length} cues) from Jimaku.`,

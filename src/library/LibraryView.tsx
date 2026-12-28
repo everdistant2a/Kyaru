@@ -34,6 +34,7 @@ import { CATEGORY_THEME_COLORS } from "../dashboard/ActivityFlowChart";
 import { formatDuration } from "../dashboard/formatters";
 import { QuickLogModal } from "../dashboard/QuickLogModal";
 import { DiffMergeModal } from "../importers/DiffMergeModal";
+import type { ProviderId } from "../importers";
 import type {
   AppServices,
   CreateWorkInput,
@@ -235,18 +236,24 @@ export function LibraryView({
   const [showFilterPopover, setShowFilterPopover] = useState(false);
   const [showSortPopover, setShowSortPopover] = useState(false);
   const [showWorkModal, setShowWorkModal] = useState(false);
-  const [showImportModal, setShowImportModal] = useState(false);
+  const [importModalState, setImportModalState] = useState<{
+    open: boolean;
+    existingDetail: WorkDetail | null;
+    initialSource: { provider: ProviderId; url: string } | null;
+  }>({ open: false, existingDetail: null, initialSource: null });
   const [editingWork, setEditingWork] = useState<WorkDetail | null>(null);
   const [selectedWorkUid, setSelectedWorkUid] = useState<string | null>(null);
   const [selectedSeriesUid, setSelectedSeriesUid] = useState<string | null>(null);
   const [latestEditedDetail, setLatestEditedDetail] =
     useState<WorkDetail | null>(null);
+  const [detailRefreshNonce, setDetailRefreshNonce] = useState(0);
 
   // Multi-select & SeriesLinkModal state
   const [selectMode, setSelectMode] = useState(false);
   const [selectedWorkUids, setSelectedWorkUids] = useState<Set<string>>(
     () => new Set(),
   );
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [seriesLinkModalState, setSeriesLinkModalState] = useState<{
     open: boolean;
     candidates: SeriesLinkCandidate[];
@@ -259,7 +266,7 @@ export function LibraryView({
     label: string;
     items: ContextMenuItem[];
   } | null>(null);
-  const [quickLogWorkUid, setQuickLogWorkUid] = useState<string | null>(null);
+  const [quickLogWork, setQuickLogWork] = useState<WorkSummary | null>(null);
   const [variantSourceDetail, setVariantSourceDetail] =
     useState<WorkDetail | null>(null);
   const [mergeInitialWork, setMergeInitialWork] = useState<WorkSummary | null>(
@@ -611,10 +618,6 @@ export function LibraryView({
     });
   };
 
-  const handleGroupByCategoryChange = (next: boolean) => {
-    handleGroupModeChange(next ? "category" : "none");
-  };
-
   const handleSortConfigChange = (next: LibrarySortConfig) => {
     setSortConfig(next);
     persistPreferences({
@@ -633,6 +636,39 @@ export function LibraryView({
       else next.add(workUid);
       return next;
     });
+  };
+
+  const handleBulkDeleteSelectedWorks = async () => {
+    const targetUids = Array.from(selectedWorkUids);
+    if (targetUids.length === 0 || bulkDeleting) return;
+    const count = targetUids.length;
+    if (
+      !window.confirm(
+        `Delete ${count} selected ${count === 1 ? "work" : "works"} and all their units? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    setBulkDeleting(true);
+    setError(null);
+    try {
+      const deletedSet = new Set<string>();
+      for (const uid of targetUids) {
+        await services.deleteWork(uid);
+        deletedSet.add(uid);
+      }
+      setWorks((prev) => prev.filter((w) => !deletedSet.has(w.uid)));
+      if (selectedWorkUid && deletedSet.has(selectedWorkUid)) {
+        setSelectedWorkUid(null);
+      }
+      setSelectedWorkUids(new Set());
+      setSelectMode(false);
+      await refreshLibrary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBulkDeleting(false);
+    }
   };
 
   const openSeriesLinkModalForWorks = (targetWorks: WorkSummary[]) => {
@@ -939,7 +975,7 @@ export function LibraryView({
         id: "log-session",
         label: "Log Session",
         icon: <Clock className="h-3.5 w-3.5" />,
-        onSelect: () => setQuickLogWorkUid(work.uid),
+        onSelect: () => setQuickLogWork(work),
       },
     ];
     if (work.trackingStatus !== "Complete") {
@@ -1063,7 +1099,12 @@ export function LibraryView({
           id: "import-metadata",
           label: "Import Metadata",
           icon: <Download className="h-3.5 w-3.5" />,
-          onSelect: () => setShowImportModal(true),
+          onSelect: () =>
+            setImportModalState({
+              open: true,
+              existingDetail: null,
+              initialSource: null,
+            }),
         },
       ],
     });
@@ -1139,6 +1180,7 @@ export function LibraryView({
           services={services}
           workUid={selectedWorkUid}
           latestDetail={latestEditedDetail}
+          refreshNonce={detailRefreshNonce}
           allWorks={works}
           navigationWorks={navigationWorks}
           siblingVariants={siblingVariants}
@@ -1150,12 +1192,16 @@ export function LibraryView({
             setSelectedWorkUid(null);
             setSelectedSeriesUid(sUid);
           }}
-          onVariantCreated={(created) => {
-            syncSummaryFromDetail(created);
-            setLatestEditedDetail(created);
-            setSelectedWorkUid(created.work.uid);
-          }}
-          onWorkMerged={handleWorkMerged}
+          onOpenQuickLog={(workSummary) => setQuickLogWork(workSummary)}
+          onOpenCreateVariant={(detail) => setVariantSourceDetail(detail)}
+          onOpenMergeWork={(workSummary) => setMergeInitialWork(workSummary)}
+          onOpenEnrichMetadata={(detail, source = null) =>
+            setImportModalState({
+              open: true,
+              existingDetail: detail,
+              initialSource: source,
+            })
+          }
           onSplitIntoSeries={handleSplitIntoSeries}
           onSessionsChanged={() => void refreshLibrary()}
           onBack={() => setSelectedWorkUid(null)}
@@ -1397,7 +1443,7 @@ export function LibraryView({
                     setShowFilterPopover(false);
                   }}
                   className={`inline-flex h-10 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition cursor-pointer ${
-                    groupMode === "category"
+                    showSortPopover
                       ? "bg-[var(--m3-primary-container)] font-semibold text-[var(--m3-on-primary-container)]"
                       : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)]"
                   }`}
@@ -1409,8 +1455,6 @@ export function LibraryView({
                   <SortPopover
                     config={sortConfig}
                     facetSchemas={facetSchemas}
-                    groupByCategory={groupMode === "category"}
-                    onGroupByCategoryChange={handleGroupByCategoryChange}
                     onChange={handleSortConfigChange}
                     onClose={() => setShowSortPopover(false)}
                   />
@@ -2320,8 +2364,9 @@ export function LibraryView({
             </span>
             <button
               type="button"
+              disabled={bulkDeleting}
               onClick={() => openSeriesLinkModalForWorks(selectedWorksList)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3.5 py-1.5 font-semibold text-[var(--m3-on-primary)] hover:opacity-95 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3.5 py-1.5 font-semibold text-[var(--m3-on-primary)] hover:opacity-95 disabled:opacity-50 cursor-pointer"
             >
               <Layers className="h-3.5 w-3.5" />
               <span>Assign to Series...</span>
@@ -2329,10 +2374,11 @@ export function LibraryView({
             {selectedLinkedWorkUids.length > 0 && (
               <button
                 type="button"
+                disabled={bulkDeleting}
                 onClick={() =>
                   void handleUnlinkWorksFromSeries(selectedLinkedWorkUids)
                 }
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3 py-1.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3 py-1.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] disabled:opacity-50 cursor-pointer"
               >
                 <Unlink className="h-3.5 w-3.5" />
                 <span>Unlink from Series</span>
@@ -2340,11 +2386,25 @@ export function LibraryView({
             )}
             <button
               type="button"
+              disabled={bulkDeleting}
+              onClick={() => void handleBulkDeleteSelectedWorks()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--danger)]/40 bg-[var(--danger)]/15 px-3 py-1.5 font-semibold text-[var(--danger)] hover:bg-[var(--danger)]/25 disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>
+                {bulkDeleting
+                  ? "Deleting..."
+                  : `Delete Selected (${selectedWorkUids.size})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
               onClick={() => {
                 setSelectedWorkUids(new Set());
                 setSelectMode(false);
               }}
-              className="rounded-full px-2.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="rounded-full px-2.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
             >
               Cancel
             </button>
@@ -2361,13 +2421,16 @@ export function LibraryView({
           onClose={() => setContextMenu(null)}
         />
       )}
-      {quickLogWorkUid && (
+      {quickLogWork && (
         <QuickLogModal
           services={services}
-          works={works}
-          initialWorkUid={quickLogWorkUid}
-          onLogged={() => void refreshLibrary()}
-          onClose={() => setQuickLogWorkUid(null)}
+          works={[quickLogWork]}
+          initialWorkUid={quickLogWork.uid}
+          onLogged={() => {
+            setDetailRefreshNonce((n) => n + 1);
+            void refreshLibrary();
+          }}
+          onClose={() => setQuickLogWork(null)}
         />
       )}
       {variantSourceDetail && (
@@ -2383,7 +2446,10 @@ export function LibraryView({
           services={services}
           initialWork={mergeInitialWork}
           allWorks={works}
-          onMerged={handleWorkMerged}
+          onMerged={(result) => {
+            handleWorkMerged(result);
+            setDetailRefreshNonce((n) => n + 1);
+          }}
           onClose={() => setMergeInitialWork(null)}
         />
       )}
@@ -2421,16 +2487,30 @@ export function LibraryView({
           }}
         />
       )}
-      {showImportModal && (
+      {importModalState.open && (
         <DiffMergeModal
           services={services}
-          onApplied={syncSummaryFromDetail}
+          existingDetail={importModalState.existingDetail}
+          initialSource={importModalState.initialSource}
+          onApplied={(updated) => {
+            syncSummaryFromDetail(updated);
+            if (selectedWorkUid === updated.work.uid) {
+              setLatestEditedDetail(updated);
+              onTitleChange(updated.work.title);
+            }
+          }}
           onSeriesImported={async (seriesUid) => {
             await refreshLibrary();
             setSelectedWorkUid(null);
             setSelectedSeriesUid(seriesUid);
           }}
-          onClose={() => setShowImportModal(false)}
+          onClose={() =>
+            setImportModalState({
+              open: false,
+              existingDetail: null,
+              initialSource: null,
+            })
+          }
         />
       )}
     </div>

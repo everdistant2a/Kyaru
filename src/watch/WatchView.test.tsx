@@ -621,12 +621,22 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
     expect(screen.getByText("Show Beta")).toBeTruthy();
     expect(onTitleChange).toHaveBeenLastCalledWith("Watch");
 
+    // Filter to 0 matches -> shows Clear filter recovery button and restores shows when clicked
+    const filterShowsInput = screen.getByPlaceholderText("Filter shows...");
+    fireEvent.change(filterShowsInput, { target: { value: "Nonexistent Show" } });
+    fireEvent.click(screen.getByRole("button", { name: /Clear filter/i }));
+    expect(screen.getByText("Show Beta")).toBeTruthy();
+
     // Removing the only episode of the final show returns to the empty Watch shelf state
     fireEvent.click(screen.getByText("Show Beta"));
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Show Beta" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: /Select Episodes/i }));
+    const betaSelectBtn = screen.getByRole("button", {
+      name: /Select Episodes/i,
+    });
+    fireEvent.click(betaSelectBtn);
+    expect(betaSelectBtn.textContent).toContain("Done");
     fireEvent.click(
       screen.getByRole("checkbox", { name: /Select episode Ep\. 1/i }),
     );

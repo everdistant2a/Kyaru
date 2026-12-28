@@ -125,6 +125,22 @@ export function VideoImportModal({
     };
   }, [services]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        !importing &&
+        !scanningFolder &&
+        !browsingFolder
+      ) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [browsingFolder, importing, onClose, scanningFolder]);
+
   const handleInspectYoutube = async () => {
     const trimmed = ytUrl.trim();
     if (!trimmed) return;
@@ -379,7 +395,22 @@ export function VideoImportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Import Video"
+      onClick={(e) => {
+        if (
+          e.target === e.currentTarget &&
+          !importing &&
+          !scanningFolder &&
+          !browsingFolder
+        ) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+    >
       <div
         className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-[28px] border border-[var(--border-subtle)] bg-[var(--m3-surface)] shadow-2xl ${
           tab === "mediaServer" || tab === "local" ? "max-w-2xl" : "max-w-xl"
@@ -396,8 +427,9 @@ export function VideoImportModal({
           <button
             type="button"
             onClick={onClose}
+            disabled={importing}
             aria-label="Close import modal"
-            className="rounded-full p-1.5 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            className="rounded-full p-1.5 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -482,7 +514,6 @@ export function VideoImportModal({
               services={services}
               existingShows={existingShows}
               defaultWorkUid={defaultWorkUid}
-              onCancel={onClose}
               onImported={(res) => onMediaServerImported?.(res)}
               onOpenSettings={
                 onOpenMediaServerSettings
@@ -498,7 +529,6 @@ export function VideoImportModal({
               services={services}
               existingShows={existingShows}
               defaultWorkUid={defaultWorkUid}
-              onCancel={onClose}
               onImported={(res) => onTorrentImported?.(res)}
             />
           ) : tab === "youtube" ? (
@@ -706,14 +736,7 @@ export function VideoImportModal({
                 </span>
               </label>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                >
-                  Cancel
-                </button>
+              <div className="flex justify-end pt-2">
                 <button
                   type="submit"
                   disabled={importing || !ytUrl.trim()}
@@ -968,16 +991,7 @@ export function VideoImportModal({
                   <div className="space-y-3">
                     {visibleShows.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-4 py-6 text-center text-[11px] text-[var(--m3-on-surface-variant)]">
-                        <div>
-                          No detected shows match &ldquo;{showSearchQuery.trim()}&rdquo;.
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowSearchQuery("")}
-                          className="mt-2 font-semibold text-[var(--m3-primary)] hover:underline cursor-pointer"
-                        >
-                          Clear filter
-                        </button>
+                        No detected shows match &ldquo;{showSearchQuery.trim()}&rdquo;.
                       </div>
                     ) : (
                     visibleShows.map((show) => {
@@ -1223,14 +1237,7 @@ export function VideoImportModal({
 
         {/* Dedicated non-overlapping footer for Local Folder tab */}
         {tab === "local" && (
-          <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--m3-surface)] px-6 py-3.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              Cancel
-            </button>
+          <div className="flex shrink-0 justify-end border-t border-[var(--border-subtle)] bg-[var(--m3-surface)] px-6 py-3.5">
             <button
               type="button"
               disabled={

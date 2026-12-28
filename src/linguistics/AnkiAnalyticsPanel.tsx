@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useState, type FormEvent } from "react";
-import { ArrowUpRight, Loader2, RefreshCw } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import { ArrowUpRight, Loader2, RefreshCw, Settings } from "lucide-react";
 import {
   groupByTagNamespace,
   stripTagNamespacePrefix,
@@ -21,6 +21,7 @@ interface AnkiAnalyticsPanelProps {
   retentionByTag: AnkiTagRetention[];
   onSynced: () => void;
   onInspectWord?: (headword: string, reading?: string) => void;
+  onOpenAnkiSettings?: () => void;
 }
 
 export function AnkiAnalyticsPanel({
@@ -31,57 +32,28 @@ export function AnkiAnalyticsPanel({
   retentionByTag,
   onSynced,
   onInspectWord,
+  onOpenAnkiSettings,
 }: AnkiAnalyticsPanelProps) {
   const [cfg, setCfg] = useState<AnkiSyncConfig | null>(null);
   const [retentionTab, setRetentionTab] = useState<"work" | "tag">("work");
-  const [wordFieldsDraft, setWordFieldsDraft] = useState("");
-  const [sentenceFieldsDraft, setSentenceFieldsDraft] = useState("");
-  const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void services.getAnkiConfig().then((res) => {
-      if (!cancelled) {
-        setCfg(res);
-        setWordFieldsDraft(res.wordFields.join(", "));
-        setSentenceFieldsDraft(res.sentenceFields.join(", "));
-      }
-    });
+    void services
+      .getAnkiConfig()
+      .then((res) => {
+        if (!cancelled) {
+          setCfg(res);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [services]);
-
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!cfg) return;
-    setSaving(true);
-    setError(null);
-    setStatusMsg(null);
-    try {
-      const next: AnkiSyncConfig = {
-        ...cfg,
-        wordFields: wordFieldsDraft
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-        sentenceFields: sentenceFieldsDraft
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      };
-      const saved = await services.updateAnkiConfig(next);
-      setCfg(saved);
-      setStatusMsg("Anki mirror settings saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const handleSync = async () => {
     setSyncing(true);
@@ -417,88 +389,74 @@ export function AnkiAnalyticsPanel({
       </section>
 
       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
             AnkiConnect Mirror
           </h2>
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSync()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            {syncing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenAnkiSettings && (
+              <button
+                type="button"
+                onClick={onOpenAnkiSettings}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Anki Settings…
+              </button>
             )}
-            Sync Now
-          </button>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSync()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
+            >
+              {syncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Sync Now
+            </button>
+          </div>
         </div>
 
         {cfg && (
-          <form onSubmit={(e) => void handleSave(e)} className="space-y-3 text-xs">
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2">
-              <input
-                type="checkbox"
-                checked={cfg.enabled}
-                onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })}
-              />
-              <span className="text-[var(--text-primary)]">
-                Auto-sync daily (when Anki is running)
-              </span>
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[var(--text-secondary)]">Endpoint</span>
-              <input
-                type="text"
-                value={cfg.endpoint}
-                onChange={(e) => setCfg({ ...cfg, endpoint: e.target.value })}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[var(--text-secondary)]">
-                Deck Filter (optional)
-              </span>
-              <input
-                type="text"
-                value={cfg.deckFilter}
-                onChange={(e) => setCfg({ ...cfg, deckFilter: e.target.value })}
-                placeholder="e.g. Japanese::Mining"
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[var(--text-secondary)]">
-                Word Fields (comma-separated)
-              </span>
-              <input
-                type="text"
-                value={wordFieldsDraft}
-                onChange={(e) => setWordFieldsDraft(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[var(--text-secondary)]">
-                Sentence Fields (comma-separated)
-              </span>
-              <input
-                type="text"
-                value={sentenceFieldsDraft}
-                onChange={(e) => setSentenceFieldsDraft(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-              />
-            </label>
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
-            >
-              {saving ? "Saving..." : "Save Mirror Config"}
-            </button>
-          </form>
+          <dl className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--text-muted)]">Auto-sync</dt>
+              <dd className="font-medium text-[var(--text-primary)]">
+                {cfg.enabled ? "Daily (when Anki is running)" : "Manual only"}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--text-muted)]">Endpoint</dt>
+              <dd className="truncate font-mono text-[var(--text-primary)]">
+                {cfg.endpoint || "http://127.0.0.1:8765"}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-[var(--text-muted)]">Deck Filter</dt>
+              <dd className="truncate text-[var(--text-primary)]">
+                {cfg.deckFilter.trim() || "All decks"}
+              </dd>
+            </div>
+            {cfg.wordFields.length > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--text-muted)]">Word Fields</dt>
+                <dd className="truncate text-[var(--text-secondary)]">
+                  {cfg.wordFields.join(", ")}
+                </dd>
+              </div>
+            )}
+            {cfg.lastSyncedAtMs != null && cfg.lastSyncedAtMs > 0 && (
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+                <dt className="text-[var(--text-muted)]">Last Synced</dt>
+                <dd className="tabular-nums text-[var(--text-secondary)]">
+                  {new Date(cfg.lastSyncedAtMs).toLocaleString()}
+                </dd>
+              </div>
+            )}
+          </dl>
         )}
 
         {statusMsg && (

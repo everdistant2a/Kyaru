@@ -3,6 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMockServices } from "../services/mock";
 import { ThemeProvider } from "../theme/ThemeContext";
 import { LibraryView } from "./LibraryView";
+import { SeriesDetailView } from "./SeriesDetailView";
 
 beforeAll(() => {
   if (typeof globalThis.ResizeObserver === "undefined") {
@@ -127,14 +128,13 @@ describe("LibraryView upgrades", () => {
     });
     expect(screen.getByText("115%")).toBeTruthy();
 
-    // Group by category via Sort popover persists and renders category headers
-    fireEvent.click(screen.getByRole("button", { name: "Sort" }));
-    fireEvent.click(screen.getByLabelText("Group by category"));
+    // Group by category via canonical Group mode segmented bar persists and renders category headers
+    const groupBar = screen.getByRole("group", { name: "Group mode" });
+    fireEvent.click(within(groupBar).getByRole("button", { name: "Category" }));
     await waitFor(async () => {
       expect(screen.getByRole("heading", { name: "Reading" })).toBeTruthy();
       expect((await services.getLibraryPreferences()).groupByCategory).toBe(true);
     });
-    fireEvent.click(screen.getByRole("button", { name: "Close sort options" }));
   });
 
   it("nests archived and tag filters inside Filters popover, excludes reader controls, and preserves description on context actions", async () => {
@@ -615,5 +615,94 @@ describe("LibraryView upgrades", () => {
       expect(screen.getByText("無職転生 · Vol. 1")).toBeTruthy();
       expect(screen.getByText("無職転生 · Vol. 2")).toBeTruthy();
     });
+  });
+
+  it("supports multi-select bulk work deletion and locked-series Add / Reorder Books on an empty series", async () => {
+    const { services } = await setupSeededLibrary();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    // 1) Multi-select bulk delete removes selected works from catalog
+    const snapBefore = await services.getLibrarySnapshot({ includeArchived: true });
+    const targetA = snapBefore.works[0];
+    const targetB = snapBefore.works[1];
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByText(targetA.title).closest("button")!);
+    fireEvent.click(screen.getByText(targetB.title).closest("button")!);
+
+    const deleteSelectedBtn = await screen.findByRole("button", {
+      name: "Delete Selected (2)",
+    });
+    fireEvent.click(deleteSelectedBtn);
+
+    await waitFor(async () => {
+      expect(screen.queryByText(targetA.title)).toBeNull();
+      expect(screen.queryByText(targetB.title)).toBeNull();
+      const snapAfter = await services.getLibrarySnapshot({ includeArchived: true });
+      expect(snapAfter.works.some((w) => w.uid === targetA.uid)).toBe(false);
+      expect(snapAfter.works.some((w) => w.uid === targetB.uid)).toBe(false);
+    });
+
+    // 2) Create an empty 0-book series and link an unlinked work via SeriesDetailView -> Add / Reorder Books
+    const emptySeries = await services.createSeries({ title: "空のシリーズ" });
+    const standalone = await services.createWork({
+      title: "空のシリーズ 1",
+      variant: "",
+      category: "Reading",
+      subcategory: "Light Novel",
+      status: "Active",
+      trackingStatus: "Ongoing",
+      language: "Japanese",
+      description: "",
+      characterCountTarget: 50000,
+      unitCountTarget: 1,
+      extraData: {},
+      tagUids: [],
+    });
+
+    const afterCreateSnap = await services.getLibrarySnapshot({
+      includeArchived: true,
+    });
+    cleanup();
+    render(
+      <ThemeProvider services={services}>
+        <SeriesDetailView
+          services={services}
+          seriesUid={emptySeries.uid}
+          allWorks={afterCreateSnap.works}
+          onBack={vi.fn()}
+          onSelectWork={vi.fn()}
+          onSeriesChanged={vi.fn()}
+          onSeriesDeleted={vi.fn()}
+          onTitleChange={vi.fn()}
+        />
+      </ThemeProvider>,
+    );
+
+    const addReorderBtn = await screen.findByRole("button", {
+      name: /Add \/ Reorder Books/i,
+    });
+    fireEvent.click(addReorderBtn);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add / Reorder Books",
+    });
+    expect(within(dialog).queryByRole("tablist")).toBeNull();
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: `Add ${standalone.work.title} to series`,
+      }),
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save Series Books" }),
+    );
+
+    await waitFor(async () => {
+      expect(screen.queryByRole("dialog", { name: "Add / Reorder Books" })).toBeNull();
+      const updatedWork = await services.getWorkDetail(standalone.work.uid);
+      expect(updatedWork.work.seriesUid).toBe(emptySeries.uid);
+    });
+
+    confirmSpy.mockRestore();
   });
 });

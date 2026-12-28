@@ -25,6 +25,7 @@ import {
   Scissors,
   Search,
   Server,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Subtitles,
@@ -144,6 +145,8 @@ export interface VideoPlayerProps {
   onSavePlayback: (playback: MediaPlaybackProgress, percentComplete: number) => void;
   onLiveStats?: (snap: LiveStatsSnapshot) => void;
   onClose: () => void;
+  onOpenJimakuSettings?: () => void;
+  onOpenAnkiSettings?: () => void;
 }
 
 export function VideoPlayer({
@@ -160,6 +163,8 @@ export function VideoPlayer({
   onSavePlayback,
   onLiveStats,
   onClose,
+  onOpenJimakuSettings,
+  onOpenAnkiSettings,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -271,7 +276,6 @@ export function VideoPlayer({
     sentenceField: null,
     updateLastCardOverwrite: false,
   });
-  const [savingMiningSettings, setSavingMiningSettings] = useState(false);
   const [annotationsByCue, setAnnotationsByCue] = useState<
     Map<number, SubtitleTokenAnnotation[]>
   >(() => new Map());
@@ -1784,22 +1788,6 @@ export function VideoPlayer({
     ],
   );
 
-  const handleSaveMiningSettings = useCallback(async () => {
-    setSavingMiningSettings(true);
-    try {
-      const saved = await services.updateWatchMiningSettings(miningSettings);
-      setMiningSettings(saved);
-      setLastCardToast({ message: "Mining settings saved" });
-    } catch (err) {
-      setLastCardToast({
-        message: err instanceof Error ? err.message : String(err),
-        error: true,
-      });
-    } finally {
-      setSavingMiningSettings(false);
-    }
-  }, [miningSettings, services]);
-
   const handleBrowseLastCardInAnki = useCallback(
     async (noteId: number) => {
       try {
@@ -1810,6 +1798,26 @@ export function VideoPlayer({
     },
     [services],
   );
+
+  // Refresh WatchMiningSettings & DictionaryConfig when returning from Settings
+  useEffect(() => {
+    let active = true;
+    const refreshSettings = () => {
+      void Promise.all([
+        services.getWatchMiningSettings().catch(() => null),
+        services.getDictionaryConfig().catch(() => null),
+      ]).then(([mCfg, dCfg]) => {
+        if (!active) return;
+        if (mCfg) setMiningSettings(mCfg);
+        if (dCfg) setDictConfig(dCfg);
+      });
+    };
+    window.addEventListener("focus", refreshSettings);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshSettings);
+    };
+  }, [services]);
 
   const activeMpvPlugins = useMemo(
     () =>
@@ -2505,18 +2513,6 @@ export function VideoPlayer({
     openLookup(combined.slice(0, scanLen), combined, null);
   };
 
-  const handleUpdateLastCardRange = () => {
-    if (!selectedRange) return;
-    const lo = Math.min(selectedRange.startIdx, selectedRange.endIdx);
-    const hi = Math.max(selectedRange.startIdx, selectedRange.endIdx);
-    const combined = cues
-      .filter((c) => c.index >= lo && c.index <= hi)
-      .map((c) => c.text)
-      .filter(Boolean)
-      .join(" ");
-    void handleUpdateLastCard(combined || undefined);
-  };
-
   const subSelectValue =
     selectedSubtitleTrackId != null
       ? `embedded:${selectedSubtitleTrackId}`
@@ -2843,18 +2839,18 @@ export function VideoPlayer({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowSidebar((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium cursor-pointer ${
-              showSidebar
-                ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                : "border border-[var(--border-subtle)] bg-[var(--m3-surface)]"
-            }`}
-          >
-            <PanelRight className="h-3.5 w-3.5" />
-            Transcript
-          </button>
+          {!showSidebar && (
+            <button
+              type="button"
+              onClick={() => setShowSidebar(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 font-medium hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+              {effectiveYoutubeVideoId && sidebarTab === "chat"
+                ? "Live Chat"
+                : "Transcript"}
+            </button>
+          )}
         </div>
       </header>
 
@@ -3033,15 +3029,6 @@ export function VideoPlayer({
                 <Upload className="h-3 w-3" />
               )}
               Attach Secondary
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openJimakuSearch("secondary")}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 font-medium hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              <Search className="h-3 w-3" />
-              Jimaku (Secondary)
             </button>
 
             {textEmbeddedSubtitleTracks.length > 0 &&
@@ -3312,274 +3299,31 @@ export function VideoPlayer({
                 <option value="off">Off</option>
               </select>
             </label>
+
+            {onOpenAnkiSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isFullscreenRef.current) {
+                    void setFullscreen(false);
+                  }
+                  setShowSubSettings(false);
+                  onOpenAnkiSettings();
+                }}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                Anki &amp; Mining Settings…
+              </button>
+            )}
           </div>
 
-          {/* Media Server Subtitle Track Switcher */}
-          {isMediaServerUnit && mediaServerCtx && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
-              <span className="inline-flex items-center gap-1 font-medium text-[var(--m3-on-surface-variant)]">
-                <Server className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                {mediaServerCtx.serverKind === "plex" ? "Plex" : "Jellyfin"} Subtitles:
-              </span>
-              {mediaServerCtx.subtitleTracks.length === 0 ? (
-                <span className="text-[var(--m3-on-surface-variant)]">
-                  No server subtitle tracks reported
-                </span>
-              ) : (
-                mediaServerCtx.subtitleTracks.map((track) => {
-                  const isActive = selectedServerTrackId === track.trackId;
-                  const isFetching = fetchingServerTrackId === track.trackId;
-                  const label = [
-                    track.title || track.language || `Track ${track.streamIndex}`,
-                    track.codec ? track.codec.toUpperCase() : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <button
-                      key={track.trackId}
-                      type="button"
-                      disabled={!track.downloadable || isFetching}
-                      onClick={() =>
-                        void handleFetchServerSubtitleTrack(track.trackId)
-                      }
-                      title={
-                        track.downloadable
-                          ? `Fetch "${label}" from server`
-                          : "Bitmap or embedded-only track cannot be downloaded as text"
-                      }
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
-                        isActive
-                          ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                          : "border border-[var(--border-subtle)] bg-[var(--m3-surface)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
-                      }`}
-                    >
-                      {isFetching && <Loader2 className="h-3 w-3 animate-spin" />}
-                      <span>{label}</span>
-                      {!track.isText && (
-                        <span className="text-[10px] text-[var(--m3-on-surface-variant)]">
-                          bitmap
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
-              )}
-              {mediaServerCtx.subtitleNotice && (
-                <span className="text-[11px] text-amber-300">
-                  {mediaServerCtx.subtitleNotice}
-                </span>
-              )}
+          {isMediaServerUnit && mediaServerCtx?.subtitleNotice && (
+            <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-amber-300">
+              <Server className="h-3.5 w-3.5 shrink-0" />
+              <span>{mediaServerCtx.subtitleNotice}</span>
             </div>
           )}
-
-          <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
-            <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">Pad start</span>
-              <input
-                type="number"
-                min={0}
-                max={5000}
-                step={50}
-                value={miningSettings.audioPadStartMs}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    audioPadStartMs: Math.max(0, Number(e.target.value) || 0),
-                  }))
-                }
-                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono tabular-nums"
-              />
-              <span className="text-[var(--m3-on-surface-variant)]">ms</span>
-            </label>
-
-            <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">Pad end</span>
-              <input
-                type="number"
-                min={0}
-                max={5000}
-                step={50}
-                value={miningSettings.audioPadEndMs}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    audioPadEndMs: Math.max(0, Number(e.target.value) || 0),
-                  }))
-                }
-                className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 font-mono tabular-nums"
-              />
-              <span className="text-[var(--m3-on-surface-variant)]">ms</span>
-            </label>
-
-            <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">Audio</span>
-              <select
-                aria-label="Cue audio format"
-                value={miningSettings.audioFormat}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    audioFormat: e.target.value as "mp3" | "opus",
-                  }))
-                }
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
-              >
-                <option value="mp3">MP3</option>
-                <option value="opus">Opus</option>
-              </select>
-            </label>
-
-            <label className="flex items-center gap-1.5">
-              <span className="text-[var(--m3-on-surface-variant)]">Capture</span>
-              <select
-                aria-label="Default screenshot mode"
-                value={miningSettings.screenshotMode}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    screenshotMode: e.target.value as ScreenshotMode,
-                  }))
-                }
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5"
-              >
-                <option value="webp">Static WebP</option>
-                <option value="animated_avif">Animated AVIF</option>
-              </select>
-            </label>
-
-            {miningSettings.screenshotMode === "animated_avif" && (
-              <>
-                <label className="flex items-center gap-1">
-                  <span className="text-[var(--m3-on-surface-variant)]">FPS</span>
-                  <input
-                    type="number"
-                    min={4}
-                    max={24}
-                    value={miningSettings.animatedAvifFps}
-                    onChange={(e) =>
-                      setMiningSettings((s) => ({
-                        ...s,
-                        animatedAvifFps: Math.max(4, Math.min(24, Number(e.target.value) || 10)),
-                      }))
-                    }
-                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
-                  />
-                </label>
-                <label className="flex items-center gap-1">
-                  <span className="text-[var(--m3-on-surface-variant)]">Width</span>
-                  <input
-                    type="number"
-                    min={240}
-                    max={1280}
-                    step={40}
-                    value={miningSettings.animatedAvifMaxWidth}
-                    onChange={(e) =>
-                      setMiningSettings((s) => ({
-                        ...s,
-                        animatedAvifMaxWidth: Math.max(
-                          240,
-                          Math.min(1280, Number(e.target.value) || 640),
-                        ),
-                      }))
-                    }
-                    className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
-                  />
-                </label>
-                <label className="flex items-center gap-1">
-                  <span className="text-[var(--m3-on-surface-variant)]">Max s</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={15}
-                    value={miningSettings.animatedAvifMaxDurationSec}
-                    onChange={(e) =>
-                      setMiningSettings((s) => ({
-                        ...s,
-                        animatedAvifMaxDurationSec: Math.max(
-                          1,
-                          Math.min(15, Number(e.target.value) || 6),
-                        ),
-                      }))
-                    }
-                    className="w-12 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1 py-0.5 font-mono tabular-nums"
-                  />
-                </label>
-              </>
-            )}
-
-            <label className="flex items-center gap-1">
-              <span className="text-[var(--m3-on-surface-variant)]">Pic field</span>
-              <input
-                type="text"
-                placeholder="Auto"
-                value={miningSettings.pictureField ?? ""}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    pictureField: e.target.value.trim() ? e.target.value : null,
-                  }))
-                }
-                className="w-24 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 text-xs"
-              />
-            </label>
-
-            <label className="flex items-center gap-1">
-              <span className="text-[var(--m3-on-surface-variant)]">Audio field</span>
-              <input
-                type="text"
-                placeholder="Auto"
-                value={miningSettings.sentenceAudioField ?? ""}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    sentenceAudioField: e.target.value.trim() ? e.target.value : null,
-                  }))
-                }
-                className="w-24 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 text-xs"
-              />
-            </label>
-
-            <label className="flex items-center gap-1">
-              <span className="text-[var(--m3-on-surface-variant)]">Sentence field</span>
-              <input
-                type="text"
-                placeholder="Auto"
-                value={miningSettings.sentenceField ?? ""}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    sentenceField: e.target.value.trim() ? e.target.value : null,
-                  }))
-                }
-                className="w-24 rounded-md border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 py-0.5 text-xs"
-              />
-            </label>
-
-            <label className="flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={miningSettings.updateLastCardOverwrite}
-                onChange={(e) =>
-                  setMiningSettings((s) => ({
-                    ...s,
-                    updateLastCardOverwrite: e.target.checked,
-                  }))
-                }
-                className="accent-[var(--m3-primary)]"
-              />
-              <span>Overwrite fields on Update Last Card</span>
-            </label>
-
-            <button
-              type="button"
-              disabled={savingMiningSettings}
-              onClick={() => void handleSaveMiningSettings()}
-              className="ml-auto rounded-full bg-[var(--m3-primary)] px-3 py-1 font-semibold text-[var(--m3-on-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              {savingMiningSettings ? "Saving…" : "Save Mining Settings"}
-            </button>
-          </div>
         </div>
       )}
 
@@ -4280,7 +4024,15 @@ export function VideoPlayer({
                   ) : (
                     <Sparkles className="h-3 w-3" />
                   )}
-                  Update Last Card
+                  <span>Update Last Card</span>
+                  {selectedRange && (
+                    <span className="rounded-full bg-[var(--m3-primary-container)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--m3-on-primary-container)]">
+                      {Math.abs(selectedRange.endIdx - selectedRange.startIdx) + 1}{" "}
+                      {selectedRange.startIdx === selectedRange.endIdx
+                        ? "line"
+                        : "lines"}
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -4423,16 +4175,16 @@ export function VideoPlayer({
 
         {/* Virtualized Transcript / YouTube Live Chat Sidebar (full-width stacked below video in Portrait Study Layout) */}
         {(() => {
-          const sidebarHeaderSlot = effectiveYoutubeVideoId ? (
+          const sidebarTabsSlot = effectiveYoutubeVideoId ? (
             <div
               data-testid="video-sidebar-tabs"
-              className="grid grid-cols-2 border-b border-[var(--border-subtle)] bg-[var(--m3-surface-lowest)] p-1 text-xs"
+              className="grid grid-cols-2 gap-0.5 rounded-lg bg-[var(--m3-surface-lowest)] p-0.5 text-xs"
             >
               <button
                 type="button"
                 data-testid="sidebar-tab-transcript"
                 onClick={() => setSidebarTab("transcript")}
-                className={`rounded-md py-1.5 font-semibold transition-colors cursor-pointer ${
+                className={`rounded-md px-2 py-1 font-semibold transition-colors cursor-pointer ${
                   sidebarTab === "transcript"
                     ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
                     : "text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)]"
@@ -4444,7 +4196,7 @@ export function VideoPlayer({
                 type="button"
                 data-testid="sidebar-tab-chat"
                 onClick={() => setSidebarTab("chat")}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors cursor-pointer ${
                   sidebarTab === "chat"
                     ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
                     : "text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)]"
@@ -4470,7 +4222,7 @@ export function VideoPlayer({
                   openLookup(query, sentence, null)
                 }
                 onClose={() => setShowSidebar(false)}
-                headerSlot={sidebarHeaderSlot}
+                tabsSlot={sidebarTabsSlot}
               />
             ) : (
               <VirtualizedTranscriptSidebar
@@ -4484,10 +4236,9 @@ export function VideoPlayer({
                 onTokenClick={handleTokenClick}
                 onLoopRange={handleLoopSelectedCues}
                 onMineRange={handleMineSelectedCues}
-                onUpdateLastCardRange={handleUpdateLastCardRange}
                 onClearRange={() => setSelectedRange(null)}
                 formatTime={formatTimestampSeconds}
-                headerSlot={sidebarHeaderSlot}
+                tabsSlot={sidebarTabsSlot}
                 open={showSidebar}
                 onClose={() => setShowSidebar(false)}
               />
@@ -4517,6 +4268,16 @@ export function VideoPlayer({
           unitLabel={unit.numberLabel || unit.title}
           defaultSlot={jimakuDefaultSlot}
           allowSlotChoice
+          onOpenSettings={
+            onOpenJimakuSettings
+              ? () => {
+                  if (isFullscreenRef.current) {
+                    void setFullscreen(false);
+                  }
+                  onOpenJimakuSettings();
+                }
+              : undefined
+          }
           onAttached={(track, slot) => {
             if (slot === "secondary") {
               setSecondarySubTrack(track);

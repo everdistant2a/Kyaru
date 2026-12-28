@@ -154,7 +154,6 @@ describe("VirtualizedTranscriptSidebar", () => {
         onTokenClick={onTokenClick}
         onLoopRange={() => {}}
         onMineRange={() => {}}
-        onUpdateLastCardRange={() => {}}
         onClearRange={() => {}}
         formatTime={(s) => `0:0${Math.floor(s)}`}
         open

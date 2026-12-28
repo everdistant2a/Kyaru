@@ -24,7 +24,7 @@ export interface WebnovelImportPanelProps {
   existingWorks: WorkSummary[];
   onImported: () => void;
   onOpenReader: (workUid: string, unitUid: string) => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export function formatWebnovelProviderName(
@@ -47,7 +47,6 @@ export function WebnovelImportPanel({
   existingWorks,
   onImported,
   onOpenReader,
-  onClose,
 }: WebnovelImportPanelProps) {
   const [urlInput, setUrlInput] = useState("");
   const [inspecting, setInspecting] = useState(false);
@@ -493,14 +492,6 @@ export function WebnovelImportPanel({
                 <span>Cancel</span>
               </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--m3-surface-high)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-                >
-                  Close
-                </button>
                 <button
                   type="button"
                   onClick={() => void handleDownload()}
@@ -509,7 +500,6 @@ export function WebnovelImportPanel({
                   <Download className="h-3.5 w-3.5" />
                   <span>{isUpdatingMatched ? "Update Existing Novel" : "Download & Import"}</span>
                 </button>
-              </>
             )}
           </div>
         </div>

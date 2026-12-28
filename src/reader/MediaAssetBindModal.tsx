@@ -42,12 +42,12 @@ function buildLocalFileFilters(
     return [
       {
         name: "Books & Manga",
-        extensions: ["epub", "cbz", "cbr", "zip", "pdf", "mokuro"],
+        extensions: ["epub", "cbz", "zip", "mokuro"],
       },
       { name: "EPUB Novels", extensions: ["epub"] },
       {
         name: "Manga Archives",
-        extensions: ["cbz", "cbr", "zip", "pdf", "mokuro"],
+        extensions: ["cbz", "zip", "mokuro"],
       },
     ];
   }
@@ -310,6 +310,8 @@ export function MediaAssetBindModal({
     }
   };
 
+  const isReadingWork = work.category === "Reading";
+  const activeTab: BindTab = isReadingWork ? "upload" : tab;
   const currentSource = info?.sourceKind ?? (unit.mediaAssetUri ? "local_path" : "none");
   const isBound = currentSource !== "none" && Boolean(info?.mediaAssetUri ?? unit.mediaAssetUri);
 
@@ -425,32 +427,34 @@ export function MediaAssetBindModal({
           )}
         </div>
 
-        {/* Mode Switcher */}
-        <div className="mt-4 flex gap-1.5 rounded-full bg-[var(--m3-surface-high)] p-1 text-xs">
-          {(
-            [
-              ["upload", "Upload / Drop File", Upload],
-              ["stream", "Stream URL", Link2],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setTab(id);
-                setError(null);
-              }}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
-                tab === id
-                  ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                  : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Mode Switcher (Stream URL hidden for Reading works since EPUB/Manga readers require local or managed archives) */}
+        {!isReadingWork && (
+          <div className="mt-4 flex gap-1.5 rounded-full bg-[var(--m3-surface-high)] p-1 text-xs">
+            {(
+              [
+                ["upload", "Upload / Drop File", Upload],
+                ["stream", "Stream URL", Link2],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  setError(null);
+                }}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
+                  activeTab === id
+                    ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                    : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {error && (
           <div className="mt-3 rounded-xl bg-[var(--m3-error)]/15 px-3 py-2 text-xs text-[var(--m3-error)]">
@@ -459,7 +463,7 @@ export function MediaAssetBindModal({
         )}
 
         {/* Tab Body */}
-        {tab === "upload" && (
+        {activeTab === "upload" && (
           <div className="mt-4">
             <div
               onDragOver={(e) => {
@@ -485,7 +489,9 @@ export function MediaAssetBindModal({
               <p className="mt-2 text-sm font-semibold text-[var(--m3-on-surface)]">
                 {busy
                   ? "Hashing & storing into content-addressed vault..."
-                  : "Drop an EPUB, Manga CBZ/PDF, Video, or Audio file here"}
+                  : isReadingWork
+                    ? "Drop an EPUB novel or Manga CBZ/ZIP/.mokuro file here"
+                    : "Drop an EPUB, Manga CBZ, Video, or Audio file here"}
               </p>
               <p className="mt-1 text-xs text-[var(--m3-on-surface-variant)]">
                 {services.kind !== "web"
@@ -517,7 +523,11 @@ export function MediaAssetBindModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".epub,.cbz,.cbr,.zip,.pdf,.mokuro,.mp4,.m4v,.mkv,.webm,.avi,.mov,.mp3,.m4a,.m4b,.flac,.ogg,.opus,.wav,.aac"
+                accept={
+                  isReadingWork
+                    ? ".epub,.cbz,.zip,.mokuro"
+                    : ".epub,.cbz,.cbr,.zip,.pdf,.mokuro,.mp4,.m4v,.mkv,.webm,.avi,.mov,.mp3,.m4a,.m4b,.flac,.ogg,.opus,.wav,.aac"
+                }
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -531,7 +541,7 @@ export function MediaAssetBindModal({
           </div>
         )}
 
-        {tab === "stream" && (
+        {activeTab === "stream" && (
           <form onSubmit={handleBindStream} className="mt-4 space-y-3">
             <div>
               <label className="block text-xs font-medium text-[var(--m3-on-surface-variant)]">
@@ -548,14 +558,7 @@ export function MediaAssetBindModal({
                 Remote stream URLs sync directly across all your devices via Milestone 5 sync snapshots.
               </p>
             </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full border border-[var(--m3-outline-variant)] px-4 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
+            <div className="flex justify-end">
               <button
                 type="submit"
                 disabled={busy}

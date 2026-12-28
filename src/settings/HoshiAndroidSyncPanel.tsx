@@ -54,7 +54,11 @@ function triggerDownload(blob: Blob, filename: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => {
+    if (typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(url);
+    }
+  }, 1000);
 }
 
 const TARGET_OPTIONS: Array<{
@@ -75,8 +79,15 @@ export function HoshiAndroidSyncPanel({
   const isWeb = services.kind === "web";
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
   const [cfg, setCfg] = useState<HoshiAndroidConfig | null>(null);
+  const cfgRef = useRef<HoshiAndroidConfig | null>(null);
+  cfgRef.current = cfg;
+
   const [folderDraft, setFolderDraft] = useState("");
+  const folderDraftRef = useRef("");
+  folderDraftRef.current = folderDraft;
+
   const [saving, setSaving] = useState(false);
+  const [pickingFolder, setPickingFolder] = useState(false);
   const [busy, setBusy] = useState<"preview" | "sync" | "export" | "import" | null>(null);
   const [stagedArchive, setStagedArchive] = useState<{
     fileName: string;
@@ -86,6 +97,7 @@ export function HoshiAndroidSyncPanel({
   const [report, setReport] = useState<HoshiAndroidSyncReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const saveSeqRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,7 +105,9 @@ export function HoshiAndroidSyncPanel({
       .getHoshiAndroidConfig()
       .then((loaded) => {
         if (!cancelled) {
+          cfgRef.current = loaded;
           setCfg(loaded);
+          folderDraftRef.current = loaded.localFolderPath;
           setFolderDraft(loaded.localFolderPath);
         }
       })
@@ -111,29 +125,73 @@ export function HoshiAndroidSyncPanel({
     return null;
   }
 
-  const persistConfig = async (overrides: Partial<HoshiAndroidConfig> = {}) => {
+  const persistConfig = async (
+    overrides: Partial<HoshiAndroidConfig> = {},
+    options?: { showSavedNotice?: boolean },
+  ) => {
+    const base = cfgRef.current;
+    if (!base) return;
+    const nextPayload = {
+      targetKind: overrides.targetKind ?? base.targetKind,
+      direction: overrides.direction ?? base.direction,
+      localFolderPath: overrides.localFolderPath ?? folderDraftRef.current,
+      importSessions: overrides.importSessions ?? base.importSessions,
+      exportSessions: overrides.exportSessions ?? base.exportSessions,
+    };
+    const optimistic: HoshiAndroidConfig = {
+      ...base,
+      ...nextPayload,
+    };
+    cfgRef.current = optimistic;
+    setCfg(optimistic);
+    if (overrides.localFolderPath !== undefined) {
+      folderDraftRef.current = overrides.localFolderPath;
+      setFolderDraft(overrides.localFolderPath);
+    }
+
+    const seq = ++saveSeqRef.current;
     setSaving(true);
     setError(null);
-    setNotice(null);
+    if (options?.showSavedNotice) {
+      setNotice(null);
+    }
     try {
-      const saved = await services.updateHoshiAndroidConfig({
-        targetKind: overrides.targetKind ?? cfg.targetKind,
-        direction: overrides.direction ?? cfg.direction,
-        localFolderPath: overrides.localFolderPath ?? folderDraft,
-        importSessions: overrides.importSessions ?? cfg.importSessions,
-        exportSessions: overrides.exportSessions ?? cfg.exportSessions,
-      });
-      setCfg(saved);
-      setFolderDraft(saved.localFolderPath);
-      setNotice("Hoshi settings saved.");
+      const saved = await services.updateHoshiAndroidConfig(nextPayload);
+      if (seq === saveSeqRef.current) {
+        cfgRef.current = saved;
+        setCfg(saved);
+        folderDraftRef.current = saved.localFolderPath;
+        setFolderDraft(saved.localFolderPath);
+        if (options?.showSavedNotice) {
+          setNotice("Hoshi settings saved.");
+        }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (seq === saveSeqRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setSaving(false);
+      if (seq === saveSeqRef.current) {
+        setSaving(false);
+      }
     }
   };
 
+  const commitFolderDraft = async (rawPath: string) => {
+    const trimmed = rawPath.trim();
+    folderDraftRef.current = trimmed;
+    setFolderDraft(trimmed);
+    if (cfgRef.current && cfgRef.current.localFolderPath === trimmed) {
+      return;
+    }
+    await persistConfig(
+      { localFolderPath: trimmed },
+      { showSavedNotice: true },
+    );
+  };
+
   const handleChooseFolder = async () => {
+    setPickingFolder(true);
     setError(null);
     setNotice(null);
     try {
@@ -141,10 +199,15 @@ export function HoshiAndroidSyncPanel({
         "Select Hoshi Reader Sync Folder",
       );
       if (picked && picked.trim().length > 0) {
-        await persistConfig({ localFolderPath: picked.trim() });
+        await persistConfig(
+          { localFolderPath: picked.trim() },
+          { showSavedNotice: true },
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPickingFolder(false);
     }
   };
 
@@ -153,12 +216,20 @@ export function HoshiAndroidSyncPanel({
     setError(null);
     setNotice(null);
     try {
+      const current = cfgRef.current ?? cfg;
+      if (isWeb && current.targetKind === "local_folder") {
+        await commitFolderDraft(folderDraftRef.current);
+      }
+      const latest = cfgRef.current ?? cfg;
       const req = {
-        targetKind: cfg.targetKind,
-        direction: cfg.direction,
-        localFolderPath: cfg.targetKind === "local_folder" ? folderDraft : undefined,
-        importSessions: cfg.importSessions,
-        exportSessions: cfg.exportSessions,
+        targetKind: latest.targetKind,
+        direction: latest.direction,
+        localFolderPath:
+          latest.targetKind === "local_folder"
+            ? folderDraftRef.current
+            : undefined,
+        importSessions: latest.importSessions,
+        exportSessions: latest.exportSessions,
       };
       const res =
         mode === "preview"
@@ -166,7 +237,9 @@ export function HoshiAndroidSyncPanel({
           : await services.runHoshiAndroidSync(req);
       setReport(res);
       if (mode === "sync") {
-        setCfg((prev) => (prev ? { ...prev, lastSyncAtMs: res.syncedAtMs } : prev));
+        setCfg((prev) =>
+          prev ? { ...prev, lastSyncAtMs: res.syncedAtMs } : prev,
+        );
         setNotice(
           `Synced ${res.matchedBooks} matched book(s) (${res.unitsUpdated} unit update(s), ${res.remoteBooksWritten} remote write(s)).`,
         );
@@ -205,11 +278,12 @@ export function HoshiAndroidSyncPanel({
     setError(null);
     setNotice(null);
     try {
+      const latest = cfgRef.current ?? cfg;
       const res = await services.importHoshiAndroidArchive({
         fileName: stagedArchive.fileName,
         base64Bytes: stagedArchive.base64Bytes,
         dryRun,
-        importSessions: cfg.importSessions,
+        importSessions: latest.importSessions,
       });
       setReport(res);
       if (!dryRun) {
@@ -234,8 +308,9 @@ export function HoshiAndroidSyncPanel({
     setError(null);
     setNotice(null);
     try {
+      const latest = cfgRef.current ?? cfg;
       const res = await services.exportHoshiAndroidArchive({
-        includeSessions: cfg.exportSessions,
+        includeSessions: latest.exportSessions,
       });
       const blob = base64ToBlob(res.base64Zip, "application/zip");
       triggerDownload(blob, res.filename);
@@ -259,15 +334,16 @@ export function HoshiAndroidSyncPanel({
           <BookOpen className="h-4 w-4 text-[var(--accent)]" />
           Hoshi Reader (Android)
         </div>
-        {cfg.lastSyncAtMs && (
-          <span className="text-[10px] text-[var(--text-secondary)]">
-            Last sync: {new Date(cfg.lastSyncAtMs).toLocaleString()}
-          </span>
-        )}
+        <div className="flex items-center gap-2 text-[10px] text-[var(--text-secondary)]">
+          {saving && <span>Saving…</span>}
+          {cfg.lastSyncAtMs && (
+            <span>Last sync: {new Date(cfg.lastSyncAtMs).toLocaleString()}</span>
+          )}
+        </div>
       </div>
 
       <p className="text-[11px] text-[var(--text-secondary)]">
-        Sync reading progress with Hoshi Reader on Android.
+        Sync reading progress with Hoshi Reader on Android. Changes save automatically.
       </p>
 
       {/* Target selector */}
@@ -285,10 +361,10 @@ export function HoshiAndroidSyncPanel({
               type="button"
               aria-pressed={active}
               onClick={() => {
-                setCfg({ ...cfg, targetKind: opt.id });
                 setReport(null);
                 setError(null);
                 setNotice(null);
+                void persistConfig({ targetKind: opt.id });
               }}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium transition cursor-pointer ${
                 active
@@ -312,7 +388,9 @@ export function HoshiAndroidSyncPanel({
           <select
             value={cfg.direction}
             onChange={(e) =>
-              setCfg({ ...cfg, direction: e.target.value as HoshiSyncDirection })
+              void persistConfig({
+                direction: e.target.value as HoshiSyncDirection,
+              })
             }
             className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)]"
           >
@@ -328,7 +406,7 @@ export function HoshiAndroidSyncPanel({
               type="checkbox"
               checked={cfg.importSessions}
               onChange={(e) =>
-                setCfg({ ...cfg, importSessions: e.target.checked })
+                void persistConfig({ importSessions: e.target.checked })
               }
               className="accent-[var(--accent)]"
             />
@@ -339,7 +417,7 @@ export function HoshiAndroidSyncPanel({
               type="checkbox"
               checked={cfg.exportSessions}
               onChange={(e) =>
-                setCfg({ ...cfg, exportSessions: e.target.checked })
+                void persistConfig({ exportSessions: e.target.checked })
               }
               className="accent-[var(--accent)]"
             />
@@ -410,6 +488,13 @@ export function HoshiAndroidSyncPanel({
                 type="text"
                 value={folderDraft}
                 onChange={(e) => setFolderDraft(e.target.value)}
+                onBlur={() => void commitFolderDraft(folderDraft)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitFolderDraft(folderDraft);
+                  }
+                }}
                 placeholder={examplePath({
                   unix: "/home/user/Sync/Hoshi Reader",
                   windows: "C:\\Users\\you\\Sync\\Hoshi Reader",
@@ -438,11 +523,11 @@ export function HoshiAndroidSyncPanel({
                 </div>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={pickingFolder}
                   onClick={() => void handleChooseFolder()}
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer"
                 >
-                  {saving ? (
+                  {pickingFolder ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <FolderOpen className="h-3.5 w-3.5" />
@@ -453,15 +538,6 @@ export function HoshiAndroidSyncPanel({
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void persistConfig()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer"
-            >
-              {saving && <Loader2 className="h-3 w-3 animate-spin" />}
-              Save
-            </button>
             <button
               type="button"
               disabled={busy !== null}
@@ -546,7 +622,10 @@ export function HoshiAndroidSyncPanel({
           </div>
           {stagedArchive && (
             <div className="text-[11px] text-[var(--text-secondary)]">
-              Ready: <span className="font-mono text-[var(--text-primary)]">{stagedArchive.fileName}</span>{" "}
+              Ready:{" "}
+              <span className="font-mono text-[var(--text-primary)]">
+                {stagedArchive.fileName}
+              </span>{" "}
               ({(stagedArchive.sizeBytes / 1024).toFixed(1)} KB)
             </div>
           )}

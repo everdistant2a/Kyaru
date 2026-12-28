@@ -1286,9 +1286,10 @@ export function EpubImportModal({
           </div>
             <button
               type="button"
+              disabled={importing}
               onClick={onClose}
               aria-label="Close import modal"
-              className="rounded-full p-2 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+              className="rounded-full p-2 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1458,6 +1459,11 @@ export function EpubImportModal({
                 </>
               )}
             </div>
+            <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
+              {isMangaMode
+                ? "Original archive files remain untouched on disk."
+                : "Original EPUB files remain untouched on disk."}
+            </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
@@ -2010,87 +2016,69 @@ export function EpubImportModal({
           )}
         </div>
 
-        {/* Footer */}
-        {!(!isMangaMode && novelSourceTab === "webnovel") && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--m3-outline-variant)] px-6 py-4">
-            <div className="text-xs text-[var(--m3-on-surface-variant)]">
-              {isMangaMode && mangaSourceTab === "catalog"
-                ? "Browse the Mokuro catalog or paste a catalog / .cbz URL to download offline."
-                : items.length === 0
-                  ? isMangaMode
-                    ? "Original archive files remain untouched on disk"
-                    : "Original EPUB files remain untouched on disk"
-                  : `${doneCount}/${items.length} imported · ${pendingCount} pending`}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={importing}
-                onClick={onClose}
-                className="rounded-full bg-[var(--m3-surface-high)] px-4 py-2 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-              >
-                {isMangaMode && mangaSourceTab === "catalog"
-                  ? "Close"
-                  : doneCount > 0 && pendingCount === 0
-                    ? "Done"
-                    : "Cancel"}
-              </button>
+        {/* Footer (shown only when local import items are queued; dismissal is standardized on header X) */}
+        {(!isMangaMode ? novelSourceTab === "local" : mangaSourceTab === "local") &&
+          items.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--m3-outline-variant)] px-6 py-4">
+              <div className="text-xs text-[var(--m3-on-surface-variant)]">
+                {`${doneCount}/${items.length} imported · ${pendingCount} pending`}
+              </div>
+              <div className="flex items-center gap-2">
+                {singleDoneResult && onOpenReader && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenReader(
+                        singleDoneResult.work.work.uid,
+                        singleDoneResult.unit.uid,
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Open in Reader
+                  </button>
+                )}
 
-              {(!isMangaMode || mangaSourceTab === "local") && singleDoneResult && onOpenReader && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenReader(
-                      singleDoneResult.work.work.uid,
-                      singleDoneResult.unit.uid,
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
-                >
-                  <BookOpen className="h-3.5 w-3.5" />
-                  Open in Reader
-                </button>
-              )}
-
-              {(!isMangaMode || mangaSourceTab === "local") && pendingCount > 0 && (
-                <>
-                  {items.length === 1 && onOpenReader && (
+                {pendingCount > 0 && (
+                  <>
+                    {items.length === 1 && onOpenReader && (
+                      <button
+                        type="button"
+                        disabled={importing || inspecting}
+                        onClick={() => void runImport(true)}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-secondary-container)] px-4 py-2 text-xs font-semibold text-[var(--m3-on-secondary-container)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                        Import &amp; Read
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={importing || inspecting}
-                      onClick={() => void runImport(true)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-secondary-container)] px-4 py-2 text-xs font-semibold text-[var(--m3-on-secondary-container)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      onClick={() => void runImport(false)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                     >
-                      <BookOpen className="h-3.5 w-3.5" />
-                      Import &amp; Read
+                      {importing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5" />
+                      )}
+                      {pendingCount === 1
+                        ? isMangaMode
+                          ? "Import Manga"
+                          : "Import Novel"
+                        : isMangaMode
+                          ? `Import ${pendingCount} Volumes`
+                          : isGrouped
+                            ? `Import ${pendingCount} Books to Bookshelf`
+                            : `Import ${pendingCount} Novels`}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={importing || inspecting}
-                    onClick={() => void runImport(false)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    {importing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Upload className="h-3.5 w-3.5" />
-                    )}
-                    {pendingCount === 1
-                      ? isMangaMode
-                        ? "Import Manga"
-                        : "Import Novel"
-                      : isMangaMode
-                        ? `Import ${pendingCount} Volumes`
-                        : isGrouped
-                          ? `Import ${pendingCount} Books to Bookshelf`
-                          : `Import ${pendingCount} Novels`}
-                  </button>
-                </>
-              )}
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
       </div>
     </div>
   );

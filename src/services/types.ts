@@ -333,6 +333,8 @@ export interface DashboardFilterRequest {
   subcategory?: string | null;
 }
 
+export type GsmSyncFrequency = "realtime" | "5m" | "15m" | "manual";
+
 export interface TelemetryConfig {
   dayRolloverHour: number;
   timezoneId: string;
@@ -347,6 +349,11 @@ export interface TelemetryConfig {
   httpApiScope: "automation" | "full" | string;
   epubStripPublisherTags: boolean;
   epubCustomStripPatterns: string[];
+  gsmAutoSync: boolean;
+  gsmSyncFrequency: GsmSyncFrequency;
+  gsmExternalMedia: boolean;
+  gsmSyncCovers: boolean;
+  gsmImportedCsv: boolean;
 }
 
 export interface HttpServerStatus {

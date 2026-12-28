@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   FileUp,
@@ -20,8 +19,13 @@ import type {
   MediaAssetInfo,
   Unit,
 } from "../../services/types";
-import { KYARU_THEMES } from "../../theme/colorEngine";
-import { HoshiModalBottomSheet } from "../epub/HoshiEpubPanels";
+import {
+  HoshiModalBottomSheet,
+  KvRow,
+  KyaruThemeCards,
+  SegmentedRow,
+  SwitchRow,
+} from "../epub/HoshiEpubPanels";
 import type { KyaruReaderTheme } from "../progress";
 import type {
   MangaPageMode,
@@ -111,154 +115,6 @@ export function saveMangaChromePrefs(prefs: MangaChromePreferences): void {
   } catch {
     // Ignore quota/private mode failures
   }
-}
-
-function SwitchRow({
-  label,
-  sub,
-  checked,
-  onToggle,
-}: {
-  label: string;
-  sub?: string;
-  checked: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-      <div className="min-w-0">
-        <div className="text-xs font-medium text-[var(--m3-on-surface)]">
-          {label}
-        </div>
-        {sub && (
-          <div className="mt-0.5 text-xs text-[var(--m3-on-surface-variant)]">
-            {sub}
-          </div>
-        )}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        onClick={onToggle}
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition cursor-pointer ${
-          checked
-            ? "border-[var(--m3-primary)] bg-[var(--m3-primary)]"
-            : "border-[var(--m3-outline-variant)] bg-[var(--m3-surface-high)]"
-        }`}
-      >
-        <span
-          className={`block h-4 w-4 rounded-full transition-transform ${
-            checked
-              ? "translate-x-5 bg-[var(--m3-on-primary)]"
-              : "translate-x-0 bg-[var(--m3-on-surface-variant)]"
-          }`}
-        />
-      </button>
-    </div>
-  );
-}
-
-function SegmentedRow<T extends string>({
-  options,
-  value,
-  onChange,
-}: {
-  options: Array<{ id: T; label: string }>;
-  value: T;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <div className="flex items-center gap-0.5 rounded-full border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-high)] p-0.5">
-      {options.map((opt) => {
-        const active = opt.id === value;
-        return (
-          <button
-            key={opt.id}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(opt.id)}
-            className={`flex-1 rounded-full px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
-              active
-                ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-            }`}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function KvRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-      <span className="text-[var(--m3-on-surface-variant)]">{label}</span>
-      <span className="truncate font-mono font-semibold text-[var(--m3-on-surface)]">
-        {value}
-      </span>
-    </div>
-  );
-}
-
-function KyaruThemeCards({
-  value,
-  onChange,
-}: {
-  value: KyaruReaderTheme;
-  onChange: (theme: KyaruReaderTheme) => void;
-}) {
-  const options: Array<{ id: KyaruReaderTheme; label: string; desc: string }> = [
-    {
-      id: "kyaru-light",
-      label: "Kyaru Light",
-      desc: "Crisp light violet Material 3 surface",
-    },
-    {
-      id: "kyaru-dark",
-      label: "Kyaru Dark",
-      desc: "Deep twilight indigo Material 3 surface",
-    },
-  ];
-  return (
-    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-      {options.map((opt) => {
-        const def = KYARU_THEMES[opt.id];
-        const active = value === opt.id;
-        return (
-          <button
-            key={opt.id}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(opt.id)}
-            className={`flex flex-col gap-2 rounded-2xl border p-3.5 text-left transition cursor-pointer ${
-              active
-                ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                : "border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">{opt.label}</span>
-              {active && <Check className="h-4 w-4 shrink-0" />}
-            </div>
-            <div className="flex items-center gap-1.5">
-              {def.swatches.map((hex) => (
-                <span
-                  key={hex}
-                  className="h-3.5 w-3.5 rounded-full border border-black/15"
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
-            <span className="text-xs opacity-80">{opt.desc}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
 }
 
 /* -------------------- 1. Pages & OCR Search Sheet -------------------- */
@@ -447,6 +303,7 @@ export function MangaPagesSheet({
 export interface MangaLayoutSheetProps {
   prefs: MangaReaderPreferences;
   chromePrefs: MangaChromePreferences;
+  appMode?: "light" | "dark";
   zoomPercent: number;
   hasMokuro: boolean;
   onChangePrefs: (patch: Partial<MangaReaderPreferences>) => void;
@@ -458,6 +315,7 @@ export interface MangaLayoutSheetProps {
 export function MangaLayoutSheet({
   prefs,
   chromePrefs,
+  appMode = "dark",
   zoomPercent,
   hasMokuro,
   onChangePrefs,
@@ -465,6 +323,9 @@ export function MangaLayoutSheet({
   onChangeZoomPercent,
   onClose,
 }: MangaLayoutSheetProps) {
+  const matchedTheme: KyaruReaderTheme =
+    appMode === "light" ? "kyaru-light" : "kyaru-dark";
+
   return (
     <HoshiModalBottomSheet title="Layout & Mokuro" onClose={onClose}>
       <div className="space-y-3 rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] p-3.5">
@@ -614,6 +475,24 @@ export function MangaLayoutSheet({
         </div>
       </div>
 
+      <div className="space-y-2.5 rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] p-3.5">
+        <div className="text-xs font-semibold text-[var(--m3-on-surface)]">
+          Reader Theme
+        </div>
+        <KyaruThemeCards
+          value={prefs.readerTheme}
+          onChange={(readerTheme) => onChangePrefs({ readerTheme })}
+        />
+        <button
+          type="button"
+          onClick={() => onChangePrefs({ readerTheme: matchedTheme })}
+          className="w-full rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] px-4 py-2 text-xs font-semibold text-[var(--m3-primary)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+        >
+          Match Main App Theme (
+          {matchedTheme === "kyaru-light" ? "Kyaru Light" : "Kyaru Dark"})
+        </button>
+      </div>
+
       <div className="divide-y divide-[var(--m3-outline-variant)] overflow-hidden rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)]">
         <SwitchRow
           label="Show Volume Title"
@@ -660,39 +539,6 @@ export function MangaLayoutSheet({
           }
         />
       </div>
-    </HoshiModalBottomSheet>
-  );
-}
-
-/* -------------------- 3. Display Sheet -------------------- */
-
-export interface MangaDisplaySheetProps {
-  readerTheme: KyaruReaderTheme;
-  appMode: "light" | "dark";
-  onChangeTheme: (theme: KyaruReaderTheme) => void;
-  onClose: () => void;
-}
-
-export function MangaDisplaySheet({
-  readerTheme,
-  appMode,
-  onChangeTheme,
-  onClose,
-}: MangaDisplaySheetProps) {
-  const matchedTheme: KyaruReaderTheme =
-    appMode === "light" ? "kyaru-light" : "kyaru-dark";
-
-  return (
-    <HoshiModalBottomSheet title="Display" onClose={onClose}>
-      <KyaruThemeCards value={readerTheme} onChange={onChangeTheme} />
-      <button
-        type="button"
-        onClick={() => onChangeTheme(matchedTheme)}
-        className="w-full rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--m3-primary)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-      >
-        Match Main App Theme (
-        {matchedTheme === "kyaru-light" ? "Kyaru Light" : "Kyaru Dark"})
-      </button>
     </HoshiModalBottomSheet>
   );
 }

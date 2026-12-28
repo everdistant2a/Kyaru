@@ -610,24 +610,14 @@ export function MpvPluginsSettingsPanel({
           data-testid="mpv-script-opt-editor"
           className="rounded-2xl border border-[var(--m3-primary)]/40 bg-[var(--m3-surface-low)] p-4 space-y-3"
         >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h4 className="font-mono text-xs font-semibold text-[var(--m3-on-surface)]">
-                {editingOpt.name}.conf
-              </h4>
-              <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                One <span className="font-mono">key=value</span> per line, no
-                spaces around <span className="font-mono">=</span>.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setEditingOpt(null)}
-              aria-label="Close config editor"
-              className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+          <div>
+            <h4 className="font-mono text-xs font-semibold text-[var(--m3-on-surface)]">
+              {editingOpt.name}.conf
+            </h4>
+            <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
+              One <span className="font-mono">key=value</span> per line, no
+              spaces around <span className="font-mono">=</span>.
+            </p>
           </div>
           <textarea
             aria-label={`${editingOpt.name}.conf`}

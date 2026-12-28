@@ -30,6 +30,7 @@ interface StatsViewProps {
   onSubTabChange: (tab: StatsTabId) => void;
   liveStats?: LiveStatsSnapshot | null;
   onJumpToActiveWork?: () => void;
+  onOpenAnkiSettings?: () => void;
   onTitleChange?: (label: string) => void;
   externalOpenWorkUid?: string | null;
   onExternalWorkHandled?: () => void;
@@ -66,6 +67,7 @@ export function StatsView({
   onSubTabChange,
   liveStats = null,
   onJumpToActiveWork,
+  onOpenAnkiSettings,
   onTitleChange,
   externalOpenWorkUid = null,
   onExternalWorkHandled,
@@ -85,16 +87,6 @@ export function StatsView({
   );
 
   const handleLinguisticsTabChange = (tab: LinguisticsTab) => {
-    if (
-      tab === "all" ||
-      tab === "leeches" ||
-      tab === "vocab" ||
-      tab === "kanji" ||
-      tab === "novelty"
-    ) {
-      onSubTabChange("vocab");
-      return;
-    }
     onSubTabChange(tab);
   };
 
@@ -125,7 +117,7 @@ export function StatsView({
               {currentTab.heading}
             </h1>
 
-            {hasActiveSession && liveStats && onJumpToActiveWork && (
+            {hasActiveSession && liveStats && onJumpToActiveWork && activeSubTab !== "overview" && (
               <button
                 type="button"
                 onClick={onJumpToActiveWork}
@@ -188,13 +180,12 @@ export function StatsView({
               <DashboardView
                 services={services}
                 refreshNonce={refreshNonce}
-                embeddedInStats
+                onJumpToActiveWork={onJumpToActiveWork}
               />
             ) : activeSubTab === "goals" ? (
               <GoalsView
                 services={services}
                 refreshNonce={refreshNonce}
-                embeddedInStats
               />
             ) : (
               <LinguisticsView
@@ -204,7 +195,7 @@ export function StatsView({
                 onSubTabChange={handleLinguisticsTabChange}
                 initialSeriesUid={pendingVocabSeriesUid}
                 onInitialSeriesHandled={() => setPendingVocabSeriesUid(null)}
-                embeddedInStats
+                onOpenAnkiSettings={onOpenAnkiSettings}
               />
             )}
           </div>

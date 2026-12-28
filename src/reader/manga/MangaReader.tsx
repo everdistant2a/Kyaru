@@ -12,13 +12,9 @@ import { DictionaryPopup } from "../../dictionary/DictionaryPopup";
 import {
   ArrowLeft,
   BarChart3,
-  Check,
-  Copy,
   FolderOpen,
   LayoutGrid,
   MoreHorizontal,
-  Palette,
-  Send,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -47,7 +43,6 @@ import {
 } from "./mangaLayoutEngine";
 import {
   loadMangaChromePrefs,
-  MangaDisplaySheet,
   MangaLayoutSheet,
   MangaMediaSheet,
   MangaPagesSheet,
@@ -88,7 +83,6 @@ type ActiveSheet =
   | "none"
   | "pages"
   | "layout"
-  | "display"
   | "statistics"
   | "media";
 
@@ -204,7 +198,6 @@ export function MangaReader({
     null,
   );
   const lookupStartMsRef = useRef<number | null>(null);
-  const [copiedLookup, setCopiedLookup] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -520,7 +513,6 @@ export function MangaReader({
       }
       lookupStartMsRef.current = Date.now();
       setLookupBanner(trigger);
-      setCopiedLookup(false);
     },
     [services, workUid],
   );
@@ -547,34 +539,6 @@ export function MangaReader({
     }
     setLookupBanner(null);
   }, [lookupBanner, services, unit.uid, workCategory, workUid]);
-
-  const handleLogLookupLine = useCallback(() => {
-    if (!lookupBanner) return;
-    const text = lookupBanner.sentence.trim();
-    if (!text) return;
-    void services
-      .ingestReadingEvents([
-        {
-          workUid,
-          unitUid: unit.uid,
-          category: workCategory,
-          subcategory: workSubcategory,
-          rawText: text,
-          pagesDelta: 0,
-          source: "kyaru:manga",
-          externalLineId: `${unit.uid}:p${lookupBanner.pageIndex}:b${lookupBanner.blockIndex}:manual`,
-        },
-      ])
-      .then((snap) => onLiveStatsRef.current(snap))
-      .catch(() => {});
-  }, [
-    lookupBanner,
-    services,
-    unit.uid,
-    workCategory,
-    workSubcategory,
-    workUid,
-  ]);
 
   // Track active page while scrolling in long-strip mode
   useEffect(() => {
@@ -866,7 +830,6 @@ export function MangaReader({
   }> = [
     { id: "pages", label: "Pages & Search", icon: LayoutGrid, pagesTab: "pages" },
     { id: "layout", label: "Layout & Mokuro", icon: SlidersHorizontal },
-    { id: "display", label: "Display", icon: Palette },
     { id: "statistics", label: "Statistics", icon: BarChart3 },
     { id: "media", label: "Media & Sidecar", icon: FolderOpen },
   ];
@@ -1066,32 +1029,14 @@ export function MangaReader({
                 <div className="min-w-0 text-base font-bold leading-snug text-[var(--m3-on-surface)]">
                   {lookupBanner.word}
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(lookupBanner.word);
-                      setCopiedLookup(true);
-                      window.setTimeout(() => setCopiedLookup(false), 1200);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2.5 py-1 text-xs font-semibold text-[var(--m3-on-surface)] cursor-pointer"
-                  >
-                    {copiedLookup ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    Copy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={dismissLookup}
-                    aria-label="Dismiss lookup"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={dismissLookup}
+                  aria-label="Dismiss lookup"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
               <p className="rounded-xl bg-[var(--m3-surface)] p-2.5 text-xs leading-relaxed text-[var(--m3-on-surface-variant)]">
                 {lookupBanner.sentence}
@@ -1111,19 +1056,6 @@ export function MangaReader({
                   onClose={dismissLookup}
                 />
               )}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleLogLookupLine();
-                    dismissLookup();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-primary-container)] cursor-pointer"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  Log Line
-                </button>
-              </div>
             </div>
           </>
         )}
@@ -1252,6 +1184,7 @@ export function MangaReader({
         <MangaLayoutSheet
           prefs={prefs}
           chromePrefs={chromePrefs}
+          appMode={appThemeMode}
           zoomPercent={zoomPercent}
           hasMokuro={Boolean(manifest?.hasMokuro)}
           onChangePrefs={updatePrefs}
@@ -1261,15 +1194,6 @@ export function MangaReader({
             setZoomPercent(clamped);
             if (clamped <= 100) setPan({ x: 0, y: 0 });
           }}
-          onClose={() => setActiveSheet("none")}
-        />
-      )}
-
-      {activeSheet === "display" && (
-        <MangaDisplaySheet
-          readerTheme={prefs.readerTheme}
-          appMode={appThemeMode}
-          onChangeTheme={(readerTheme) => updatePrefs({ readerTheme })}
           onClose={() => setActiveSheet("none")}
         />
       )}

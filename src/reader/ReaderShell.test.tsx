@@ -83,11 +83,9 @@ describe("ReaderShell audio stream resolution", () => {
       expect(audio?.getAttribute("src")).toBe(resolvedUrl);
     });
 
-    // Diagnostics mask the per-process loopback token
-    expect(
-      screen.getByText(`http://127.0.0.1:43210/stream/•••/unit/${audioUnit.uid}`),
-    ).toBeTruthy();
+    // Loopback token is never leaked in visible text and legacy telemetry/diagnostics drawer is gone
     expect(document.body.textContent).not.toContain(secretToken);
+    expect(screen.queryByText(/Emit Live Telemetry Event/i)).toBeNull();
   });
 
   it("displays an error banner and omits <audio> when resolveUnitVideoStream rejects", async () => {
@@ -310,5 +308,52 @@ describe("ReaderShell audio stream resolution", () => {
         615,
       );
     });
+  });
+
+  it("mounts VideoPlayer for LAN-redacted video units where mediaAssetUri is null but assetInfo.exists is true", async () => {
+    const base = createMockServices();
+    const detail = await base.getWorkDetail("work-frieren");
+    const redactedUnits = detail.units.map((u) =>
+      u.uid === "unit-fr-2" ? { ...u, mediaAssetUri: null } : u,
+    );
+    const resolveUnitVideoStream = vi.fn().mockResolvedValue({
+      unitUid: "unit-fr-2",
+      streamUrl: "/api/v1/units/unit-fr-2/media",
+      isExternal: false,
+    });
+    const services: AppServices = {
+      ...base,
+      kind: "web",
+      getWorkDetail: vi.fn().mockResolvedValue({ ...detail, units: redactedUnits }),
+      inspectUnitMediaAsset: vi.fn().mockResolvedValue({
+        unitUid: "unit-fr-2",
+        workUid: "work-frieren",
+        sourceKind: "local_path",
+        mediaAssetUri: null,
+        mediaAssetSha256: null,
+        assetKind: "video",
+        mimeType: "video/mp4",
+        fileName: "frieren_02.mp4",
+        sizeBytes: 256 * 1024 * 1024,
+        exists: true,
+      }),
+      resolveUnitVideoStream,
+    };
+
+    const { container } = render(
+      <ReaderShell
+        services={services}
+        workUid="work-frieren"
+        unitUid="unit-fr-2"
+        onClose={vi.fn()}
+        onSelectUnit={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-native-video-cutout="true"]')).toBeTruthy();
+      expect(resolveUnitVideoStream).toHaveBeenCalledWith("unit-fr-2");
+    });
+    expect(screen.queryByText(/Telemetry & Tools/i)).toBeNull();
   });
 });

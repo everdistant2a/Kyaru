@@ -32,17 +32,10 @@ interface LinguisticsViewProps {
   onSubTabChange?: (tab: LinguisticsTab) => void;
   initialSeriesUid?: string | null;
   onInitialSeriesHandled?: () => void;
-  embeddedInStats?: boolean;
+  onOpenAnkiSettings?: () => void;
 }
 
-export type LinguisticsTab =
-  | "all"
-  | "vocab"
-  | "sentences"
-  | "leeches"
-  | "kanji"
-  | "novelty"
-  | "anki";
+export type LinguisticsTab = "vocab" | "sentences" | "anki";
 
 interface LinguisticsSectionScope {
   needsSnapshot: boolean;
@@ -111,16 +104,6 @@ function getSectionScope(tab: LinguisticsTab): LinguisticsSectionScope {
         includeAnki: false,
         includeLookupDensity: false,
       };
-    case "vocab":
-      return {
-        needsSnapshot: true,
-        needsComprehension: true,
-        includeKanji: true,
-        includeNovelty: true,
-        includeMining: true,
-        includeAnki: false,
-        includeLookupDensity: true,
-      };
     case "anki":
       return {
         needsSnapshot: true,
@@ -131,36 +114,7 @@ function getSectionScope(tab: LinguisticsTab): LinguisticsSectionScope {
         includeAnki: true,
         includeLookupDensity: false,
       };
-    case "leeches":
-      return {
-        needsSnapshot: true,
-        needsComprehension: false,
-        includeKanji: false,
-        includeNovelty: false,
-        includeMining: true,
-        includeAnki: false,
-        includeLookupDensity: false,
-      };
-    case "kanji":
-      return {
-        needsSnapshot: true,
-        needsComprehension: false,
-        includeKanji: true,
-        includeNovelty: false,
-        includeMining: false,
-        includeAnki: false,
-        includeLookupDensity: false,
-      };
-    case "novelty":
-      return {
-        needsSnapshot: true,
-        needsComprehension: false,
-        includeKanji: false,
-        includeNovelty: true,
-        includeMining: false,
-        includeAnki: false,
-        includeLookupDensity: true,
-      };
+    case "vocab":
     default:
       return {
         needsSnapshot: true,
@@ -168,7 +122,7 @@ function getSectionScope(tab: LinguisticsTab): LinguisticsSectionScope {
         includeKanji: true,
         includeNovelty: true,
         includeMining: true,
-        includeAnki: true,
+        includeAnki: false,
         includeLookupDensity: true,
       };
   }
@@ -182,17 +136,10 @@ function buildSnapshotCacheKey(
   bucketChars: number,
 ): string {
   const scopeKey = seriesUid ? `series:${seriesUid}` : workUid;
-  switch (tab) {
-    case "anki":
-    case "kanji":
-      return `${tab}|${scopeKey}`;
-    case "leeches":
-      return `${tab}|${scopeKey}|${minLookups}`;
-    case "novelty":
-      return `${tab}|${scopeKey}|${bucketChars}`;
-    default:
-      return `${tab}|${scopeKey}|${minLookups}|${bucketChars}`;
+  if (tab === "anki") {
+    return `${tab}|${scopeKey}`;
   }
+  return `${tab}|${scopeKey}|${minLookups}|${bucketChars}`;
 }
 
 function buildComprehensionCacheKey(
@@ -209,11 +156,11 @@ export function LinguisticsView({
   onSubTabChange,
   initialSeriesUid = null,
   onInitialSeriesHandled,
-  embeddedInStats = false,
+  onOpenAnkiSettings,
 }: LinguisticsViewProps) {
   const cache = getLinguisticsCache(services, refreshNonce);
 
-  const [subTab, setSubTab] = useState<LinguisticsTab>("all");
+  const [subTab, setSubTab] = useState<LinguisticsTab>("vocab");
   const effectiveSubTab = activeSubTab ?? subTab;
   const setEffectiveSubTab = useCallback(
     (nextTab: LinguisticsTab) => {
@@ -571,83 +518,49 @@ export function LinguisticsView({
   }
 
   return (
-    <div className={embeddedInStats ? "" : "h-full overflow-y-auto p-6"}>
-      <div className={embeddedInStats ? "space-y-6" : "mx-auto max-w-7xl space-y-6"}>
+    <div>
+      <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {embeddedInStats ? (
-            <p className="text-xs text-[var(--m3-on-surface-variant)]">
-              Full-sentence corpus, i+1 comprehension, lookup leeches, kanji Zipf grid &amp; AnkiConnect mirror
-            </p>
-          ) : (
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-                Vocabulary, Kanji &amp; Anki Intelligence
-              </h1>
-              <p className="text-xs text-[var(--m3-on-surface-variant)]">
-                Full-sentence corpus, i+1 comprehension, lookup leeches, kanji Zipf grid &amp; AnkiConnect mirror
-              </p>
-            </div>
-          )}
+          <p className="text-xs text-[var(--m3-on-surface-variant)]">
+            Full-sentence corpus, i+1 comprehension, lookup leeches, kanji Zipf grid &amp; AnkiConnect mirror
+          </p>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!embeddedInStats && (
-              <div className="m3-connected-group text-xs">
-              {(
-                [
-                  ["all", "Overview"],
-                  ["sentences", "Sentences"],
-                  ["leeches", "Leeches"],
-                  ["kanji", "Kanji Grid"],
-                  ["novelty", "Novelty"],
-                  ["anki", "Anki"],
-                ] as Array<[LinguisticsTab, string]>
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  data-active={effectiveSubTab === id}
-                  onClick={() => setEffectiveSubTab(id)}
-                  className="m3-connected-btn px-3 py-1.5 font-medium cursor-pointer"
-                >
-                  {label}
-                </button>
-              ))}
-              </div>
-            )}
-
-            <select
-              aria-label="Filter linguistics scope"
-              value={seriesUid ? `series:${seriesUid}` : workUid}
-              onChange={(e) => {
-                const raw = e.target.value;
-                if (raw.startsWith("series:")) {
-                  setWorkUid("");
-                  setSeriesUid(raw.slice("series:".length));
-                } else {
-                  setSeriesUid("");
-                  setWorkUid(raw);
-                }
-              }}
-              className="rounded-full bg-[var(--m3-surface-high)] px-3.5 py-1.5 text-xs text-[var(--m3-on-surface)] outline-none"
-            >
-              <option value="">All Works</option>
-              {seriesList.length > 0 && (
-                <optgroup label="Series">
-                  {seriesList.map((s) => (
-                    <option key={`series:${s.uid}`} value={`series:${s.uid}`}>
-                      Series: {s.title}
+            {effectiveSubTab !== "sentences" && (
+              <select
+                aria-label="Filter linguistics scope"
+                value={seriesUid ? `series:${seriesUid}` : workUid}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw.startsWith("series:")) {
+                    setWorkUid("");
+                    setSeriesUid(raw.slice("series:".length));
+                  } else {
+                    setSeriesUid("");
+                    setWorkUid(raw);
+                  }
+                }}
+                className="rounded-full bg-[var(--m3-surface-high)] px-3.5 py-1.5 text-xs text-[var(--m3-on-surface)] outline-none"
+              >
+                <option value="">All Works</option>
+                {seriesList.length > 0 && (
+                  <optgroup label="Series">
+                    {seriesList.map((s) => (
+                      <option key={`series:${s.uid}`} value={`series:${s.uid}`}>
+                        Series: {s.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Works">
+                  {works.map((w) => (
+                    <option key={w.uid} value={w.uid}>
+                      {w.title}
                     </option>
                   ))}
                 </optgroup>
-              )}
-              <optgroup label="Works">
-                {works.map((w) => (
-                  <option key={w.uid} value={w.uid}>
-                    {w.title}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+              </select>
+            )}
 
             <button
               type="button"
@@ -693,7 +606,10 @@ export function LinguisticsView({
             services={services}
             works={works}
             selectedWorkUid={workUid}
-            onSelectWorkUid={setWorkUid}
+            onSelectWorkUid={(nextUid) => {
+              setSeriesUid("");
+              setWorkUid(nextUid);
+            }}
             familiarityMinOccurrences={familiarityMinOccurrences}
             onFamiliarityChange={setFamiliarityMinOccurrences}
             deepLink={deepLink}
@@ -729,55 +645,45 @@ export function LinguisticsView({
               />
             </div>
 
-            {(effectiveSubTab === "all" || effectiveSubTab === "vocab") && (
-              <ComprehensionPanel
-                summary={activeComprehension}
-                loading={comprehensionLoading && !activeComprehension}
-                familiarityMinOccurrences={familiarityMinOccurrences}
-                onFamiliarityChange={setFamiliarityMinOccurrences}
-                onDrilldownBucket={handleDrilldownBucket}
-              />
+            {effectiveSubTab === "vocab" && (
+              <>
+                <ComprehensionPanel
+                  summary={activeComprehension}
+                  loading={comprehensionLoading && !activeComprehension}
+                  familiarityMinOccurrences={familiarityMinOccurrences}
+                  onFamiliarityChange={setFamiliarityMinOccurrences}
+                  onDrilldownBucket={handleDrilldownBucket}
+                />
+
+                <MiningCandidatesPanel
+                  services={services}
+                  candidates={activeSnapshot.miningCandidates}
+                  minLookups={minLookups}
+                  onMinLookupsChange={setMinLookups}
+                  onInspectWord={handleInspectWord}
+                />
+
+                <KanjiGridPanel
+                  services={services}
+                  workUid={workUid || null}
+                  cells={activeSnapshot.kanjiGrid}
+                  sortPreset={kanjiSort}
+                  onSortChange={setKanjiSort}
+                  onInspectKanjiSentences={handleInspectKanji}
+                  onInspectWordSentences={handleInspectWord}
+                />
+
+                <NoveltyDensityPanel
+                  noveltyCurve={activeSnapshot.noveltyCurve}
+                  lookupDensity={activeSnapshot.lookupDensity}
+                  selectedWorkCategory={selectedWorkCategory}
+                  bucketChars={bucketChars}
+                  onBucketCharsChange={setBucketChars}
+                />
+              </>
             )}
 
-            {(effectiveSubTab === "all" ||
-              effectiveSubTab === "vocab" ||
-              effectiveSubTab === "leeches") && (
-              <MiningCandidatesPanel
-                services={services}
-                candidates={activeSnapshot.miningCandidates}
-                minLookups={minLookups}
-                onMinLookupsChange={setMinLookups}
-                onInspectWord={handleInspectWord}
-              />
-            )}
-
-            {(effectiveSubTab === "all" ||
-              effectiveSubTab === "vocab" ||
-              effectiveSubTab === "kanji") && (
-              <KanjiGridPanel
-                services={services}
-                workUid={workUid || null}
-                cells={activeSnapshot.kanjiGrid}
-                sortPreset={kanjiSort}
-                onSortChange={setKanjiSort}
-                onInspectKanjiSentences={handleInspectKanji}
-                onInspectWordSentences={handleInspectWord}
-              />
-            )}
-
-            {(effectiveSubTab === "all" ||
-              effectiveSubTab === "vocab" ||
-              effectiveSubTab === "novelty") && (
-              <NoveltyDensityPanel
-                noveltyCurve={activeSnapshot.noveltyCurve}
-                lookupDensity={activeSnapshot.lookupDensity}
-                selectedWorkCategory={selectedWorkCategory}
-                bucketChars={bucketChars}
-                onBucketCharsChange={setBucketChars}
-              />
-            )}
-
-            {(effectiveSubTab === "all" || effectiveSubTab === "anki") && (
+            {effectiveSubTab === "anki" && (
               <AnkiAnalyticsPanel
                 services={services}
                 totalRetention={activeSnapshot.ankiTotalRetention}
@@ -786,11 +692,12 @@ export function LinguisticsView({
                 retentionByTag={activeSnapshot.ankiRetentionByTag}
                 onSynced={() => handleCorpusChanged(false)}
                 onInspectWord={handleInspectWord}
+                onOpenAnkiSettings={onOpenAnkiSettings}
               />
             )}
           </>
         )}
-      </div>
+    </div>
 
       <SentenceContextDrawer
         services={services}

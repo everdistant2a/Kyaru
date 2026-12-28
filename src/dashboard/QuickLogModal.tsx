@@ -132,24 +132,36 @@ export function QuickLogModal({
             </div>
           )}
 
-          <label className="block">
-            <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-              Work
-            </span>
-            <select
-              value={workUid}
-              onChange={(e) => setWorkUid(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-            >
-              {works.length === 0 && <option value="">No works in library</option>}
-              {works.map((w) => (
-                <option key={w.uid} value={w.uid}>
-                  {w.title}
-                  {w.variant ? ` (${w.variant})` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
+          {works.length === 1 && defaultWork ? (
+            <div>
+              <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                Work
+              </span>
+              <div className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm font-medium text-[var(--text-primary)]">
+                {defaultWork.title}
+                {defaultWork.variant ? ` (${defaultWork.variant})` : ""}
+              </div>
+            </div>
+          ) : (
+            <label className="block">
+              <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                Work
+              </span>
+              <select
+                value={workUid}
+                onChange={(e) => setWorkUid(e.target.value)}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+              >
+                {works.length === 0 && <option value="">No works in library</option>}
+                {works.map((w) => (
+                  <option key={w.uid} value={w.uid}>
+                    {w.title}
+                    {w.variant ? ` (${w.variant})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {units.length > 0 && (
             <label className="block">

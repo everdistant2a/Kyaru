@@ -137,20 +137,37 @@ describe("StatsView", () => {
       expect(screen.getByText(/Kanji Grid/i)).toBeTruthy();
     });
 
-    // Switch to Sentences tab
+    // Switch to Sentences tab: only SentenceCorpusBrowser work filter renders (no duplicate scope select)
     fireEvent.click(within(nav).getByRole("button", { name: "Sentences" }));
     await waitFor(() => {
       expect(screen.getByText("Stats — Sentences")).toBeTruthy();
+      expect(screen.getByLabelText("Filter by media work")).toBeTruthy();
     });
+    expect(screen.queryByLabelText("Filter linguistics scope")).toBeNull();
 
-    // Switch to Anki Stats tab
-    fireEvent.click(within(nav).getByRole("button", { name: "Anki Stats" }));
+    // Switch to Anki Stats tab: read-only mirror summary + optional Anki Settings button
+    const onOpenAnkiSettings = vi.fn();
+    cleanup();
+    render(
+      <ThemeProvider services={services}>
+        <StatsView
+          services={services}
+          activeSubTab="anki"
+          onSubTabChange={vi.fn()}
+          onOpenAnkiSettings={onOpenAnkiSettings}
+        />
+      </ThemeProvider>,
+    );
     await waitFor(() => {
       expect(screen.getByText("Stats — Anki Stats")).toBeTruthy();
       expect(screen.getByText("Total Anki Retention")).toBeTruthy();
       expect(screen.getByText("Post-Mining Lookup")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Anki Settings/i })).toBeTruthy();
     });
+    expect(screen.queryByRole("button", { name: /Save Mirror Config/i })).toBeNull();
     expect(screen.queryByText(/Relookup/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Anki Settings/i }));
+    expect(onOpenAnkiSettings).toHaveBeenCalledTimes(1);
   });
 
   it("unblocks Sentences immediately without calling getLinguisticsSnapshot or getComprehensionSummary", async () => {

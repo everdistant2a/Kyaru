@@ -171,13 +171,9 @@ describe("Media Server integration (Jellyfin & Plex)", () => {
       expect(screen.getByText(/Japanese\.srt \(4 cues\)/i)).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /^Subtitles$/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText(/Jellyfin Subtitles:/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Subtitle track"), {
+      target: { value: "server:0:2" },
     });
-
-    fireEvent.click(screen.getByRole("button", { name: /日本語 \(ASS\) · ASS/i }));
 
     await waitFor(() => {
       expect(fetchMediaServerSubtitle).toHaveBeenCalledWith({

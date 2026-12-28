@@ -631,16 +631,6 @@ export function MediaServersSettingsPanel({
             <h4 className="text-sm font-semibold text-[var(--m3-on-surface)]">
               {editingUid ? "Edit Media Server" : "Add Media Server"}
             </h4>
-            <button
-              type="button"
-              onClick={() => {
-                setFormOpen(false);
-                resetForm();
-              }}
-              className="rounded-full px-3 py-1 text-[11px] text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              Cancel
-            </button>
           </div>
 
           {/* Provider selector (Jellyfin | Plex only) */}
@@ -1112,7 +1102,7 @@ export function MediaServersSettingsPanel({
       )}
 
       <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-        Server credentials are stored locally on this device only and are excluded from cloud sync snapshots.
+        Server credentials are stored locally by default and are only synced across devices if you opt in under Sync or Kyaru Connect.
       </p>
     </div>
   );

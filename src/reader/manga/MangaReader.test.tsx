@@ -169,17 +169,14 @@ describe("MangaReader", () => {
       ).not.toBeNull();
     });
 
-    // Switch Mokuro bubble display mode to Always
+    // Switch Mokuro bubble display mode to Always and toggle theme to Kyaru Light inside Layout & Mokuro
     fireEvent.click(screen.getByRole("button", { name: "Reader menu" }));
+    expect(screen.queryByRole("button", { name: "Display" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Layout & Mokuro" }));
     fireEvent.click(screen.getByRole("button", { name: "Always" }));
     expect(progress.mokuroDisplayMode).toBe("always");
-    fireEvent.click(screen.getByRole("button", { name: "Close Layout & Mokuro" }));
-
-    // Toggle theme to Kyaru Light
-    fireEvent.click(screen.getByRole("button", { name: "Reader menu" }));
-    fireEvent.click(screen.getByRole("button", { name: "Display" }));
     fireEvent.click(screen.getByRole("button", { name: /Kyaru Light/i }));
     expect(progress.readerTheme).toBe("kyaru-light");
+    fireEvent.click(screen.getByRole("button", { name: "Close Layout & Mokuro" }));
   });
 });

@@ -125,4 +125,61 @@ describe("HoshiAndroidSyncPanel", () => {
       URL.revokeObjectURL = origRevokeObjectUrl;
     }
   });
+
+  it("auto-saves target, direction, and session toggles without a manual Save button", async () => {
+    const services = createMockServices();
+    await services.updateHoshiAndroidConfig({
+      targetKind: "google_drive",
+      direction: "bidirectional",
+      localFolderPath: "",
+      importSessions: true,
+      exportSessions: false,
+    });
+    const updateSpy = vi.spyOn(services, "updateHoshiAndroidConfig");
+
+    render(
+      <HoshiAndroidSyncPanel
+        services={services}
+        googleDriveStatus={{
+          connected: true,
+          accountEmail: "demo@gmail.com",
+          accountName: "Kyaru Demo",
+          tokenExpiresAtMs: Date.now() + 3_600_000,
+          oauthConfigured: true,
+          credentialSource: "env",
+          customClientId: "",
+          hasCustomClientSecret: false,
+          hoshiDriveScopeGranted: true,
+          authFlowState: "succeeded",
+          authFlowError: null,
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("Drive connected")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Folder$/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ targetKind: "local_folder" }),
+      );
+    });
+    expect(screen.queryByRole("button", { name: /^Save$/i })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Direction/i), {
+      target: { value: "pull_from_hoshi" },
+    });
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ direction: "pull_from_hoshi" }),
+      );
+    });
+
+    fireEvent.click(screen.getByLabelText(/Export sessions/i));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ exportSessions: true }),
+      );
+    });
+  });
 });

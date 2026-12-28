@@ -30,9 +30,9 @@ import type {
   DiscoveredLanHost,
   PairingTicketInfo,
   PendingPairingRequest,
-  SyncMediaPolicy,
   SyncRunResult,
 } from "../services/types";
+import { SyncPayloadPolicySection } from "./SyncPayloadPolicySection";
 
 export interface KyaruConnectPanelProps {
   services: AppServices;
@@ -47,31 +47,6 @@ const ROLE_OPTIONS: Array<{ id: ConnectRole; label: string }> = [
   { id: "off", label: "Off" },
   { id: "host", label: "Host This Device" },
   { id: "client", label: "Connect to Host" },
-];
-
-const MEDIA_POLICY_OPTIONS: Array<{
-  id: SyncMediaPolicy;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: "auto_novels_ondemand_manga",
-    label: "Auto-Download Novels · On-Demand Manga",
-    description:
-      "Sync EPUB novels automatically and download manga volumes from your Host when tapped.",
-  },
-  {
-    id: "auto_all",
-    label: "Auto-Download All Books & Manga",
-    description:
-      "Download both EPUB novels and manga archives from your Host automatically on sync.",
-  },
-  {
-    id: "progress_only",
-    label: "Progress, Covers & Stats Only",
-    description:
-      "Keep reading files local to each device and sync bookmarks and statistics only.",
-  },
 ];
 
 const DICTIONARY_MODE_OPTIONS: Array<{
@@ -216,6 +191,7 @@ export function KyaruConnectPanel({
   // Client pairing & discovery state
   const [showScanner, setShowScanner] = useState(false);
   const [pasteUriDraft, setPasteUriDraft] = useState("");
+  const pasteInputRef = useRef<HTMLInputElement | null>(null);
   const [pairingUriBusy, setPairingUriBusy] = useState(false);
   const [lanHosts, setLanHosts] = useState<DiscoveredLanHost[]>([]);
   const [discoveringLan, setDiscoveringLan] = useState(false);
@@ -1406,6 +1382,7 @@ export function KyaruConnectPanel({
               </label>
               <div className="flex items-center gap-2">
                 <input
+                  ref={pasteInputRef}
                   id="connect-paste-uri"
                   type="text"
                   value={pasteUriDraft}
@@ -1620,36 +1597,26 @@ export function KyaruConnectPanel({
               Media, Dictionary &amp; Sync Settings
             </h4>
 
-            {/* Books & Manga Policy */}
-            <fieldset className="space-y-2">
-              <legend className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
-                Books &amp; Manga Files
-              </legend>
-              <div className="space-y-2">
-                {MEDIA_POLICY_OPTIONS.map((opt) => (
-                  <label
-                    key={opt.id}
-                    className="flex cursor-pointer items-start gap-2.5"
-                  >
-                    <input
-                      type="radio"
-                      name="connect-media-policy"
-                      checked={config.mediaPolicy === opt.id}
-                      onChange={() => void persistConfig({ mediaPolicy: opt.id })}
-                      className="mt-0.5 accent-[var(--m3-primary)]"
-                    />
-                    <span>
-                      <span className="block font-medium text-[var(--m3-on-surface)]">
-                        {opt.label}
-                      </span>
-                      <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                        {opt.description}
-                      </span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+            <SyncPayloadPolicySection
+              radioGroupName="connect-media-policy"
+              targetDescription="your Host"
+              mediaPolicy={config.mediaPolicy}
+              onChangeMediaPolicy={(policy) =>
+                void persistConfig({ mediaPolicy: policy })
+              }
+              syncPreferences={config.syncPreferences}
+              onChangeSyncPreferences={(checked) =>
+                void persistConfig({ syncPreferences: checked })
+              }
+              syncMediaServers={config.syncMediaServers}
+              onChangeSyncMediaServers={(checked) =>
+                void persistConfig({ syncMediaServers: checked })
+              }
+              syncJimaku={config.syncJimaku}
+              onChangeSyncJimaku={(checked) =>
+                void persistConfig({ syncJimaku: checked })
+              }
+            />
 
             {/* Host Hachidori Dictionary Mode */}
             <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
@@ -1724,71 +1691,31 @@ export function KyaruConnectPanel({
               </div>
             </div>
 
-            {/* Sync Cadence & Portable Preferences */}
-            <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="connect-heartbeat-secs"
-                  className="text-xs text-[var(--m3-on-surface)]"
-                >
-                  Background sync heartbeat (seconds, 0 = resume &amp; reader
-                  close only)
-                </label>
-                <input
-                  id="connect-heartbeat-secs"
-                  type="number"
-                  min={0}
-                  max={3600}
-                  value={heartbeatDraft}
-                  onChange={(e) => setHeartbeatDraft(e.target.value)}
-                  onBlur={commitHeartbeat}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      commitHeartbeat();
-                    }
-                  }}
-                  className="h-8 w-24 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-right font-mono text-xs tabular-nums text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex cursor-pointer items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={config.syncPreferences}
-                    onChange={(e) =>
-                      void persistConfig({ syncPreferences: e.target.checked })
-                    }
-                    className="accent-[var(--m3-primary)]"
-                  />
-                  <span>Sync appearance, bookshelf &amp; reader preferences</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={config.syncMediaServers}
-                    onChange={(e) =>
-                      void persistConfig({ syncMediaServers: e.target.checked })
-                    }
-                    className="accent-[var(--m3-primary)]"
-                  />
-                  <span>
-                    Sync Media Server configurations (Jellyfin / Plex)
-                  </span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={config.syncJimaku}
-                    onChange={(e) =>
-                      void persistConfig({ syncJimaku: e.target.checked })
-                    }
-                    className="accent-[var(--m3-primary)]"
-                  />
-                  <span>Sync Jimaku subtitle API key</span>
-                </label>
-              </div>
+            {/* Sync Cadence */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <label
+                htmlFor="connect-heartbeat-secs"
+                className="text-xs text-[var(--m3-on-surface)]"
+              >
+                Background sync heartbeat (seconds, 0 = resume &amp; reader
+                close only)
+              </label>
+              <input
+                id="connect-heartbeat-secs"
+                type="number"
+                min={0}
+                max={3600}
+                value={heartbeatDraft}
+                onChange={(e) => setHeartbeatDraft(e.target.value)}
+                onBlur={commitHeartbeat}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitHeartbeat();
+                  }
+                }}
+                className="h-8 w-24 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-right font-mono text-xs tabular-nums text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+              />
             </div>
           </section>
         </>
@@ -1800,7 +1727,14 @@ export function KyaruConnectPanel({
             setShowScanner(false);
             void handlePairWithUri(uri);
           }}
-          onClose={() => setShowScanner(false)}
+          onClose={() => {
+            setShowScanner(false);
+            window.setTimeout(() => pasteInputRef.current?.focus(), 0);
+          }}
+          onPasteInstead={() => {
+            setShowScanner(false);
+            window.setTimeout(() => pasteInputRef.current?.focus(), 0);
+          }}
         />
       )}
     </div>

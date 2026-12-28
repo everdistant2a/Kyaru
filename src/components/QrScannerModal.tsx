@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, CameraOff, ClipboardPaste, Loader2, X } from "lucide-react";
 
 interface DetectedBarcode {
@@ -16,6 +16,7 @@ interface BarcodeDetectorConstructor {
 export interface QrScannerModalProps {
   onDetected: (pairingUri: string) => void;
   onClose: () => void;
+  onPasteInstead?: () => void;
 }
 
 function getBarcodeDetectorCtor(): BarcodeDetectorConstructor | null {
@@ -26,7 +27,11 @@ function getBarcodeDetectorCtor(): BarcodeDetectorConstructor | null {
   return typeof ctor === "function" ? ctor : null;
 }
 
-export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
+export function QrScannerModal({
+  onDetected,
+  onClose,
+  onPasteInstead,
+}: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -36,8 +41,6 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
     "starting" | "scanning" | "unavailable"
   >("starting");
   const [cameraMessage, setCameraMessage] = useState<string | null>(null);
-  const [manualUri, setManualUri] = useState("");
-  const [manualError, setManualError] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -65,6 +68,15 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
     onClose();
   }, [onClose, stopCamera]);
 
+  const handlePasteInstead = useCallback(() => {
+    stopCamera();
+    if (onPasteInstead) {
+      onPasteInstead();
+    } else {
+      onClose();
+    }
+  }, [onClose, onPasteInstead, stopCamera]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -87,7 +99,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
     ) {
       setCameraState("unavailable");
       setCameraMessage(
-        "Camera access is not available on this device. Paste the pairing link below instead.",
+        "Camera access is not available on this device. Paste the pairing link in Kyaru Connect instead.",
       );
       return () => {
         stopCamera();
@@ -97,7 +109,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
     if (!DetectorCtor) {
       setCameraState("unavailable");
       setCameraMessage(
-        "Live QR detection is not supported by this WebView. Copy the pairing link on your Host and paste it below.",
+        "Live QR detection is not supported by this WebView. Copy the pairing link on your Host and paste it in Kyaru Connect.",
       );
       return () => {
         stopCamera();
@@ -157,7 +169,7 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
         setCameraState("unavailable");
         const reason = err instanceof Error ? err.message : String(err);
         setCameraMessage(
-          `Could not open camera (${reason}). Paste the pairing link below instead.`,
+          `Could not open camera (${reason}). Paste the pairing link in Kyaru Connect instead.`,
         );
       }
     };
@@ -169,18 +181,6 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
       stopCamera();
     };
   }, [onDetected, stopCamera]);
-
-  const handleManualSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = manualUri.trim();
-    if (!trimmed.startsWith("kyaru://pair?")) {
-      setManualError("Pairing links start with kyaru://pair?...");
-      return;
-    }
-    setManualError(null);
-    stopCamera();
-    onDetected(trimmed);
-  };
 
   return (
     <div
@@ -232,9 +232,21 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
               )}
             </div>
           ) : (
-            <div className="flex items-start gap-2.5 py-2 text-xs text-[var(--m3-on-surface-variant)]">
-              <CameraOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--m3-on-surface-variant)]" />
-              <p>{cameraMessage}</p>
+            <div className="space-y-3 py-1">
+              <div className="flex items-start gap-2.5 text-xs text-[var(--m3-on-surface-variant)]">
+                <CameraOff className="mt-0.5 h-4 w-4 shrink-0 text-[var(--m3-on-surface-variant)]" />
+                <p>{cameraMessage}</p>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handlePasteInstead}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--m3-primary)] px-3.5 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 cursor-pointer"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  <span>Paste Pairing Link Instead</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -245,40 +257,6 @@ export function QrScannerModal({ onDetected, onClose }: QrScannerModalProps) {
             </p>
           )}
         </div>
-
-        {/* Paste fallback */}
-        <form onSubmit={handleManualSubmit} className="space-y-2.5 p-5">
-          <label
-            htmlFor="qr-scanner-paste-uri"
-            className="flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]"
-          >
-            <ClipboardPaste className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
-            <span>Or paste pairing link</span>
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              id="qr-scanner-paste-uri"
-              type="text"
-              value={manualUri}
-              onChange={(e) => {
-                setManualUri(e.target.value);
-                setManualError(null);
-              }}
-              placeholder="kyaru://pair?v=1&..."
-              className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!manualUri.trim()}
-              className="h-9 shrink-0 rounded-xl bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              Pair
-            </button>
-          </div>
-          {manualError && (
-            <p className="text-[11px] text-[var(--danger)]">{manualError}</p>
-          )}
-        </form>
       </div>
     </div>
   );

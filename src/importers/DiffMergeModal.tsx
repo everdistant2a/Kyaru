@@ -8,9 +8,18 @@ import {
 } from "react";
 import { ArrowRight, Check, Download, ExternalLink, Layers, Loader2, Search, X } from "lucide-react";
 import { CoverImage } from "../library/CoverImage";
+import {
+  applyExclusiveJitenRowAction,
+  JitenVolumeAlignmentTable,
+} from "../library/JitenVolumeAlignmentTable";
 import { groupByTagNamespace } from "../library/tagGroups";
 import { extractSeriesStem } from "../reader/epub/bookshelfGrouping";
-import type { AppServices, WorkDetail } from "../services/types";
+import type {
+  AppServices,
+  Tag,
+  WorkDetail,
+  WorkSummary,
+} from "../services/types";
 import {
   buildApplyImportInput,
   computeMetadataDiff,
@@ -33,6 +42,7 @@ import {
   formatVolumeSeriesLabel,
   matchJitenUnitsToWorks,
   projectJitenUnitAsVolumeMetadata,
+  type JitenRowAction,
   type JitenVolumeMatchReason,
 } from "./jitenVolumeMatcher";
 
@@ -311,6 +321,82 @@ export function DiffMergeModal({
       rawProposed.units[0]?.unitKind === "volume",
   );
 
+  const [seriesLibraryWorks, setSeriesLibraryWorks] = useState<WorkSummary[]>([]);
+  const [seriesLibraryTags, setSeriesLibraryTags] = useState<Tag[]>([]);
+  const [seriesActionsBySortIndex, setSeriesActionsBySortIndex] = useState<
+    Record<number, JitenRowAction>
+  >({});
+
+  useEffect(() => {
+    if (!showJitenSeriesLayoutChoice || !rawProposed) {
+      setSeriesActionsBySortIndex({});
+      return;
+    }
+    let active = true;
+    void services
+      .getLibrarySnapshot({ includeArchived: true })
+      .then((snap) => {
+        if (!active) return;
+        setSeriesLibraryWorks(snap.works);
+        setSeriesLibraryTags(snap.tags);
+        const aligned = matchJitenUnitsToWorks(rawProposed, snap.works);
+        const nextActions: Record<number, JitenRowAction> = {};
+        for (const row of aligned) {
+          nextActions[row.unit.sortIndex] = row.matchedWorkUid
+            ? { kind: "existing", workUid: row.matchedWorkUid }
+            : { kind: "create" };
+        }
+        setSeriesActionsBySortIndex(nextActions);
+      })
+      .catch(() => {
+        if (!active) return;
+        const aligned = matchJitenUnitsToWorks(rawProposed, []);
+        const nextActions: Record<number, JitenRowAction> = {};
+        for (const row of aligned) {
+          nextActions[row.unit.sortIndex] = { kind: "create" };
+        }
+        setSeriesActionsBySortIndex(nextActions);
+      });
+    return () => {
+      active = false;
+    };
+  }, [rawProposed, services, showJitenSeriesLayoutChoice]);
+
+  const seriesAlignments = useMemo(() => {
+    if (!showJitenSeriesLayoutChoice || !rawProposed) return [];
+    return matchJitenUnitsToWorks(rawProposed, seriesLibraryWorks);
+  }, [rawProposed, seriesLibraryWorks, showJitenSeriesLayoutChoice]);
+
+  const seriesUnlinkedCandidates = useMemo(
+    () =>
+      seriesLibraryWorks
+        .filter((w) => !w.seriesUid)
+        .sort((a, b) =>
+          a.title.localeCompare(b.title, undefined, {
+            numeric: true,
+            sensitivity: "base",
+          }),
+        ),
+    [seriesLibraryWorks],
+  );
+
+  const activeSeriesVolumeCount = useMemo(() => {
+    if (!showJitenSeriesLayoutChoice) return 0;
+    return seriesAlignments.filter((row) => {
+      const act = seriesActionsBySortIndex[row.unit.sortIndex];
+      return act ? act.kind !== "skip" : true;
+    }).length;
+  }, [seriesActionsBySortIndex, seriesAlignments, showJitenSeriesLayoutChoice]);
+
+  const handleSeriesRowActionChange = (
+    sortIndex: number,
+    next: JitenRowAction,
+  ) => {
+    setSeriesActionsBySortIndex((prev) =>
+      applyExclusiveJitenRowAction(prev, sortIndex, next),
+    );
+  };
+
   const toggleScalar = (id: ScalarFieldId) => {
     setSelection((prev) => {
       if (!prev) return prev;
@@ -353,6 +439,23 @@ export function DiffMergeModal({
 
   const setAllUnits = (selectAll: boolean) => {
     if (!proposed) return;
+    if (showJitenSeriesLayoutChoice && newImportLayout === "series_volumes") {
+      const nextActions: Record<number, JitenRowAction> = {};
+      for (const row of seriesAlignments) {
+        if (!selectAll) {
+          nextActions[row.unit.sortIndex] = { kind: "skip" };
+        } else if (row.matchedWorkUid) {
+          nextActions[row.unit.sortIndex] = {
+            kind: "existing",
+            workUid: row.matchedWorkUid,
+          };
+        } else {
+          nextActions[row.unit.sortIndex] = { kind: "create" };
+        }
+      }
+      setSeriesActionsBySortIndex(nextActions);
+      return;
+    }
     setSelection((prev) => {
       if (!prev) return prev;
       return {
@@ -372,16 +475,18 @@ export function DiffMergeModal({
     try {
       // Multi-volume Jiten Series + Individual Volume Works import mode
       if (showJitenSeriesLayoutChoice && newImportLayout === "series_volumes") {
-        if (selection.selectedUnitIndices.size === 0) {
-          setError("Select at least one Jiten volume to import into the series.");
-          setApplying(false);
-          return;
-        }
-        const snap = await services.getLibrarySnapshot({ includeArchived: true });
-        const alignments = matchJitenUnitsToWorks(rawProposed, snap.works);
+        const snap =
+          seriesLibraryWorks.length > 0
+            ? { works: seriesLibraryWorks, tags: seriesLibraryTags }
+            : await services.getLibrarySnapshot({ includeArchived: true });
+        const alignments =
+          seriesAlignments.length > 0
+            ? seriesAlignments
+            : matchJitenUnitsToWorks(rawProposed, snap.works);
         const rows = alignments.map((alignment) => {
-          if (!selection.selectedUnitIndices.has(alignment.unit.sortIndex)) {
-            return { alignment, action: { kind: "skip" as const } };
+          const explicit = seriesActionsBySortIndex[alignment.unit.sortIndex];
+          if (explicit) {
+            return { alignment, action: explicit };
           }
           if (alignment.matchedWorkUid) {
             return {
@@ -394,6 +499,11 @@ export function DiffMergeModal({
           }
           return { alignment, action: { kind: "create" as const } };
         });
+        if (rows.every((r) => r.action.kind === "skip")) {
+          setError("Select at least one Jiten volume to import into the series.");
+          setApplying(false);
+          return;
+        }
 
         const syncRes = await applyJitenSeriesVolumeSync({
           services,
@@ -788,8 +898,10 @@ export function DiffMergeModal({
                       Multi-Volume Import Structure
                     </span>
                     <span className="tabular-nums text-[var(--text-muted)]">
-                      {selection.selectedUnitIndices.size} of{" "}
-                      {rawProposed.units.length} volumes selected
+                      {newImportLayout === "series_volumes"
+                        ? activeSeriesVolumeCount
+                        : selection.selectedUnitIndices.size}{" "}
+                      of {rawProposed.units.length} volumes selected
                     </span>
                   </div>
                   <div
@@ -1038,46 +1150,56 @@ export function DiffMergeModal({
                       </button>
                     </div>
                   </div>
-                  <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2">
-                    {diffPlan.units.map((row) => (
-                      <label
-                        key={`${row.unit.unitKind}-${row.unit.sortIndex}`}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={selection.selectedUnitIndices.has(
-                              row.unit.sortIndex,
+                  {showJitenSeriesLayoutChoice &&
+                  newImportLayout === "series_volumes" ? (
+                    <JitenVolumeAlignmentTable
+                      alignments={seriesAlignments}
+                      actionsBySortIndex={seriesActionsBySortIndex}
+                      unlinkedWorks={seriesUnlinkedCandidates}
+                      onRowActionChange={handleSeriesRowActionChange}
+                    />
+                  ) : (
+                    <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2">
+                      {diffPlan.units.map((row) => (
+                        <label
+                          key={`${row.unit.unitKind}-${row.unit.sortIndex}`}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selection.selectedUnitIndices.has(
+                                row.unit.sortIndex,
+                              )}
+                              onChange={() => toggleUnit(row.unit.sortIndex)}
+                              className="accent-[var(--accent)]"
+                            />
+                            <span className="shrink-0 font-medium tabular-nums text-[var(--text-secondary)]">
+                              {row.unit.unitKind} {row.unit.numberLabel}
+                            </span>
+                            <span className="truncate text-[var(--text-primary)]">
+                              {row.unit.title}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 text-[var(--text-muted)]">
+                            {row.unit.characterCount > 0 && (
+                              <span className="tabular-nums">
+                                {row.unit.characterCount.toLocaleString()} chars
+                              </span>
                             )}
-                            onChange={() => toggleUnit(row.unit.sortIndex)}
-                            className="accent-[var(--accent)]"
-                          />
-                          <span className="shrink-0 font-medium tabular-nums text-[var(--text-secondary)]">
-                            {row.unit.unitKind} {row.unit.numberLabel}
-                          </span>
-                          <span className="truncate text-[var(--text-primary)]">
-                            {row.unit.title}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2 text-[var(--text-muted)]">
-                          {row.unit.characterCount > 0 && (
-                            <span className="tabular-nums">
-                              {row.unit.characterCount.toLocaleString()} chars
+                            {row.unit.subtitle && (
+                              <span className="tabular-nums text-[11px]">
+                                · {row.unit.subtitle}
+                              </span>
+                            )}
+                            <span className="text-[11px]">
+                              · {row.alreadyExists ? "Existing" : "New"}
                             </span>
-                          )}
-                          {row.unit.subtitle && (
-                            <span className="tabular-nums text-[11px]">
-                              · {row.unit.subtitle}
-                            </span>
-                          )}
-                          <span className="text-[11px]">
-                            · {row.alreadyExists ? "Existing" : "New"}
-                          </span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

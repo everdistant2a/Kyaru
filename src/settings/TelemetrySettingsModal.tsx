@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type FocusEvent,
@@ -9,15 +8,14 @@ import {
   type MouseEvent,
 } from "react";
 import {
-  AlertTriangle,
   Archive,
   BookOpen,
   Check,
-  ChevronDown,
   Cloud,
   Copy,
   Download,
   HardDrive,
+  Layers,
   Link2,
   Loader2,
   Moon,
@@ -35,6 +33,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { KyaruLogo } from "../components/KyaruLogo";
+import { LogoStudioModal } from "../components/LogoStudioModal";
 import { useHachidoriRuntime } from "../dictionary/embeddedRuntime";
 import {
   cleanEpubTitle,
@@ -42,18 +42,20 @@ import {
 } from "../reader/epub/publisherTagStripper";
 import type {
   AppServices,
+  ConnectStatus,
   DictionaryConfig,
   DictionaryMode,
   DictionaryStatus,
   DictionaryTriggerMode,
   EmbeddedHachidoriStatus,
+  GsmSyncFrequency,
   HttpServerStatus,
   SyncStatus,
   TelemetryConfig,
-  WorkSummary,
 } from "../services/types";
 import { KYARU_THEME_LIST } from "../theme/colorEngine";
 import { useTheme } from "../theme/ThemeContext";
+import { AnkiSettingsPanel } from "./AnkiSettingsPanel";
 import { BackupCsvPanel } from "./BackupCsvPanel";
 import { JimakuSettingsPanel } from "./JimakuSettingsPanel";
 import { KyaruConnectPanel } from "./KyaruConnectPanel";
@@ -67,6 +69,7 @@ export type SettingsTab =
   | "telemetry"
   | "reader"
   | "hachidori"
+  | "anki"
   | "gsm"
   | "mediaServers"
   | "jimaku"
@@ -74,8 +77,7 @@ export type SettingsTab =
   | "downloads"
   | "sync"
   | "connect"
-  | "backup"
-  | "bulk";
+  | "backup";
 
 interface TelemetrySettingsModalProps {
   services: AppServices;
@@ -84,64 +86,14 @@ interface TelemetrySettingsModalProps {
   initialTab?: SettingsTab;
   initialPairingUri?: string | null;
   onInitialPairingUriHandled?: () => void;
-}
-
-interface GsmPrefs {
-  autoSync: boolean;
-  frequency: "15m" | "30m" | "60m" | "manual";
-  includeExternal: boolean;
-  syncCovers: boolean;
+  onTabChange?: (tab: SettingsTab) => void;
+  onConnectStatusChange?: (status: ConnectStatus) => void;
 }
 
 interface FloatingTip {
   text: string;
   top: number;
   left: number;
-}
-
-const GSM_PREFS_STORAGE_KEY = "kyaru:gsm:prefs:v1";
-
-const DEFAULT_GSM_PREFS: GsmPrefs = {
-  autoSync: true,
-  frequency: "15m",
-  includeExternal: true,
-  syncCovers: true,
-};
-
-function loadGsmPrefs(): GsmPrefs {
-  try {
-    const raw = window.localStorage.getItem(GSM_PREFS_STORAGE_KEY);
-    if (!raw) return DEFAULT_GSM_PREFS;
-    const parsed = JSON.parse(raw) as Partial<GsmPrefs>;
-    return {
-      autoSync: typeof parsed.autoSync === "boolean" ? parsed.autoSync : DEFAULT_GSM_PREFS.autoSync,
-      frequency:
-        parsed.frequency === "15m" ||
-        parsed.frequency === "30m" ||
-        parsed.frequency === "60m" ||
-        parsed.frequency === "manual"
-          ? parsed.frequency
-          : DEFAULT_GSM_PREFS.frequency,
-      includeExternal:
-        typeof parsed.includeExternal === "boolean"
-          ? parsed.includeExternal
-          : DEFAULT_GSM_PREFS.includeExternal,
-      syncCovers:
-        typeof parsed.syncCovers === "boolean"
-          ? parsed.syncCovers
-          : DEFAULT_GSM_PREFS.syncCovers,
-    };
-  } catch {
-    return DEFAULT_GSM_PREFS;
-  }
-}
-
-function saveGsmPrefs(prefs: GsmPrefs) {
-  try {
-    window.localStorage.setItem(GSM_PREFS_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 export function TelemetrySettingsModal({
@@ -151,10 +103,17 @@ export function TelemetrySettingsModal({
   initialTab = "appearance",
   initialPairingUri = null,
   onInitialPairingUriHandled,
+  onTabChange,
+  onConnectStatusChange,
 }: TelemetrySettingsModalProps) {
   const { themeId, setTheme, systemPalette } = useTheme();
   const embedded = useHachidoriRuntime();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  const isWeb = services.kind === "web";
+  const resolvedInitialTab: SettingsTab =
+    isWeb && initialTab === "mpvPlugins" ? "appearance" : initialTab;
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(resolvedInitialTab);
+  const [showLogoStudio, setShowLogoStudio] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [cfg, setCfg] = useState<TelemetryConfig | null>(null);
   const [rolloverInput, setRolloverInput] = useState("4");
@@ -164,21 +123,29 @@ export function TelemetrySettingsModal({
   const [portInput, setPortInput] = useState("3031");
   const [epubPatternsDraft, setEpubPatternsDraft] = useState("");
   const [status, setStatus] = useState<HttpServerStatus | null>(null);
+
   const [dictCfg, setDictCfg] = useState<DictionaryConfig | null>(null);
+  const dictCfgRef = useRef<DictionaryConfig | null>(null);
+  dictCfgRef.current = dictCfg;
+  const [dictSaving, setDictSaving] = useState(false);
+  const dictSaveSeqRef = useRef(0);
   const [dictStatus, setDictStatus] = useState<DictionaryStatus | null>(null);
   const [testingDict, setTestingDict] = useState(false);
-  const [embeddedStatus, setEmbeddedStatus] = useState<EmbeddedHachidoriStatus | null>(null);
+  const [embeddedStatus, setEmbeddedStatus] =
+    useState<EmbeddedHachidoriStatus | null>(null);
   const [embeddedPortInput, setEmbeddedPortInput] = useState("19638");
+  const [endpointDraft, setEndpointDraft] = useState("http://127.0.0.1:19633");
+  const [scanLengthDraft, setScanLengthDraft] = useState("16");
   const [installingEmbedded, setInstallingEmbedded] = useState(false);
   const [importingExtZip, setImportingExtZip] = useState(false);
   const [importingYomitanZip, setImportingYomitanZip] = useState(false);
   const [uninstallingEmbedded, setUninstallingEmbedded] = useState(false);
   const [embeddedNotice, setEmbeddedNotice] = useState<string | null>(null);
   const [embeddedError, setEmbeddedError] = useState<string | null>(null);
-  const [showHachidoriSettingsFrame, setShowHachidoriSettingsFrame] = useState(false);
+  const [showHachidoriSettingsFrame, setShowHachidoriSettingsFrame] =
+    useState(false);
   const extZipInputRef = useRef<HTMLInputElement | null>(null);
   const yomitanZipInputRef = useRef<HTMLInputElement | null>(null);
-  const [gsmPrefs, setGsmPrefs] = useState<GsmPrefs>(() => loadGsmPrefs());
   const [copiedUrl, setCopiedUrl] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -188,20 +155,42 @@ export function TelemetrySettingsModal({
   // Hover/focus explanation tooltip
   const [floatingTip, setFloatingTip] = useState<FloatingTip | null>(null);
 
-  // Bulk operations state
-  const [bulkWorks, setBulkWorks] = useState<WorkSummary[]>([]);
-  const [bulkLoading, setBulkLoading] = useState(false);
-  const [bulkQuery, setBulkQuery] = useState("");
-  const [selectedWorkUids, setSelectedWorkUids] = useState<Set<string>>(() => new Set());
-  const [confirmingBulkDelete, setConfirmingBulkDelete] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
+  const selectTab = useCallback(
+    (nextTab: SettingsTab) => {
+      setActiveTab(nextTab);
+      setFloatingTip(null);
+      setSavedNotice(null);
+      setError(null);
+      onTabChange?.(nextTab);
+    },
+    [onTabChange],
+  );
+
+  useEffect(() => {
+    const target: SettingsTab =
+      isWeb && initialTab === "mpvPlugins" ? "appearance" : initialTab;
+    setActiveTab(target);
+    onTabChange?.(target);
+  }, [initialTab, isWeb, onTabChange]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !showLogoStudio) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, showLogoStudio]);
 
   const showTip = useCallback(
     (text: string) => (e: MouseEvent<HTMLElement> | FocusEvent<HTMLElement>) => {
       const rect = e.currentTarget.getBoundingClientRect();
       const viewportW = window.innerWidth;
-      const clampedLeft = Math.min(Math.max(rect.left + rect.width / 2, 160), viewportW - 160);
+      const clampedLeft = Math.min(
+        Math.max(rect.left + rect.width / 2, 160),
+        viewportW - 160,
+      );
       const preferTop = rect.top > 90 ? rect.top - 10 : rect.bottom + 10;
       setFloatingTip({ text, top: preferTop, left: clampedLeft });
     },
@@ -231,6 +220,12 @@ export function TelemetrySettingsModal({
     setEpubPatternsDraft((c.epubCustomStripPatterns ?? []).join("\n"));
   };
 
+  const syncDictDrafts = (d: DictionaryConfig) => {
+    setEmbeddedPortInput(String(d.embeddedPort ?? 19638));
+    setEndpointDraft(d.endpoint ?? "http://127.0.0.1:19633");
+    setScanLengthDraft(String(d.scanLength ?? 16));
+  };
+
   useEffect(() => {
     let cancelled = false;
     void services
@@ -251,8 +246,9 @@ export function TelemetrySettingsModal({
       .getDictionaryConfig()
       .then((d) => {
         if (!cancelled) {
+          dictCfgRef.current = d;
           setDictCfg(d);
-          setEmbeddedPortInput(String(d.embeddedPort ?? 19638));
+          syncDictDrafts(d);
         }
       })
       .catch(() => {});
@@ -275,21 +271,100 @@ export function TelemetrySettingsModal({
     };
   }, [services]);
 
+  const persistDictConfig = useCallback(
+    async (
+      patch: Partial<DictionaryConfig>,
+      opts?: { refreshEmbeddedRuntime?: boolean },
+    ) => {
+      const base = dictCfgRef.current;
+      if (!base) return null;
+      const nextDict: DictionaryConfig = {
+        ...base,
+        ...patch,
+      };
+      dictCfgRef.current = nextDict;
+      setDictCfg(nextDict);
+      const seq = ++dictSaveSeqRef.current;
+      setDictSaving(true);
+      setEmbeddedError(null);
+      try {
+        const saved = await services.updateDictionaryConfig(nextDict);
+        if (seq === dictSaveSeqRef.current) {
+          dictCfgRef.current = saved;
+          setDictCfg(saved);
+          syncDictDrafts(saved);
+          if (opts?.refreshEmbeddedRuntime) {
+            const st = await services
+              .getEmbeddedHachidoriStatus()
+              .catch(() => null);
+            if (st) setEmbeddedStatus(st);
+            await embedded?.refreshRuntime();
+          }
+          onSaved?.();
+        }
+        return saved;
+      } catch (err) {
+        if (seq === dictSaveSeqRef.current) {
+          setEmbeddedError(err instanceof Error ? err.message : String(err));
+        }
+        return null;
+      } finally {
+        if (seq === dictSaveSeqRef.current) {
+          setDictSaving(false);
+        }
+      }
+    },
+    [embedded, onSaved, services],
+  );
+
   const persistEmbeddedModeIfNeeded = async () => {
-    if (!dictCfg) return;
+    const base = dictCfgRef.current;
+    if (!base) return;
     const parsedPort = Number.parseInt(embeddedPortInput, 10);
     const embeddedPort = Number.isFinite(parsedPort)
       ? Math.min(65535, Math.max(1024, parsedPort))
-      : dictCfg.embeddedPort || 19638;
-    const nextDict: DictionaryConfig = {
-      ...dictCfg,
+      : base.embeddedPort || 19638;
+    await persistDictConfig({
       mode: "embedded",
       enabled: true,
       embeddedPort,
-    };
-    const saved = await services.updateDictionaryConfig(nextDict);
-    setDictCfg(saved);
-    setEmbeddedPortInput(String(saved.embeddedPort ?? embeddedPort));
+    });
+  };
+
+  const commitEmbeddedPort = () => {
+    const base = dictCfgRef.current;
+    if (!base) return;
+    const parsedPort = Number.parseInt(embeddedPortInput, 10);
+    const embeddedPort = Number.isFinite(parsedPort)
+      ? Math.min(65535, Math.max(1024, parsedPort))
+      : base.embeddedPort || 19638;
+    setEmbeddedPortInput(String(embeddedPort));
+    if (base.embeddedPort !== embeddedPort) {
+      void persistDictConfig({ embeddedPort }, { refreshEmbeddedRuntime: true });
+    }
+  };
+
+  const commitDictEndpoint = () => {
+    const base = dictCfgRef.current;
+    if (!base) return;
+    const trimmed = endpointDraft.trim() || "http://127.0.0.1:19633";
+    setEndpointDraft(trimmed);
+    if (base.endpoint !== trimmed) {
+      void persistDictConfig({ endpoint: trimmed });
+    }
+  };
+
+  const commitScanLength = () => {
+    const base = dictCfgRef.current;
+    if (!base) return;
+    const parsed = Number.parseInt(scanLengthDraft, 10);
+    const clamped = Number.isFinite(parsed)
+      ? Math.min(64, Math.max(4, parsed))
+      : 16;
+    setScanLengthDraft(String(clamped));
+    if (base.scanLength !== clamped) {
+      void persistDictConfig({ scanLength: clamped });
+    }
   };
 
   const handleInstallEmbedded = async () => {
@@ -370,87 +445,26 @@ export function TelemetrySettingsModal({
   };
 
   const handleTestDictionary = async () => {
-    if (!dictCfg) return;
+    if (!dictCfgRef.current) return;
+    const candidateEndpoint = endpointDraft.trim() || "http://127.0.0.1:19633";
+    if (dictCfgRef.current.endpoint !== candidateEndpoint) {
+      await persistDictConfig({ endpoint: candidateEndpoint });
+    }
     setTestingDict(true);
     setDictStatus(null);
     try {
-      const res = await services.testDictionaryConnection(dictCfg.endpoint);
+      const res = await services.testDictionaryConnection(candidateEndpoint);
       setDictStatus(res);
     } catch (err) {
       setDictStatus({
         connected: false,
-        endpoint: dictCfg.endpoint,
+        endpoint: candidateEndpoint,
         version: null,
         dictionaries: [],
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setTestingDict(false);
-    }
-  };
-
-  const loadBulkWorks = useCallback(async () => {
-    setBulkLoading(true);
-    setError(null);
-    try {
-      const snap = await services.getLibrarySnapshot({ includeArchived: true });
-      setBulkWorks(snap.works);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBulkLoading(false);
-    }
-  }, [services]);
-
-  useEffect(() => {
-    if (activeTab === "bulk") {
-      void loadBulkWorks();
-    }
-    setFloatingTip(null);
-  }, [activeTab, loadBulkWorks]);
-
-  const filteredBulkWorks = useMemo(() => {
-    const q = bulkQuery.trim().toLowerCase();
-    if (!q) return bulkWorks;
-    return bulkWorks.filter(
-      (w) =>
-        w.title.toLowerCase().includes(q) ||
-        w.category.toLowerCase().includes(q) ||
-        w.subcategory.toLowerCase().includes(q),
-    );
-  }, [bulkWorks, bulkQuery]);
-
-  const toggleBulkWork = (uid: string) => {
-    setSelectedWorkUids((prev) => {
-      const next = new Set(prev);
-      if (next.has(uid)) next.delete(uid);
-      else next.add(uid);
-      return next;
-    });
-    setConfirmingBulkDelete(false);
-  };
-
-  const handleBulkDeleteConfirm = async () => {
-    const uids = Array.from(selectedWorkUids);
-    if (uids.length === 0) return;
-    setBulkDeleting(true);
-    setError(null);
-    setBulkNotice(null);
-    try {
-      for (const uid of uids) {
-        await services.deleteWork(uid);
-      }
-      setSelectedWorkUids(new Set());
-      setConfirmingBulkDelete(false);
-      setBulkNotice(
-        `Deleted all data for ${uids.length} media item${uids.length === 1 ? "" : "s"}.`,
-      );
-      await loadBulkWorks();
-      onSaved?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBulkDeleting(false);
     }
   };
 
@@ -489,28 +503,17 @@ export function TelemetrySettingsModal({
         : cfg.httpApiPort,
       epubStripPublisherTags: cfg.epubStripPublisherTags ?? true,
       epubCustomStripPatterns: parsedCustomPatterns,
+      gsmAutoSync: cfg.gsmAutoSync ?? true,
+      gsmSyncFrequency: cfg.gsmSyncFrequency ?? "realtime",
+      gsmExternalMedia: cfg.gsmExternalMedia ?? true,
+      gsmSyncCovers: cfg.gsmSyncCovers ?? true,
+      gsmImportedCsv: cfg.gsmImportedCsv ?? false,
     };
     setSaving(true);
     setSavedNotice(null);
     setError(null);
     try {
-      saveGsmPrefs(gsmPrefs);
       const res = await services.updateTelemetryConfig(nextCfg);
-      if (dictCfg) {
-        const parsedEmbeddedPort = Number.parseInt(embeddedPortInput, 10);
-        const embeddedPort = Number.isFinite(parsedEmbeddedPort)
-          ? Math.min(65535, Math.max(1024, parsedEmbeddedPort))
-          : dictCfg.embeddedPort || 19638;
-        const savedDict = await services.updateDictionaryConfig({
-          ...dictCfg,
-          embeddedPort,
-        });
-        setDictCfg(savedDict);
-        setEmbeddedPortInput(String(savedDict.embeddedPort ?? embeddedPort));
-        const st = await services.getEmbeddedHachidoriStatus().catch(() => null);
-        if (st) setEmbeddedStatus(st);
-        await embedded?.refreshRuntime();
-      }
       setCfg(res.config);
       syncDraftsFromConfig(res.config);
       setStatus(res.httpServerStatus);
@@ -542,161 +545,165 @@ export function TelemetrySettingsModal({
     }`;
 
   const isConfigFormTab =
-    activeTab === "telemetry" ||
-    activeTab === "reader" ||
-    activeTab === "hachidori" ||
-    activeTab === "gsm";
+    activeTab === "telemetry" || activeTab === "reader" || activeTab === "gsm";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-      <div className="animate-pop-spring m3-card-28 flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden bg-[var(--m3-surface-low)] shadow-2xl">
-        <div className="flex items-center justify-between px-6 pt-5 pb-3">
-          <div>
-            <h2 className="text-lg font-semibold text-[var(--m3-on-surface)]">
-              Settings
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-            aria-label="Close modal"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Tab Navigation Bar */}
-        <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] px-6 pb-3">
-          <button
-            type="button"
-            onClick={() => setActiveTab("appearance")}
-            className={tabButtonClass("appearance")}
-          >
-            <Palette className="h-3.5 w-3.5" />
-            Theme
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("telemetry")}
-            className={tabButtonClass("telemetry")}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Tracking
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("reader")}
-            className={tabButtonClass("reader")}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            Reader
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("hachidori")}
-            className={tabButtonClass("hachidori")}
-          >
-            <Search className="h-3.5 w-3.5" />
-            Dictionary
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("gsm")}
-            className={tabButtonClass("gsm")}
-          >
-            <Server className="h-3.5 w-3.5" />
-            GSM
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("mediaServers")}
-            className={tabButtonClass("mediaServers")}
-          >
-            <Tv className="h-3.5 w-3.5" />
-            Media Servers
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("jimaku")}
-            className={tabButtonClass("jimaku")}
-          >
-            <Subtitles className="h-3.5 w-3.5" />
-            Jimaku
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("mpvPlugins")}
-            className={tabButtonClass("mpvPlugins")}
-          >
-            <Puzzle className="h-3.5 w-3.5" />
-            MPV Plugins
-          </button>
-
-          {services.torrentsSupported && (
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="animate-pop-spring m3-card-28 flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden bg-[var(--m3-surface-low)] shadow-2xl">
+          <div className="flex items-center justify-between px-6 pt-5 pb-3">
+            <div>
+              <h2 className="text-lg font-semibold text-[var(--m3-on-surface)]">
+                Settings
+              </h2>
+            </div>
             <button
               type="button"
-              onClick={() => setActiveTab("downloads")}
-              className={tabButtonClass("downloads")}
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+              aria-label="Close modal"
             >
-              <Download className="h-3.5 w-3.5" />
-              Downloads
+              <X className="h-4 w-4" />
             </button>
-          )}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("sync")}
-            className={tabButtonClass("sync")}
-          >
-            <Cloud className="h-3.5 w-3.5" />
-            Sync
-            {syncStatus && syncStatus.dirty && (
-              <span
-                className="h-2 w-2 rounded-full bg-[var(--accent)]"
-                aria-label="Unsynced local changes"
-              />
+          {/* Tab Navigation Bar */}
+          <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] px-6 pb-3">
+            <button
+              type="button"
+              onClick={() => selectTab("appearance")}
+              className={tabButtonClass("appearance")}
+            >
+              <Palette className="h-3.5 w-3.5" />
+              Theme
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("telemetry")}
+              className={tabButtonClass("telemetry")}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Tracking
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("reader")}
+              className={tabButtonClass("reader")}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              Reader
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("hachidori")}
+              className={tabButtonClass("hachidori")}
+            >
+              <Search className="h-3.5 w-3.5" />
+              Dictionary
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("anki")}
+              className={tabButtonClass("anki")}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Anki
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("gsm")}
+              className={tabButtonClass("gsm")}
+            >
+              <Server className="h-3.5 w-3.5" />
+              GSM
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("mediaServers")}
+              className={tabButtonClass("mediaServers")}
+            >
+              <Tv className="h-3.5 w-3.5" />
+              Media Servers
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab("jimaku")}
+              className={tabButtonClass("jimaku")}
+            >
+              <Subtitles className="h-3.5 w-3.5" />
+              Jimaku
+            </button>
+
+            {!isWeb && (
+              <button
+                type="button"
+                onClick={() => selectTab("mpvPlugins")}
+                className={tabButtonClass("mpvPlugins")}
+              >
+                <Puzzle className="h-3.5 w-3.5" />
+                MPV Plugins
+              </button>
             )}
-          </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("connect")}
-            className={tabButtonClass("connect")}
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            Kyaru Connect
-          </button>
+            {services.torrentsSupported && (
+              <button
+                type="button"
+                onClick={() => selectTab("downloads")}
+                className={tabButtonClass("downloads")}
+              >
+                <Download className="h-3.5 w-3.5" />
+                Downloads
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("backup")}
-            className={tabButtonClass("backup")}
-          >
-            <Archive className="h-3.5 w-3.5" />
-            Backup
-          </button>
+            <button
+              type="button"
+              onClick={() => selectTab("sync")}
+              className={tabButtonClass("sync")}
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              Sync
+              {syncStatus && syncStatus.dirty && (
+                <span
+                  className="h-2 w-2 rounded-full bg-[var(--accent)]"
+                  aria-label="Unsynced local changes"
+                />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("bulk")}
-            className={tabButtonClass("bulk")}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => selectTab("connect")}
+              className={tabButtonClass("connect")}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Kyaru Connect
+            </button>
 
-        {/* Appearance Tab */}
-        {activeTab === "appearance" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+            <button
+              type="button"
+              onClick={() => selectTab("backup")}
+              className={tabButtonClass("backup")}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              Backup
+            </button>
+          </div>
+
+          {/* Appearance Tab */}
+          {activeTab === "appearance" ? (
             <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
               <div className="m3-card-20 space-y-3 p-4">
                 <div className="flex items-center gap-2 font-semibold text-[var(--m3-on-surface)]">
@@ -704,7 +711,6 @@ export function TelemetrySettingsModal({
                   Theme
                 </div>
 
-                {/* No hover tooltips on theme cards — self-explanatory */}
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {KYARU_THEME_LIST.map((theme) => {
                     const isSelected = themeId === theme.id;
@@ -765,7 +771,9 @@ export function TelemetrySettingsModal({
                       <div className="flex items-center gap-1.5">
                         <Palette className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
                         <span className="font-mono text-xs font-semibold text-[var(--m3-on-surface)]">
-                          {systemPalette?.source === "noctalia" ? "noctalia-live" : "system-sync"}
+                          {systemPalette?.source === "noctalia"
+                            ? "noctalia-live"
+                            : "system-sync"}
                         </span>
                       </div>
                       <svg
@@ -794,56 +802,55 @@ export function TelemetrySettingsModal({
                   </button>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
+              <div className="m3-card-20 flex flex-wrap items-center justify-between gap-3 p-4">
+                <div className="flex items-center gap-3">
+                  <KyaruLogo badge className="h-9 w-9 shrink-0" />
+                  <div>
+                    <div className="font-semibold text-[var(--m3-on-surface)]">
+                      Kyaru Vector Crest
+                    </div>
+                    <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
+                      Preview emblem presets and export standalone SVG brand assets.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLogoStudio(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  Open Logo Studio
+                </button>
+              </div>
             </div>
-          </div>
-        ) : activeTab === "mediaServers" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "anki" ? (
+            <div className="flex-1 overflow-y-auto p-6">
+              <AnkiSettingsPanel
+                services={services}
+                onChanged={() => onSaved?.()}
+                onDictionaryConfigUpdated={(saved) => {
+                  dictCfgRef.current = saved;
+                  setDictCfg(saved);
+                  syncDictDrafts(saved);
+                }}
+              />
+            </div>
+          ) : activeTab === "mediaServers" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <MediaServersSettingsPanel
                 services={services}
                 onChanged={() => onSaved?.()}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "jimaku" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "jimaku" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <JimakuSettingsPanel
                 services={services}
                 onChanged={() => onSaved?.()}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "mpvPlugins" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "mpvPlugins" && !isWeb ? (
             <div className="flex-1 overflow-y-auto p-6">
               <MpvPluginsSettingsPanel
                 services={services}
@@ -851,33 +858,11 @@ export function TelemetrySettingsModal({
                 tipHandlers={tipHandlers}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "downloads" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "downloads" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <TorrentSettingsPanel services={services} />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "sync" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "sync" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <SyncSettingsPanel
                 services={services}
@@ -885,476 +870,48 @@ export function TelemetrySettingsModal({
                 onDataChanged={() => onSaved?.()}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "connect" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "connect" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <KyaruConnectPanel
                 services={services}
+                onStatusChange={onConnectStatusChange}
                 onDataChanged={() => onSaved?.()}
                 initialPairingUri={initialPairingUri}
                 onInitialPairingUriHandled={onInitialPairingUriHandled}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "backup" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "backup" ? (
             <div className="flex-1 overflow-y-auto p-6">
               <BackupCsvPanel
                 services={services}
                 onDataChanged={() => onSaved?.()}
               />
             </div>
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : activeTab === "bulk" ? (
-          <div className="flex flex-1 flex-col overflow-hidden">
+          ) : activeTab === "hachidori" ? (
             <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
-              {error && (
-                <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-[var(--danger)]">
-                  {error}
+              {!dictCfg ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-[var(--text-secondary)]">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading dictionary settings…
                 </div>
-              )}
-              {bulkNotice && (
-                <div className="rounded-xl border border-[var(--success)]/40 bg-[var(--success)]/10 px-3 py-2 text-[var(--success)]">
-                  {bulkNotice}
-                </div>
-              )}
-
-              <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                      <Trash2 className="h-4 w-4 text-rose-400" />
-                      Delete titles
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                      Permanently removes selected titles and all their data.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedWorkUids(new Set(filteredBulkWorks.map((w) => w.uid)))
-                      }
-                      className="rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                    >
-                      Select Visible ({filteredBulkWorks.length})
-                    </button>
-                    {selectedWorkUids.size > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedWorkUids(new Set());
-                          setConfirmingBulkDelete(false);
-                        }}
-                        className="rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                  <input
-                    type="text"
-                    value={bulkQuery}
-                    onChange={(e) => setBulkQuery(e.target.value)}
-                    placeholder="Filter titles..."
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-2 pr-3 pl-8 text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-
-                {bulkLoading ? (
-                  <div className="flex items-center justify-center gap-2 py-8 text-[var(--text-muted)]">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Loading...
-                  </div>
-                ) : filteredBulkWorks.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-8 text-center text-[var(--text-muted)]">
-                    No matching titles.
-                  </div>
-                ) : (
-                  <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                    {filteredBulkWorks.map((work) => {
-                      const checked = selectedWorkUids.has(work.uid);
-                      return (
-                        <label
-                          key={work.uid}
-                          className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2 transition ${
-                            checked
-                              ? "border-rose-500/50 bg-rose-500/10"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--surface-hover)]"
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleBulkWork(work.uid)}
-                              className="accent-rose-500"
-                            />
-                            <div className="min-w-0">
-                              <div className="truncate font-medium text-[var(--text-primary)]">
-                                {work.title}
-                              </div>
-                              <div className="text-[11px] text-[var(--text-muted)]">
-                                {work.category}
-                                {work.subcategory ? ` · ${work.subcategory}` : ""} · {work.status}
-                              </div>
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {work.unitCount} unit{work.unitCount === 1 ? "" : "s"}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {selectedWorkUids.size > 0 && !confirmingBulkDelete && (
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingBulkDelete(true)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete ({selectedWorkUids.size})
-                    </button>
-                  </div>
-                )}
-
-                {confirmingBulkDelete && selectedWorkUids.size > 0 && (
-                  <div className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
-                    <div className="flex items-center gap-2 font-semibold text-rose-300">
-                      <AlertTriangle className="h-4 w-4 shrink-0" />
-                      Delete {selectedWorkUids.size} title
-                      {selectedWorkUids.size === 1 ? "" : "s"} permanently?
-                    </div>
-                    <p className="text-[11px] text-[var(--text-secondary)]">
-                      This cannot be undone.
-                    </p>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={bulkDeleting}
-                        onClick={() => void handleBulkDeleteConfirm()}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
-                      >
-                        {bulkDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        disabled={bulkDeleting}
-                        onClick={() => setConfirmingBulkDelete(false)}
-                        className="rounded-full bg-[var(--surface-2)] px-3.5 py-1.5 text-xs text-[var(--text-primary)] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : !cfg ? (
-          <div className="flex items-center justify-center gap-2 p-8 text-xs text-[var(--text-secondary)]">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Loading settings...
-          </div>
-        ) : isConfigFormTab ? (
-          <form onSubmit={(e) => void handleSave(e)} className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
-              {error && (
-                <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-[var(--danger)]">
-                  {error}
-                </div>
-              )}
-              {savedNotice && (
-                <div className="rounded-xl border border-[var(--success)]/40 bg-[var(--success)]/10 px-3 py-2 text-[var(--success)]">
-                  {savedNotice}
-                </div>
-              )}
-
-              {/* Tracking Tab */}
-              {activeTab === "telemetry" && (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "Hour a new day begins (default: 4 AM).",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Day starts
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={23}
-                        value={rolloverInput}
-                        onChange={(e) => setRolloverInput(e.target.value)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </label>
-
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "Used for daily streaks and charts.",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Timezone
-                      </span>
-                      <input
-                        type="text"
-                        value={cfg.timezoneId}
-                        onChange={(e) => setCfg({ ...cfg, timezoneId: e.target.value })}
-                        placeholder="America/Chicago or Asia/Tokyo"
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "Idle seconds before starting a new session.",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Session timeout
-                      </span>
-                      <input
-                        type="number"
-                        min={30}
-                        value={gapInput}
-                        onChange={(e) => setGapInput(e.target.value)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </label>
-
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "Ignores AFK pauses in reading speed.",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Pause limit
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        step="0.1"
-                        value={toleranceInput}
-                        onChange={(e) => setToleranceInput(e.target.value)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </label>
-
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "Max seconds per lookup counted toward daily time.",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Max lookup time
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={maxLookupInput}
-                        onChange={(e) => setMaxLookupInput(e.target.value)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                      />
-                    </label>
-                  </div>
-
-                  <label
-                    className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2.5"
-                    {...tipHandlers(
-                      "Prevents 3+ repeated lines from inflating character counts.",
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={cfg.clampRepetitions}
-                      onChange={(e) =>
-                        setCfg({ ...cfg, clampRepetitions: e.target.checked })
-                      }
-                      className="accent-[var(--accent)]"
-                    />
-                    <span className="text-[var(--text-primary)]">
-                      Ignore repeated lines
-                    </span>
-                  </label>
-
-                  <label
-                    className="block"
-                    {...tipHandlers(
-                      "Optional regex for symbols to exclude from character counts.",
-                    )}
-                  >
-                    <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                      Ignored characters
-                    </span>
-                    <input
-                      type="text"
-                      value={cfg.extraPunctuationRegex}
-                      onChange={(e) =>
-                        setCfg({ ...cfg, extraPunctuationRegex: e.target.value })
-                      }
-                      placeholder="e.g. \[[^\]]+\]"
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-                    />
-                  </label>
-                </div>
-              )}
-
-              {/* Reader Tab */}
-              {activeTab === "reader" && (() => {
-                const draftList = epubPatternsDraft
-                  .split(/\r?\n/)
-                  .map((s) => s.trim())
-                  .filter(Boolean);
-                const preview = cleanEpubTitle(SAMPLE_TAGGED_EPUB_TITLE, null, {
-                  enabled: cfg.epubStripPublisherTags ?? true,
-                  customPatterns: draftList,
-                });
-                return (
-                  <>
-                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                    <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-                      <BookOpen className="h-4 w-4 text-[var(--accent)]" />
-                      Title cleanup
-                    </div>
-
-                    <label
-                      className="flex cursor-pointer items-center gap-2.5"
-                      {...tipHandlers(
-                        "Removes publisher and store tags from imported titles without modifying files.",
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={cfg.epubStripPublisherTags ?? true}
-                        onChange={(e) =>
-                          setCfg({
-                            ...cfg,
-                            epubStripPublisherTags: e.target.checked,
-                          })
-                        }
-                        className="rounded border-[var(--border-subtle)]"
-                      />
-                      <span className="font-medium text-[var(--text-primary)]">
-                        Strip store &amp; publisher tags
-                      </span>
-                    </label>
-
-                    <label
-                      className="block"
-                      {...tipHandlers(
-                        "One per line: exact tag or /regex/.",
-                      )}
-                    >
-                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                        Custom patterns
-                      </span>
-                      <textarea
-                        value={epubPatternsDraft}
-                        onChange={(e) => setEpubPatternsDraft(e.target.value)}
-                        rows={3}
-                        placeholder={"【電子限定】\n/\\[MyStore-\\d+\\]/"}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
-                      />
-                    </label>
-
-                    <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2">
-                      <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                        <Sparkles className="h-3 w-3 text-amber-400" />
-                        Title Preview
-                      </div>
-                      <div className="mt-1 text-[11px] text-[var(--text-muted)] line-through">
-                        {SAMPLE_TAGGED_EPUB_TITLE}
-                      </div>
-                      <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                        {preview.cleaned}
-                      </div>
-                      {preview.strippedTags.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {preview.strippedTags.map((tag, idx) => (
-                            <span
-                              key={`${tag}-${idx}`}
-                              className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
-                            >
-                              <Tag className="h-2.5 w-2.5" />
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </>
-                );
-              })()}
-
-              {/* Dictionary Tab */}
-              {activeTab === "hachidori" && dictCfg && (
-                <div className="space-y-4">
+              ) : (
+                <>
                   {/* Shared Enable & Runtime Mode */}
                   <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-                        <Search className="h-4 w-4 text-[var(--accent)]" />
-                        Hachidori
+                      <div>
+                        <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                          <Search className="h-4 w-4 text-[var(--accent)]" />
+                          Hachidori
+                          {dictSaving && (
+                            <span className="text-[11px] font-normal text-[var(--text-secondary)]">
+                              Saving…
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                          Changes save automatically.
+                        </p>
                       </div>
                       <div
                         className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--surface-0)] p-0.5 text-[11px]"
@@ -1374,7 +931,7 @@ export function TelemetrySettingsModal({
                               type="button"
                               aria-pressed={active}
                               onClick={() =>
-                                setDictCfg({ ...dictCfg, mode: opt.id })
+                                void persistDictConfig({ mode: opt.id })
                               }
                               className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
                                 active
@@ -1399,7 +956,7 @@ export function TelemetrySettingsModal({
                         type="checkbox"
                         checked={dictCfg.enabled}
                         onChange={(e) =>
-                          setDictCfg({ ...dictCfg, enabled: e.target.checked })
+                          void persistDictConfig({ enabled: e.target.checked })
                         }
                         className="accent-[var(--accent)]"
                       />
@@ -1565,13 +1122,14 @@ export function TelemetrySettingsModal({
                               </div>
                             )}
 
-                          {showHachidoriSettingsFrame && embeddedStatus.settingsUrl && (
-                            <iframe
-                              src={embeddedStatus.settingsUrl}
-                              title="Hachidori Settings"
-                              className="h-[560px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)]"
-                            />
-                          )}
+                          {showHachidoriSettingsFrame &&
+                            embeddedStatus.settingsUrl && (
+                              <iframe
+                                src={embeddedStatus.settingsUrl}
+                                title="Hachidori Settings"
+                                className="h-[560px] w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)]"
+                              />
+                            )}
                         </div>
                       )}
 
@@ -1590,6 +1148,13 @@ export function TelemetrySettingsModal({
                           max={65535}
                           value={embeddedPortInput}
                           onChange={(e) => setEmbeddedPortInput(e.target.value)}
+                          onBlur={commitEmbeddedPort}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitEmbeddedPort();
+                            }
+                          }}
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
                         />
                       </label>
@@ -1622,7 +1187,9 @@ export function TelemetrySettingsModal({
                           onClick={() => void handleTestDictionary()}
                           className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50 cursor-pointer"
                         >
-                          {testingDict && <Loader2 className="h-3 w-3 animate-spin" />}
+                          {testingDict && (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          )}
                           Test
                         </button>
                       </div>
@@ -1638,10 +1205,15 @@ export function TelemetrySettingsModal({
                         </span>
                         <input
                           type="text"
-                          value={dictCfg.endpoint}
-                          onChange={(e) =>
-                            setDictCfg({ ...dictCfg, endpoint: e.target.value })
-                          }
+                          value={endpointDraft}
+                          onChange={(e) => setEndpointDraft(e.target.value)}
+                          onBlur={commitDictEndpoint}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitDictEndpoint();
+                            }
+                          }}
                           placeholder="http://127.0.0.1:19633"
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
                         />
@@ -1660,7 +1232,10 @@ export function TelemetrySettingsModal({
                               Connected ·{" "}
                               <strong>{dictStatus.version ?? "API"}</strong>
                               {dictStatus.dictionaries.length > 0
-                                ? ` · ${dictStatus.dictionaries.length} dictionaries (${dictStatus.dictionaries.map((d) => d.title).slice(0, 4).join(", ")})`
+                                ? ` · ${dictStatus.dictionaries.length} dictionaries (${dictStatus.dictionaries
+                                    .map((d) => d.title)
+                                    .slice(0, 4)
+                                    .join(", ")})`
                                 : ""}
                             </div>
                           ) : (
@@ -1673,8 +1248,17 @@ export function TelemetrySettingsModal({
 
                   {/* Lookup */}
                   <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      Lookup
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        Lookup
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("anki")}
+                        className="text-[11px] font-medium text-[var(--m3-primary)] hover:underline cursor-pointer"
+                      >
+                        Anki Deck &amp; Mining Settings →
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1690,9 +1274,9 @@ export function TelemetrySettingsModal({
                         <select
                           value={dictCfg.triggerMode}
                           onChange={(e) =>
-                            setDictCfg({
-                              ...dictCfg,
-                              triggerMode: e.target.value as DictionaryTriggerMode,
+                            void persistDictConfig({
+                              triggerMode: e.target
+                                .value as DictionaryTriggerMode,
                             })
                           }
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 text-xs text-[var(--text-primary)]"
@@ -1718,353 +1302,587 @@ export function TelemetrySettingsModal({
                           type="number"
                           min={4}
                           max={64}
-                          value={dictCfg.scanLength}
-                          onChange={(e) =>
-                            setDictCfg({
-                              ...dictCfg,
-                              scanLength: Number(e.target.value) || 16,
-                            })
-                          }
+                          value={scanLengthDraft}
+                          onChange={(e) => setScanLengthDraft(e.target.value)}
+                          onBlur={commitScanLength}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitScanLength();
+                            }
+                          }}
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 text-xs text-[var(--text-primary)]"
                         />
                       </label>
                     </div>
                   </div>
+                </>
+              )}
+            </div>
+          ) : !cfg ? (
+            <div className="flex items-center justify-center gap-2 p-8 text-xs text-[var(--text-secondary)]">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading settings...
+            </div>
+          ) : isConfigFormTab ? (
+            <form
+              onSubmit={(e) => void handleSave(e)}
+              className="flex flex-1 flex-col overflow-hidden"
+            >
+              <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+                {error && (
+                  <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-[var(--danger)]">
+                    {error}
+                  </div>
+                )}
+                {savedNotice && (
+                  <div className="rounded-xl border border-[var(--success)]/40 bg-[var(--success)]/10 px-3 py-2 text-[var(--success)]">
+                    {savedNotice}
+                  </div>
+                )}
 
-                  {/* Anki */}
-                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      Anki
-                    </div>
-
+                {/* Tracking Tab */}
+                {activeTab === "telemetry" && (
+                  <div className="space-y-4">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label
                         className="block"
                         {...tipHandlers(
-                          "Leave blank to use Hachidori's default deck.",
+                          "Hour a new day begins (default: 4 AM).",
                         )}
                       >
                         <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                          Deck
+                          Day starts
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={rolloverInput}
+                          onChange={(e) => setRolloverInput(e.target.value)}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                        />
+                      </label>
+
+                      <label
+                        className="block"
+                        {...tipHandlers("Used for daily streaks and charts.")}
+                      >
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Timezone
                         </span>
                         <input
                           type="text"
-                          value={dictCfg.ankiDeck}
+                          value={cfg.timezoneId}
                           onChange={(e) =>
-                            setDictCfg({ ...dictCfg, ankiDeck: e.target.value })
+                            setCfg({ ...cfg, timezoneId: e.target.value })
                           }
-                          placeholder="Auto"
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                          placeholder="America/Chicago or Asia/Tokyo"
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <label
+                        className="block"
+                        {...tipHandlers(
+                          "Idle seconds before starting a new session.",
+                        )}
+                      >
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Session timeout
+                        </span>
+                        <input
+                          type="number"
+                          min={30}
+                          value={gapInput}
+                          onChange={(e) => setGapInput(e.target.value)}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                        />
+                      </label>
+
+                      <label
+                        className="block"
+                        {...tipHandlers("Ignores AFK pauses in reading speed.")}
+                      >
+                        <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                          Pause limit
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          step="0.1"
+                          value={toleranceInput}
+                          onChange={(e) => setToleranceInput(e.target.value)}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
                         />
                       </label>
 
                       <label
                         className="block"
                         {...tipHandlers(
-                          "Leave blank to use Hachidori's default note type.",
+                          "Max seconds per lookup counted toward daily time.",
                         )}
                       >
                         <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                          Note type
+                          Max lookup time
                         </span>
                         <input
-                          type="text"
-                          value={dictCfg.ankiModel}
-                          onChange={(e) =>
-                            setDictCfg({ ...dictCfg, ankiModel: e.target.value })
-                          }
-                          placeholder="Auto"
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                          type="number"
+                          min={0}
+                          value={maxLookupInput}
+                          onChange={(e) => setMaxLookupInput(e.target.value)}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
                         />
                       </label>
                     </div>
-                  </div>
-                </div>
-              )}
-
-              {/* GSM Tab */}
-              {activeTab === "gsm" && (
-                <div className="space-y-4">
-                  <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                        <Server className="h-4 w-4 text-[var(--accent)]" />
-                        Local API
-                      </div>
-                      {status && (
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium ${
-                            status.running
-                              ? "bg-[var(--success)]/15 text-[var(--success)]"
-                              : "bg-[var(--surface-2)] text-[var(--text-muted)]"
-                          }`}
-                        >
-                          {status.running
-                            ? status.bindAddr
-                              ? status.bindAddr
-                              : "Active"
-                            : "Stopped"}
-                        </span>
-                      )}
-                    </div>
-
-                    {status?.lastError && (
-                      <div className="text-[var(--danger)]">{status.lastError}</div>
-                    )}
 
                     <label
-                      className="flex cursor-pointer items-center gap-2"
+                      className="flex cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2.5"
                       {...tipHandlers(
-                        "Lets GSM and external tools send live data.",
+                        "Prevents 3+ repeated lines from inflating character counts.",
                       )}
                     >
                       <input
                         type="checkbox"
-                        checked={cfg.httpApiEnabled}
+                        checked={cfg.clampRepetitions}
                         onChange={(e) =>
-                          setCfg({ ...cfg, httpApiEnabled: e.target.checked })
+                          setCfg({ ...cfg, clampRepetitions: e.target.checked })
                         }
                         className="accent-[var(--accent)]"
                       />
-                      <span className="font-medium text-[var(--text-primary)]">
-                        Enable local API
+                      <span className="text-[var(--text-primary)]">
+                        Ignore repeated lines
                       </span>
                     </label>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <div
-                        className="sm:col-span-2"
-                        {...tipHandlers(
-                          "Paste into GSM sync settings.",
-                        )}
-                      >
-                        <span className="mb-1 block text-[var(--text-muted)]">
-                          API URL
-                        </span>
-                        <div className="flex gap-1.5">
+                    <label
+                      className="block"
+                      {...tipHandlers(
+                        "Optional regex for symbols to exclude from character counts.",
+                      )}
+                    >
+                      <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                        Ignored characters
+                      </span>
+                      <input
+                        type="text"
+                        value={cfg.extraPunctuationRegex}
+                        onChange={(e) =>
+                          setCfg({
+                            ...cfg,
+                            extraPunctuationRegex: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. \[[^\]]+\]"
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {/* Reader Tab */}
+                {activeTab === "reader" &&
+                  (() => {
+                    const draftList = epubPatternsDraft
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const preview = cleanEpubTitle(
+                      SAMPLE_TAGGED_EPUB_TITLE,
+                      null,
+                      {
+                        enabled: cfg.epubStripPublisherTags ?? true,
+                        customPatterns: draftList,
+                      },
+                    );
+                    return (
+                      <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+                        <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
+                          <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+                          Title cleanup
+                        </div>
+
+                        <label
+                          className="flex cursor-pointer items-center gap-2.5"
+                          {...tipHandlers(
+                            "Removes publisher and store tags from imported titles without modifying files.",
+                          )}
+                        >
                           <input
-                            type="text"
-                            readOnly
-                            value={apiUrl}
-                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                            type="checkbox"
+                            checked={cfg.epubStripPublisherTags ?? true}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                epubStripPublisherTags: e.target.checked,
+                              })
+                            }
+                            className="rounded border-[var(--border-subtle)]"
                           />
-                          <button
-                            type="button"
-                            onClick={handleCopyApiUrl}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-                          >
-                            {copiedUrl ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                                Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" />
-                                Copy
-                              </>
-                            )}
-                          </button>
+                          <span className="font-medium text-[var(--text-primary)]">
+                            Strip store &amp; publisher tags
+                          </span>
+                        </label>
+
+                        <label
+                          className="block"
+                          {...tipHandlers(
+                            "One per line: exact tag or /regex/.",
+                          )}
+                        >
+                          <span className="mb-1 block font-medium text-[var(--text-secondary)]">
+                            Custom patterns
+                          </span>
+                          <textarea
+                            value={epubPatternsDraft}
+                            onChange={(e) =>
+                              setEpubPatternsDraft(e.target.value)
+                            }
+                            rows={3}
+                            placeholder={"【電子限定】\n/\\[MyStore-\\d+\\]/"}
+                            className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
+                          />
+                        </label>
+
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-0)] px-3 py-2">
+                          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                            <Sparkles className="h-3 w-3 text-amber-400" />
+                            Title Preview
+                          </div>
+                          <div className="mt-1 text-[11px] text-[var(--text-muted)] line-through">
+                            {SAMPLE_TAGGED_EPUB_TITLE}
+                          </div>
+                          <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                            {preview.cleaned}
+                          </div>
+                          {preview.strippedTags.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {preview.strippedTags.map((tag, idx) => (
+                                <span
+                                  key={`${tag}-${idx}`}
+                                  className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300"
+                                >
+                                  <Tag className="h-2.5 w-2.5" />
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
+                    );
+                  })()}
 
-                      <label
-                        className="block"
-                        {...tipHandlers(
-                          "Default: 3031.",
+                {/* GSM Tab */}
+                {activeTab === "gsm" && (
+                  <div className="space-y-4">
+                    <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                          <Server className="h-4 w-4 text-[var(--accent)]" />
+                          Local API
+                        </div>
+                        {status && (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-medium ${
+                              status.running
+                                ? "bg-[var(--success)]/15 text-[var(--success)]"
+                                : "bg-[var(--surface-2)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {status.running
+                              ? status.bindAddr
+                                ? status.bindAddr
+                                : "Active"
+                              : "Stopped"}
+                          </span>
                         )}
-                      >
-                        <span className="mb-1 block text-[var(--text-muted)]">Port</span>
-                        <input
-                          type="number"
-                          min={1024}
-                          max={65535}
-                          value={portInput}
-                          onChange={(e) => setPortInput(e.target.value)}
-                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm text-[var(--text-primary)]"
-                        />
-                      </label>
-                    </div>
+                      </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label
-                        className="block"
-                        {...tipHandlers(
-                          "Safe allows logging only. Full adds metadata proxy routes.",
-                        )}
-                      >
-                        <span className="mb-1 block text-[var(--text-muted)]">
-                          Scope
-                        </span>
-                        <select
-                          value={cfg.httpApiScope}
-                          onChange={(e) =>
-                            setCfg({ ...cfg, httpApiScope: e.target.value })
-                          }
-                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm text-[var(--text-primary)]"
-                        >
-                          <option value="automation">Safe</option>
-                          <option value="full">Full</option>
-                        </select>
-                      </label>
+                      {status?.lastError && (
+                        <div className="text-[var(--danger)]">
+                          {status.lastError}
+                        </div>
+                      )}
 
                       <label
-                        className="flex cursor-pointer items-center gap-2 self-end pb-2"
+                        className="flex cursor-pointer items-center gap-2"
                         {...tipHandlers(
-                          "Allows other devices on your Wi-Fi to connect.",
+                          "Lets GSM and external tools send live data.",
                         )}
                       >
                         <input
                           type="checkbox"
-                          checked={cfg.httpApiAllowLan}
+                          checked={cfg.httpApiEnabled}
                           onChange={(e) =>
-                            setCfg({ ...cfg, httpApiAllowLan: e.target.checked })
+                            setCfg({ ...cfg, httpApiEnabled: e.target.checked })
                           }
                           className="accent-[var(--accent)]"
                         />
-                        <span className="text-[var(--text-secondary)]">Allow LAN</span>
+                        <span className="font-medium text-[var(--text-primary)]">
+                          Enable local API
+                        </span>
+                      </label>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div
+                          className="sm:col-span-2"
+                          {...tipHandlers("Paste into GSM sync settings.")}
+                        >
+                          <span className="mb-1 block text-[var(--text-muted)]">
+                            API URL
+                          </span>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              readOnly
+                              value={apiUrl}
+                              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleCopyApiUrl}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+                            >
+                              {copiedUrl ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" />
+                                  Copy
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <label
+                          className="block"
+                          {...tipHandlers("Default: 3031.")}
+                        >
+                          <span className="mb-1 block text-[var(--text-muted)]">
+                            Port
+                          </span>
+                          <input
+                            type="number"
+                            min={1024}
+                            max={65535}
+                            value={portInput}
+                            onChange={(e) => setPortInput(e.target.value)}
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm text-[var(--text-primary)]"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label
+                          className="block"
+                          {...tipHandlers(
+                            "Safe allows logging only. Full adds metadata proxy routes.",
+                          )}
+                        >
+                          <span className="mb-1 block text-[var(--text-muted)]">
+                            Scope
+                          </span>
+                          <select
+                            value={cfg.httpApiScope}
+                            onChange={(e) =>
+                              setCfg({ ...cfg, httpApiScope: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm text-[var(--text-primary)]"
+                          >
+                            <option value="automation">Safe</option>
+                            <option value="full">Full</option>
+                          </select>
+                        </label>
+
+                        <label
+                          className="flex cursor-pointer items-center gap-2 self-end pb-2"
+                          {...tipHandlers(
+                            "Allows other devices on your Wi-Fi to connect.",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cfg.httpApiAllowLan}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                httpApiAllowLan: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="text-[var(--text-secondary)]">
+                            Allow LAN
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* GSM Sync Preferences (persisted in TelemetryConfig) */}
+                    <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        GSM Sync Preferences
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label
+                          className="flex cursor-pointer items-center gap-2"
+                          {...tipHandlers(
+                            "Accept background sync pushes from GSM.",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cfg.gsmAutoSync ?? true}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                gsmAutoSync: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="text-[var(--text-primary)]">
+                            Auto-sync
+                          </span>
+                        </label>
+
+                        <label className="block">
+                          <span className="mb-1 block text-[var(--text-muted)]">
+                            Frequency
+                          </span>
+                          <select
+                            value={cfg.gsmSyncFrequency ?? "realtime"}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                gsmSyncFrequency: e.target
+                                  .value as GsmSyncFrequency,
+                              })
+                            }
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <option value="realtime">Real-time</option>
+                            <option value="5m">Every 5 min</option>
+                            <option value="15m">Every 15 min</option>
+                            <option value="manual">Manual</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <label
+                          className="flex cursor-pointer items-center gap-2"
+                          {...tipHandlers(
+                            "Include titles tracked outside Kyaru.",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cfg.gsmExternalMedia ?? true}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                gsmExternalMedia: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="text-[var(--text-primary)]">
+                            External media
+                          </span>
+                        </label>
+
+                        <label
+                          className="flex cursor-pointer items-center gap-2"
+                          {...tipHandlers(
+                            "Cache covers from GSM when missing.",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={cfg.gsmSyncCovers ?? true}
+                            onChange={(e) =>
+                              setCfg({
+                                ...cfg,
+                                gsmSyncCovers: e.target.checked,
+                              })
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span className="text-[var(--text-primary)]">
+                            Covers
+                          </span>
+                        </label>
+                      </div>
+
+                      <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={cfg.gsmImportedCsv ?? false}
+                          onChange={(e) =>
+                            setCfg({
+                              ...cfg,
+                              gsmImportedCsv: e.target.checked,
+                            })
+                          }
+                          className="mt-0.5 accent-[var(--accent)]"
+                        />
+                        <span>
+                          <span className="block font-medium text-[var(--text-primary)]">
+                            Imported a CSV
+                          </span>
+                          <span className="block text-[11px] leading-relaxed text-[var(--text-muted)]">
+                            Match incoming GSM pushes against previously imported CSV entries
+                            without creating duplicates.
+                          </span>
+                        </span>
                       </label>
                     </div>
                   </div>
+                )}
+              </div>
 
-                  {/* GSM Sync Preferences */}
-                  <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label
-                        className="flex cursor-pointer items-center gap-2"
-                        {...tipHandlers(
-                          "Accept background sync pushes from GSM.",
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={gsmPrefs.autoSync}
-                          onChange={(e) =>
-                            setGsmPrefs({ ...gsmPrefs, autoSync: e.target.checked })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span className="text-[var(--text-primary)]">
-                          Auto-sync
-                        </span>
-                      </label>
+              <div className="flex items-center justify-end border-t border-[var(--border-subtle)] px-6 py-3">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] disabled:opacity-50 cursor-pointer"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Save
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </div>
 
-                      {/* No hover tooltip on Sync frequency per user preference */}
-                      <label className="block">
-                        <span className="mb-1 block text-[var(--text-muted)]">
-                          Frequency
-                        </span>
-                        <select
-                          value={gsmPrefs.frequency}
-                          onChange={(e) =>
-                            setGsmPrefs({
-                              ...gsmPrefs,
-                              frequency: e.target.value as GsmPrefs["frequency"],
-                            })
-                          }
-                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                        >
-                          <option value="15m">Every 15 min</option>
-                          <option value="30m">Every 30 min</option>
-                          <option value="60m">Every hour</option>
-                          <option value="manual">Manual</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label
-                        className="flex cursor-pointer items-center gap-2"
-                        {...tipHandlers(
-                          "Include titles tracked outside Kyaru.",
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={gsmPrefs.includeExternal}
-                          onChange={(e) =>
-                            setGsmPrefs({
-                              ...gsmPrefs,
-                              includeExternal: e.target.checked,
-                            })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span className="text-[var(--text-primary)]">
-                          External media
-                        </span>
-                      </label>
-
-                      <label
-                        className="flex cursor-pointer items-center gap-2"
-                        {...tipHandlers(
-                          "Cache covers from GSM when missing.",
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={gsmPrefs.syncCovers}
-                          onChange={(e) =>
-                            setGsmPrefs({ ...gsmPrefs, syncCovers: e.target.checked })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        <span className="text-[var(--text-primary)]">
-                          Covers
-                        </span>
-                      </label>
-                    </div>
-
-                    {/* No hover tooltip on Imported a CSV blurb */}
-                    <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5">
-                      <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-[var(--text-secondary)]">
-                        <span>Imported a CSV?</span>
-                        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      </summary>
-                      <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                        Existing entries match automatically without duplicates.
-                      </p>
-                    </details>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-6 py-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Close
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] disabled:opacity-50 cursor-pointer"
-              >
-                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Save
-              </button>
-            </div>
-          </form>
-        ) : null}
+        {/* Floating Setting Explanation Tooltip */}
+        {floatingTip && (
+          <div
+            role="tooltip"
+            style={{
+              top: floatingTip.top,
+              left: floatingTip.left,
+              transform: "translate(-50%, -100%)",
+            }}
+            className="pointer-events-none fixed z-[60] max-w-xs rounded-xl border border-[var(--border-strong)] bg-[var(--m3-surface-highest)] px-3 py-2 text-[11px] leading-relaxed text-[var(--m3-on-surface)] shadow-xl"
+          >
+            {floatingTip.text}
+          </div>
+        )}
       </div>
 
-      {/* Floating Setting Explanation Tooltip */}
-      {floatingTip && (
-        <div
-          role="tooltip"
-          style={{
-            top: floatingTip.top,
-            left: floatingTip.left,
-            transform: "translate(-50%, -100%)",
-          }}
-          className="pointer-events-none fixed z-[60] max-w-xs rounded-xl border border-[var(--border-strong)] bg-[var(--m3-surface-highest)] px-3 py-2 text-[11px] leading-relaxed text-[var(--m3-on-surface)] shadow-xl"
-        >
-          {floatingTip.text}
-        </div>
+      {showLogoStudio && (
+        <LogoStudioModal onClose={() => setShowLogoStudio(false)} />
       )}
-    </div>
+    </>
   );
 }

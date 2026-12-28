@@ -81,11 +81,11 @@ describe("HoshiEpubReader Android UI", () => {
       screen.getByRole("button", { name: "Pause statistics tracking" }),
     ).toBeTruthy();
     expect(screen.getByLabelText("Reading progress scrubber")).toBeTruthy();
-    const backFab = screen.getByRole("button", { name: "Back to Dashboard" });
+    const backFab = screen.getByRole("button", { name: "Back to Bookshelf" });
 
-    // Open expanding ReaderFabMenu
+    // Open expanding ReaderFabMenu (Display sheet is consolidated into Appearance -> Display tab)
     fireEvent.click(screen.getByRole("button", { name: "Reader menu" }));
-    expect(screen.getByRole("button", { name: "Display" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Display" })).toBeNull();
     expect(screen.getByRole("button", { name: "Appearance" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Go To" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Statistics" })).toBeTruthy();
@@ -93,12 +93,16 @@ describe("HoshiEpubReader Android UI", () => {
       screen.getByRole("button", { name: "Media & Sasayaki" }),
     ).toBeTruthy();
 
-    // Open Display sheet: strictly Kyaru Light & Kyaru Dark (no Sepia / E-ink / Paper / Night / OLED)
-    fireEvent.click(screen.getByRole("button", { name: "Display" }));
+    // Open Appearance -> Display tab: strictly Kyaru Light & Kyaru Dark (no Sepia / E-ink / Paper / Night / OLED)
+    fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Display" }));
     const lightBtn = screen.getByRole("button", { name: /^Kyaru Light\b/i });
     const darkBtn = screen.getByRole("button", { name: /^Kyaru Dark\b/i });
     expect(lightBtn).toBeTruthy();
     expect(darkBtn).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Match Main App Theme/i }),
+    ).toBeTruthy();
     expect(screen.queryByText(/\bSepia\b/i)).toBeNull();
     expect(screen.queryByText(/\bE-ink\b/i)).toBeNull();
     expect(screen.queryByText(/\bOLED\b/i)).toBeNull();
@@ -121,8 +125,9 @@ describe("HoshiEpubReader Android UI", () => {
       expect(progress.readerTheme).toBe("kyaru-dark");
     });
 
-    // Close Display sheet
-    fireEvent.click(screen.getByRole("button", { name: "Close Display" }));
+    // Close Appearance sheet (single canonical close button, no duplicate drag-handle button)
+    expect(screen.queryByRole("button", { name: "Close sheet" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close Appearance" }));
 
     // Open Go To sheet & jump to another chapter to exercise Jump Back / Forward history
     fireEvent.click(screen.getByRole("button", { name: "Reader menu" }));

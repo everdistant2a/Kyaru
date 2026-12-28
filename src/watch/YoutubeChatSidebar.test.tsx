@@ -266,8 +266,14 @@ describe("VideoPlayer YouTube Live integration", () => {
       expect(cmdSpy).toHaveBeenCalledWith({ type: "seekLive" });
     });
 
-    // Live stream auto-switches sidebar to Live Chat and renders tab switcher
+    // Live stream auto-switches sidebar to Live Chat and renders unified tab switcher
     expect(screen.getByTestId("video-sidebar-tabs")).toBeTruthy();
+    expect(screen.getByTestId("youtube-chat-sidebar")).toBeTruthy();
+
+    // Closing sidebar shows dynamically-labeled Live Chat reopen button in top bar, and clicking it reopens chat
+    fireEvent.click(screen.getByRole("button", { name: "Close sidebar" }));
+    expect(screen.queryByTestId("youtube-chat-sidebar")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Live Chat" }));
     expect(screen.getByTestId("youtube-chat-sidebar")).toBeTruthy();
 
     // Switching back to Transcript tab works cleanly

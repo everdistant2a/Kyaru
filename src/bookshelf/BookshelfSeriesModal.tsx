@@ -1,44 +1,5 @@
-import { useMemo } from "react";
-import {
-  SeriesLinkModal,
-  type SeriesLinkCandidate,
-} from "../library/SeriesLinkModal";
-import {
-  detectBookshelfGrouping,
-  extractSeriesStem,
-} from "../reader/epub/bookshelfGrouping";
-import type { AppServices, BookshelfWork, Series } from "../services/types";
-
-export interface BookshelfSeriesLinkedResult {
-  targetWorkUid: string;
-  seriesUid: string;
-  seriesTitle: string;
-  linkedCount: number;
-}
-
-export interface BookshelfSeriesModalProps {
-  services: AppServices;
-  selectedBooks: BookshelfWork[];
-  allBooks?: BookshelfWork[];
-  onLinked: (result: BookshelfSeriesLinkedResult) => void;
-  onClose: () => void;
-}
-
-export function suggestSeriesTitle(books: BookshelfWork[]): string {
-  if (books.length === 0) return "";
-  const grouping = detectBookshelfGrouping(
-    books.map((b) => ({
-      title: b.title,
-      suggestedWorkTitle: b.title,
-      suggestedNumberLabel: b.units[0]?.numberLabel ?? "1",
-      matchedWorkUid: null,
-    })),
-  );
-  const candidate = grouping.suggestedBookshelfName.trim();
-  if (candidate) return candidate;
-  const fallbackStem = extractSeriesStem(books[0].title).stem.trim();
-  return fallbackStem || books[0].title.trim();
-}
+import type { SeriesLinkCandidate } from "../library/SeriesLinkModal";
+import type { BookshelfWork } from "../services/types";
 
 export function flattenBookshelfToSeriesCandidates(
   selectedBooks: BookshelfWork[],
@@ -78,39 +39,4 @@ export function flattenBookshelfToSeriesCandidates(
     candidates: Array.from(byWorkUid.values()),
     initialSeriesUid,
   };
-}
-
-/**
- * Non-destructive Option S1 delegation to the shared `SeriesLinkModal`.
- * Replaces the legacy `mergeWorks` loop so every linked book retains its own
- * Media card, cover, sessions, speed, and vocabulary stats.
- */
-export function BookshelfSeriesModal({
-  services,
-  selectedBooks,
-  onLinked,
-  onClose,
-}: BookshelfSeriesModalProps) {
-  const { candidates, initialSeriesUid } = useMemo(
-    () => flattenBookshelfToSeriesCandidates(selectedBooks),
-    [selectedBooks],
-  );
-
-  return (
-    <SeriesLinkModal
-      services={services}
-      open={candidates.length > 0}
-      candidates={candidates}
-      initialSeriesUid={initialSeriesUid}
-      onClose={onClose}
-      onSaved={(series: Series) => {
-        onLinked({
-          targetWorkUid: series.uid,
-          seriesUid: series.uid,
-          seriesTitle: series.title,
-          linkedCount: candidates.length,
-        });
-      }}
-    />
-  );
 }

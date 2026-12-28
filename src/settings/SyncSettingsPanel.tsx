@@ -13,12 +13,12 @@ import type {
   SyncConfig,
   SyncConfigUpdate,
   SyncConnectionTestResult,
-  SyncMediaPolicy,
   SyncRunResult,
   SyncStatus,
   SyncTransportKind,
 } from "../services/types";
 import { HoshiAndroidSyncPanel } from "./HoshiAndroidSyncPanel";
+import { SyncPayloadPolicySection } from "./SyncPayloadPolicySection";
 import { examplePath } from "../utils/path";
 
 interface SyncSettingsPanelProps {
@@ -143,28 +143,6 @@ const PROVIDER_OPTIONS: Array<{ id: SyncTransportKind; label: string }> = [
   { id: "disabled", label: "Off" },
   { id: "google_drive", label: "Google Drive" },
   { id: "local_folder", label: "Shared Folder" },
-];
-
-const MEDIA_POLICY_OPTIONS: Array<{
-  id: SyncMediaPolicy;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: "auto_novels_ondemand_manga",
-    label: "Auto-Download Novels · On-Demand Manga",
-    description: "Sync EPUB novels automatically and download manga volumes when tapped.",
-  },
-  {
-    id: "auto_all",
-    label: "Auto-Download All Books & Manga",
-    description: "Download both EPUB novels and manga archives automatically on sync.",
-  },
-  {
-    id: "progress_only",
-    label: "Progress, Covers & Stats Only",
-    description: "Keep reading files local to each device and sync bookmarks and statistics only.",
-  },
 ];
 
 export function SyncSettingsPanel({
@@ -864,116 +842,30 @@ export function SyncSettingsPanel({
           What to Sync
         </h3>
 
-        {/* Books & Manga Files Policy */}
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-[var(--m3-on-surface)]">
-            Books &amp; Manga Files
-          </legend>
-          <div className="space-y-2 pt-1">
-            {MEDIA_POLICY_OPTIONS.map((opt) => (
-              <label
-                key={opt.id}
-                className="flex cursor-pointer items-start gap-2.5 text-xs"
-              >
-                <input
-                  type="radio"
-                  name="sync-media-policy"
-                  value={opt.id}
-                  checked={config.syncMediaPolicy === opt.id}
-                  onChange={() => void persistConfig({ syncMediaPolicy: opt.id })}
-                  className="mt-0.5 accent-[var(--m3-primary)]"
-                />
-                <span>
-                  <span className="font-medium text-[var(--m3-on-surface)]">
-                    {opt.label}
-                  </span>
-                  <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                    {opt.description}
-                  </span>
-                </span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-
-        {/* Core Sync Toggles */}
-        <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={config.syncPreferences}
-              onChange={(e) =>
-                void persistConfig({ syncPreferences: e.target.checked })
-              }
-              className="mt-0.5 accent-[var(--m3-primary)]"
-            />
-            <span>
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Preferences &amp; Settings
-              </span>
-              <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                Syncs portable reader, theme, Library view/sort, goal, EPUB title, and Watch
-                mining preferences.
-              </span>
-            </span>
-          </label>
-
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={config.syncCovers}
-              onChange={(e) => void persistConfig({ syncCovers: e.target.checked })}
-              className="mt-0.5 accent-[var(--m3-primary)]"
-            />
-            <span>
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Cover Images
-              </span>
-              <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                Syncs work and volume cover artwork alongside your library.
-              </span>
-            </span>
-          </label>
-        </div>
-
-        {/* Opt-In Sensitive Items */}
-        <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={Boolean(config.syncMediaServers)}
-              onChange={(e) =>
-                void persistConfig({ syncMediaServers: e.target.checked })
-              }
-              className="mt-0.5 accent-[var(--m3-primary)]"
-            />
-            <span>
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Media Servers (Jellyfin / Plex)
-              </span>
-              <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                Opt-in: includes server URLs and access tokens in your sync target.
-              </span>
-            </span>
-          </label>
-
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={Boolean(config.syncJimaku)}
-              onChange={(e) => void persistConfig({ syncJimaku: e.target.checked })}
-              className="mt-0.5 accent-[var(--m3-primary)]"
-            />
-            <span>
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Jimaku API Key
-              </span>
-              <span className="block text-[11px] text-[var(--m3-on-surface-variant)]">
-                Opt-in: includes your personal Jimaku API key in your sync target.
-              </span>
-            </span>
-          </label>
-        </div>
+        <SyncPayloadPolicySection
+          radioGroupName="sync-media-policy"
+          targetDescription="your sync target"
+          mediaPolicy={config.syncMediaPolicy}
+          onChangeMediaPolicy={(policy) =>
+            void persistConfig({ syncMediaPolicy: policy })
+          }
+          syncPreferences={config.syncPreferences}
+          onChangeSyncPreferences={(checked) =>
+            void persistConfig({ syncPreferences: checked })
+          }
+          syncCovers={config.syncCovers}
+          onChangeSyncCovers={(checked) =>
+            void persistConfig({ syncCovers: checked })
+          }
+          syncMediaServers={Boolean(config.syncMediaServers)}
+          onChangeSyncMediaServers={(checked) =>
+            void persistConfig({ syncMediaServers: checked })
+          }
+          syncJimaku={Boolean(config.syncJimaku)}
+          onChangeSyncJimaku={(checked) =>
+            void persistConfig({ syncJimaku: checked })
+          }
+        />
 
         <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
           Device-local file paths, MPV plugins, HTTP server bind settings, and torrent jobs are

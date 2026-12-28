@@ -13,21 +13,19 @@ import {
   ArchiveRestore,
   ArrowLeft,
   Check,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
-  Download,
   Edit3,
   Gauge,
   GitBranch,
   GitMerge,
   ImagePlus,
   Layers,
-  Link2,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Search,
   Split,
   Trash2,
@@ -39,13 +37,10 @@ import {
   formatSessionSourceLabel,
   formatWorkSpeed,
 } from "../dashboard/formatters";
-import { QuickLogModal } from "../dashboard/QuickLogModal";
-import { DiffMergeModal } from "../importers/DiffMergeModal";
 import { findRefreshableSource, type ProviderId } from "../importers";
 import type {
   AppServices,
   MediaCategory,
-  MergeWorksResult,
   SessionSummary,
   SplitWorkUnitsIntoSeriesResult,
   TrackingStatus,
@@ -56,9 +51,7 @@ import type {
   WorkTelemetrySummary,
 } from "../services/types";
 import { CoverImage } from "./CoverImage";
-import { CreateVariantModal } from "./CreateVariantModal";
 import { getCategoryDefaultMismatch } from "./mediaCategoryDefaults";
-import { MergeWorkModal } from "./MergeWorkModal";
 import { compareSeriesMembers } from "./sortEngine";
 import { groupByTagNamespace } from "./tagGroups";
 import {
@@ -67,7 +60,6 @@ import {
 } from "./extraData";
 import { ReadingSpeedModal } from "./ReadingSpeedModal";
 import { toWorkSummary } from "./workSummary";
-import { WebnovelUpdateControl } from "../reader/WebnovelUpdateControl";
 
 interface NavigationWorkItem {
   uid: string;
@@ -79,13 +71,19 @@ interface WorkDetailViewProps {
   services: AppServices;
   workUid: string;
   latestDetail?: WorkDetail | null;
+  refreshNonce?: number;
   allWorks?: WorkSummary[];
   navigationWorks?: NavigationWorkItem[];
   siblingVariants?: WorkSummary[];
   onSelectWork?: (workUid: string) => void;
   onOpenSeries?: (seriesUid: string) => void;
-  onVariantCreated?: (detail: WorkDetail) => void;
-  onWorkMerged?: (result: MergeWorksResult) => void;
+  onOpenQuickLog?: (work: WorkSummary) => void;
+  onOpenCreateVariant?: (detail: WorkDetail) => void;
+  onOpenMergeWork?: (work: WorkSummary) => void;
+  onOpenEnrichMetadata?: (
+    detail: WorkDetail,
+    source?: { provider: ProviderId; url: string } | null,
+  ) => void;
   onSplitIntoSeries?: (result: SplitWorkUnitsIntoSeriesResult) => void;
   onSessionsChanged?: () => void;
   onBack: () => void;
@@ -124,13 +122,16 @@ export function WorkDetailView({
   services,
   workUid,
   latestDetail,
+  refreshNonce = 0,
   allWorks,
   navigationWorks = [],
   siblingVariants = [],
   onSelectWork,
   onOpenSeries,
-  onVariantCreated,
-  onWorkMerged,
+  onOpenQuickLog,
+  onOpenCreateVariant,
+  onOpenMergeWork,
+  onOpenEnrichMetadata,
   onSplitIntoSeries,
   onSessionsChanged,
   onBack,
@@ -142,11 +143,8 @@ export function WorkDetailView({
   const [detail, setDetail] = useState<WorkDetail | null>(null);
   const [telemetry, setTelemetry] = useState<WorkTelemetrySummary | null>(null);
   const [workSessions, setWorkSessions] = useState<SessionSummary[]>([]);
-  const [showQuickLog, setShowQuickLog] = useState(false);
   const [showSpeedModal, setShowSpeedModal] = useState(false);
   const [speedSaving, setSpeedSaving] = useState(false);
-  const [showVariantModal, setShowVariantModal] = useState(false);
-  const [showMergeModal, setShowMergeModal] = useState(false);
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
   const [quickBusy, setQuickBusy] = useState(false);
@@ -185,11 +183,6 @@ export function WorkDetailView({
   const [pageCount, setPageCount] = useState("0");
   const [durationSec, setDurationSec] = useState("0");
   const [unitStatus, setUnitStatus] = useState<TrackingStatus>("Not Started");
-  const [importModalSource, setImportModalSource] = useState<{
-    open: boolean;
-    source: { provider: ProviderId; url: string } | null;
-    mode?: "jiten" | "url";
-  }>({ open: false, source: null });
   const [metaClearConfirm, setMetaClearConfirm] = useState(false);
   const [clearingMeta, setClearingMeta] = useState(false);
 
@@ -219,7 +212,7 @@ export function WorkDetailView({
 
   useEffect(() => {
     void loadDetail();
-  }, [loadDetail]);
+  }, [loadDetail, refreshNonce]);
 
   // Synchronize immediately when parent edits work metadata/tags via WorkFormModal or quick actions.
   useEffect(() => {
@@ -343,30 +336,6 @@ export function WorkDetailView({
       await persistWorkPatch({ extraData: nextExtra }, true);
     } finally {
       setSpeedSaving(false);
-    }
-  };
-
-  const handleCreateVariant = async (variant: string) => {
-    if (!detail) return;
-    const created = await services.createWork({
-      title: detail.work.title,
-      variant,
-      category: detail.work.category,
-      subcategory: detail.work.subcategory,
-      status: "Active",
-      trackingStatus: "Not Started",
-      language: detail.work.language,
-      description: detail.work.description,
-      coverBlobSha256: detail.work.coverBlobSha256,
-      characterCountTarget: detail.work.characterCountTarget,
-      unitCountTarget: detail.work.unitCountTarget,
-      extraData: { ...detail.work.extraData },
-      tagUids: detail.tags.map((t) => t.uid),
-    });
-    if (onVariantCreated) {
-      onVariantCreated(created);
-    } else {
-      onDetailChange(created);
     }
   };
 
@@ -618,14 +587,21 @@ export function WorkDetailView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowQuickLog(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 cursor-pointer"
-            >
-              <Clock className="h-4 w-4" />
-              <span>Log Session</span>
-            </button>
+            {onOpenQuickLog && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenQuickLog(
+                    allWorks?.find((w) => w.uid === detail.work.uid) ??
+                      toWorkSummary(detail),
+                  )
+                }
+                className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 cursor-pointer"
+              >
+                <Clock className="h-4 w-4" />
+                <span>Log Session</span>
+              </button>
+            )}
 
             <div className="inline-flex h-10 items-center rounded-full bg-[var(--m3-surface-high)] p-0.5 text-xs">
               <button
@@ -656,43 +632,38 @@ export function WorkDetailView({
                   aria-label="More work actions"
                   className="animate-pop-spring absolute right-0 top-12 z-40 w-60 rounded-2xl border border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] p-1.5 text-xs shadow-2xl"
                 >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowOverflowMenu(false);
-                      setImportModalSource({ open: true, source: null });
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>Import / Enrich</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setShowOverflowMenu(false);
-                      setShowVariantModal(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                  >
-                    <GitBranch className="h-4 w-4" />
-                    <span>Create Variant</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={allWorks !== undefined && allWorks.length < 2}
-                    onClick={() => {
-                      setShowOverflowMenu(false);
-                      setShowMergeModal(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-                  >
-                    <GitMerge className="h-4 w-4" />
-                    <span>Merge Works</span>
-                  </button>
+                  {onOpenCreateVariant && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        onOpenCreateVariant(detail);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                    >
+                      <GitBranch className="h-4 w-4" />
+                      <span>Create Variant</span>
+                    </button>
+                  )}
+                  {onOpenMergeWork && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={allWorks !== undefined && allWorks.length < 2}
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        onOpenMergeWork(
+                          allWorks?.find((w) => w.uid === detail.work.uid) ??
+                            toWorkSummary(detail),
+                        );
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                    >
+                      <GitMerge className="h-4 w-4" />
+                      <span>Merge Works</span>
+                    </button>
+                  )}
                   {units.length >= 2 && (
                     <button
                       type="button"
@@ -907,17 +878,6 @@ export function WorkDetailView({
                       <span>Move to {suggestedCategory}</span>
                     </button>
                   )}
-                  {work.trackingStatus !== "Complete" && (
-                    <button
-                      type="button"
-                      disabled={quickBusy}
-                      onClick={() => void handleQuickTrackingChange("Complete")}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--m3-primary)]/40 bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-primary-container)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <CheckCircle2 className="h-3 w-3" />
-                      Mark Complete
-                    </button>
-                  )}
                   <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5">
                     {work.language}
                   </span>
@@ -927,25 +887,6 @@ export function WorkDetailView({
                     </span>
                   )}
                 </div>
-
-                {work.extraData?.webnovel_url && (
-                  <div className="mt-3 border-t border-[var(--m3-outline-variant)]/40 pt-2.5">
-                    <WebnovelUpdateControl
-                      services={services}
-                      workUid={work.uid}
-                      provider={work.extraData.webnovel_provider ?? null}
-                      url={work.extraData.webnovel_url}
-                      chaptersCount={
-                        work.extraData.webnovel_chapters_count
-                          ? Number.parseInt(work.extraData.webnovel_chapters_count, 10) || null
-                          : null
-                      }
-                      onUpdated={() => {
-                        void loadDetail();
-                      }}
-                    />
-                  </div>
-                )}
 
                 {siblingVariants.length > 1 && onSelectWork && (
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -1152,41 +1093,35 @@ export function WorkDetailView({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMetaClearConfirm(false);
-                        setImportModalSource({
-                          open: true,
-                          source: null,
-                          mode: "jiten",
-                        });
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-                    >
-                      <Search className="h-3.5 w-3.5" />
-                      <span>Search Jiten</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMetaClearConfirm(false);
-                        setImportModalSource({
-                          open: true,
-                          source: refreshSource
-                            ? {
-                                provider: refreshSource.provider.id,
-                                url: refreshSource.url,
-                              }
-                            : null,
-                          mode: "url",
-                        });
-                      }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                      <span>Fetch from URL</span>
-                    </button>
+                    {onOpenEnrichMetadata && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMetaClearConfirm(false);
+                          onOpenEnrichMetadata(detail, null);
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+                      >
+                        <Search className="h-3.5 w-3.5" />
+                        <span>Enrich Metadata</span>
+                      </button>
+                    )}
+                    {onOpenEnrichMetadata && refreshSource && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMetaClearConfirm(false);
+                          onOpenEnrichMetadata(detail, {
+                            provider: refreshSource.provider.id,
+                            url: refreshSource.url,
+                          });
+                        }}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Refresh {refreshSource.provider.label}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={!hasMetadata || clearingMeta}
@@ -1658,65 +1593,6 @@ export function WorkDetailView({
           saving={speedSaving}
           onSave={handleSaveReadingSpeed}
           onClose={() => setShowSpeedModal(false)}
-        />
-      )}
-      {showVariantModal && (
-        <CreateVariantModal
-          workTitle={work.title}
-          existingVariants={
-            siblingVariants.length > 0
-              ? siblingVariants.map((sv) => sv.variant)
-              : [work.variant]
-          }
-          onConfirm={handleCreateVariant}
-          onClose={() => setShowVariantModal(false)}
-        />
-      )}
-      {showMergeModal && detail && (
-        <MergeWorkModal
-          services={services}
-          initialWork={
-            allWorks?.find((w) => w.uid === detail.work.uid) ??
-            toWorkSummary(detail)
-          }
-          allWorks={allWorks}
-          onMerged={(result) => {
-            setShowMergeModal(false);
-            if (result.targetWork.work.uid === workUid) {
-              setDetail(result.targetWork);
-              onDetailChange(result.targetWork);
-              onTitleChange(result.targetWork.work.title);
-              void loadDetail();
-            }
-            onWorkMerged?.(result);
-          }}
-          onClose={() => setShowMergeModal(false)}
-        />
-      )}
-      {importModalSource.open && (
-        <DiffMergeModal
-          services={services}
-          existingDetail={detail}
-          initialSource={importModalSource.source}
-          initialMode={importModalSource.mode}
-          onApplied={(updated) => {
-            setDetail(updated);
-            onDetailChange(updated);
-            onTitleChange(updated.work.title);
-          }}
-          onClose={() => setImportModalSource({ open: false, source: null })}
-        />
-      )}
-      {showQuickLog && detail && (
-        <QuickLogModal
-          services={services}
-          works={[toWorkSummary(detail)]}
-          initialWorkUid={detail.work.uid}
-          onLogged={() => {
-            void loadDetail();
-            onSessionsChanged?.();
-          }}
-          onClose={() => setShowQuickLog(false)}
         />
       )}
     </div>

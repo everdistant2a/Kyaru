@@ -1125,6 +1125,8 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
     await services.saveJimakuConfig({ apiKey: "jmk_secondary_test_1234" });
     const downloadSpy = vi.spyOn(services, "downloadJimakuSubtitle");
 
+    const onOpenAnkiSettings = vi.fn();
+
     render(
       <VideoPlayer
         services={services}
@@ -1135,6 +1137,7 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
         unit={{ ...SAMPLE_UNIT, numberLabel: "S01E04" }}
         onSavePlayback={vi.fn()}
         onClose={vi.fn()}
+        onOpenAnkiSettings={onOpenAnkiSettings}
       />,
     );
 
@@ -1164,6 +1167,12 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
     expect(screen.getByTestId("video-subtitle-primary").textContent).toContain("旅の始まり");
     expect(screen.getAllByText(/Episode_04_WEBRip\.ja\.ass/i).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: /Clear Secondary/i })).toBeTruthy();
+
+    // Clicking Anki & Mining Settings… delegates to canonical Settings -> Anki callback
+    fireEvent.click(
+      screen.getByRole("button", { name: /Anki & Mining Settings/i }),
+    );
+    expect(onOpenAnkiSettings).toHaveBeenCalledTimes(1);
   });
 
   it("unmutes automatically when dragging the volume slider above 0 while muted", async () => {

@@ -16,16 +16,11 @@ import {
 import {
   ArrowLeft,
   BarChart3,
-  Check,
-  Copy,
   CornerUpLeft,
   CornerUpRight,
   Headphones,
-  Highlighter,
   ListTree,
   MoreHorizontal,
-  Palette,
-  Send,
   Sparkles,
   Timer,
   Trash2,
@@ -64,7 +59,6 @@ import {
 } from "./epubDomEngine";
 import {
   EpubAppearanceSheet,
-  EpubDisplaySheet,
   EpubGoToSheet,
   EpubMediaSheet,
   EpubStatisticsSheet,
@@ -101,7 +95,6 @@ type ActiveSheet =
   | "none"
   | "goto"
   | "appearance"
-  | "display"
   | "statistics"
   | "media";
 
@@ -281,7 +274,6 @@ export function HoshiEpubReader({
     x: number;
     y: number;
   } | null>(null);
-  const [copiedLookup, setCopiedLookup] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -1497,36 +1489,6 @@ export function HoshiEpubReader({
     setSelectionState(null);
   };
 
-  const handleLogSentence = (
-    sentence: string,
-    sentenceStartOffset: number,
-  ) => {
-    hasEmittedEventsRef.current = true;
-    void services
-      .ingestReadingEvents([
-        {
-          workUid,
-          unitUid: unit.uid,
-          category: workCategory,
-          subcategory: workSubcategory,
-          rawText: sentence,
-          source: "kyaru:epub",
-          externalLineId: chapter
-            ? `${unit.uid}:ch${chapter.chapterIndex}:${sentenceStartOffset}`
-            : undefined,
-        },
-      ])
-      .then(onLiveStats)
-      .catch(() => {});
-  };
-
-  const handleLogSentenceSelection = () => {
-    if (!selectionState) return;
-    const { ctx } = selectionState;
-    handleLogSentence(ctx.sentenceContext, ctx.sentenceStartOffset);
-    setSelectionState(null);
-  };
-
   // Scrubber commit
   const commitScrub = () => {
     if (scrubPreviewChar === null || !manifest) return;
@@ -1675,13 +1637,12 @@ export function HoshiEpubReader({
   const fabMenuItems: Array<{
     id: Exclude<ActiveSheet, "none">;
     label: string;
-    icon: typeof Palette;
+    icon: typeof Type;
   }> = [
     { id: "media", label: "Media & Sasayaki", icon: Headphones },
     { id: "statistics", label: "Statistics", icon: BarChart3 },
     { id: "goto", label: "Go To", icon: ListTree },
     { id: "appearance", label: "Appearance", icon: Type },
-    { id: "display", label: "Display", icon: Palette },
   ];
 
   const openSheet = (sheet: Exclude<ActiveSheet, "none">) => {
@@ -1916,14 +1877,6 @@ export function HoshiEpubReader({
               <Sparkles className="h-3.5 w-3.5" />
               Look up
             </button>
-            <button
-              type="button"
-              onClick={handleLogSentenceSelection}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 font-semibold text-[var(--m3-on-surface)] cursor-pointer"
-            >
-              <Send className="h-3.5 w-3.5" />
-              Log
-            </button>
           </div>
         )}
 
@@ -2017,32 +1970,14 @@ export function HoshiEpubReader({
                     {lookupBanner.word}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(lookupBanner.word);
-                      setCopiedLookup(true);
-                      window.setTimeout(() => setCopiedLookup(false), 1200);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2.5 py-1 text-xs font-semibold text-[var(--m3-on-surface)] cursor-pointer"
-                  >
-                    {copiedLookup ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    Copy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={dismissLookup}
-                    aria-label="Dismiss lookup"
-                    className="flex h-7 w-7 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={dismissLookup}
+                  aria-label="Dismiss lookup"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
               <p className="rounded-xl bg-[var(--m3-surface)] p-2.5 text-xs leading-relaxed text-[var(--m3-on-surface-variant)]">
                 {lookupBanner.sentence}
@@ -2062,51 +1997,6 @@ export function HoshiEpubReader({
                   onClose={dismissLookup}
                 />
               )}
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleLogSentence(
-                      lookupBanner.sentence,
-                      lookupBanner.sentenceStartOffset,
-                    );
-                    dismissLookup();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-primary-container)] cursor-pointer"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  Log Sentence
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!chapter) return;
-                    const newHl: HoshiHighlight = {
-                      id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                      character:
-                        chapter.cumulativeCharStart +
-                        lookupBanner.sentenceStartOffset,
-                      offset: lookupBanner.word.length,
-                      text: lookupBanner.word,
-                      textFurigana: lookupBanner.furigana,
-                      color: "yellow",
-                      createdAt: Date.now(),
-                    };
-                    onUpdateEpubProgress(
-                      (prev) => ({
-                        ...prev,
-                        highlights: [...(prev.highlights ?? []), newHl],
-                      }),
-                      bookPctNum,
-                    );
-                    dismissLookup();
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-surface)] cursor-pointer"
-                >
-                  <Highlighter className="h-3.5 w-3.5" />
-                  Highlight
-                </button>
-              </div>
             </div>
           </>
         )}
@@ -2137,8 +2027,8 @@ export function HoshiEpubReader({
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back to Dashboard"
-            title="Back to Kyaru Dashboard"
+            aria-label="Back to Bookshelf"
+            title="Back to Bookshelf"
             className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)] shadow-lg transition active:scale-95 cursor-pointer ${
               chromePrefs.showBackButton ? "" : "invisible pointer-events-none"
             }`}
@@ -2280,17 +2170,9 @@ export function HoshiEpubReader({
         <EpubAppearanceSheet
           prefs={prefs}
           chromePrefs={chromePrefs}
+          appMode={appThemeMode}
           onChangePrefs={updatePrefs}
           onChangeChromePrefs={updateChromePrefs}
-          onClose={() => setActiveSheet("none")}
-        />
-      )}
-
-      {activeSheet === "display" && (
-        <EpubDisplaySheet
-          readerTheme={prefs.readerTheme}
-          appMode={appThemeMode}
-          onChangeTheme={(readerTheme) => updatePrefs({ readerTheme })}
           onClose={() => setActiveSheet("none")}
         />
       )}

@@ -25,7 +25,7 @@ export interface MediaServerImportPanelProps {
   services: AppServices;
   existingShows: WatchShelfWork[];
   defaultWorkUid?: string | null;
-  onCancel: () => void;
+  onCancel?: () => void;
   onImported: (result: ImportMediaServerSeriesResult) => void;
   onOpenSettings?: () => void;
 }
@@ -89,7 +89,6 @@ export function MediaServerImportPanel({
   services,
   existingShows,
   defaultWorkUid = null,
-  onCancel,
   onImported,
   onOpenSettings,
 }: MediaServerImportPanelProps) {
@@ -313,8 +312,8 @@ export function MediaServerImportPanel({
             Add your Jellyfin or Plex server in Settings → Media Servers to browse shows and import episodes into Kyaru.
           </p>
         </div>
-        <div className="flex items-center justify-center gap-2">
-          {onOpenSettings && (
+        {onOpenSettings && (
+          <div className="flex items-center justify-center">
             <button
               type="button"
               onClick={onOpenSettings}
@@ -323,15 +322,8 @@ export function MediaServerImportPanel({
               <Settings className="h-3.5 w-3.5" />
               Open Media Server Settings
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onCancel}
-            className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-          >
-            Close
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -542,14 +534,7 @@ export function MediaServerImportPanel({
               })}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={onCancel}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Cancel
-              </button>
+            <div className="flex items-center justify-end pt-2">
               <button
                 type="button"
                 disabled={importing || selectedEpisodeIds.size === 0}

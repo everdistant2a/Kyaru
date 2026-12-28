@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Activity, Flame, Loader2, Radio } from "lucide-react";
+import { Activity, ArrowUpRight, Flame, Loader2, Radio } from "lucide-react";
 import type {
   AppServices,
   DashboardFilterRequest,
@@ -29,7 +29,7 @@ import { RhythmCards } from "./RhythmCards";
 interface DashboardViewProps {
   services: AppServices;
   refreshNonce?: number;
-  embeddedInStats?: boolean;
+  onJumpToActiveWork?: () => void;
 }
 
 function defaultStartForBucket(endDate: string, bucket: RangeBucket): string {
@@ -48,7 +48,7 @@ function defaultStartForBucket(endDate: string, bucket: RangeBucket): string {
 export function DashboardView({
   services,
   refreshNonce = 0,
-  embeddedInStats = false,
+  onJumpToActiveWork,
 }: DashboardViewProps) {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [live, setLive] = useState<LiveStatsSnapshot | null>(null);
@@ -190,24 +190,65 @@ export function DashboardView({
       ? Math.max(today.lookupsCount, live.todayLookupsCount)
       : (today?.lookupsCount ?? 0);
 
-  return (
-    <div className={embeddedInStats ? "" : "h-full overflow-y-auto"}>
-      <div className={embeddedInStats ? "mx-auto max-w-6xl space-y-5" : "mx-auto max-w-6xl space-y-5 p-6"}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {embeddedInStats ? (
-            <p className="text-xs text-[var(--m3-on-surface-variant)]">
-              Logical day {today?.logicalDate ?? todayIsoDate()}
-            </p>
-          ) : (
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-                Immersion Dashboard
-              </h1>
-              <p className="text-xs text-[var(--m3-on-surface-variant)]">
-                Logical day {today?.logicalDate ?? todayIsoDate()}
-              </p>
-            </div>
+  const canJumpToActiveWork = Boolean(
+    live?.activeSessionUid && live?.activeWorkUid && onJumpToActiveWork,
+  );
+
+  const liveBannerBody = live?.activeSessionUid ? (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Radio className="h-4 w-4 animate-pulse text-[var(--m3-primary)]" />
+        <span className="font-semibold">Live: {live.activeWorkTitle}</span>
+        {live.activeUnitLabel && (
+          <span className="rounded-full bg-[var(--m3-surface-lowest)]/40 px-2 py-0.5 text-[11px] font-medium">
+            {live.activeUnitLabel}
+          </span>
+        )}
+        {live.activeCategory && (
+          <span className="rounded-full bg-[var(--m3-surface-lowest)]/40 px-2 py-0.5 text-[11px] font-medium">
+            {live.activeCategory}
+            {live.activeSubcategory ? ` · ${live.activeSubcategory}` : ""}
+          </span>
+        )}
+        {live.activeWorkCategory &&
+          live.activeCategory &&
+          live.activeWorkCategory !== live.activeCategory && (
+            <span className="rounded-full bg-[var(--m3-warning)]/20 px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-warning)]">
+              Override ({live.activeWorkCategory} → {live.activeCategory})
+            </span>
           )}
+      </div>
+      <div className="m3-display-num flex flex-wrap items-center gap-4">
+        <span>Active: {formatDuration(live.activeReadingSeconds)}</span>
+        <span>Lookup: {formatDuration(live.lookupSeconds)}</span>
+        <span>{live.charactersRead.toLocaleString()} chars</span>
+        {live.activeCategory && (
+          <span className="font-semibold">
+            {formatWorkSpeed(
+              live.activeCategory,
+              live.activeSubcategory ?? "",
+              live.liveCph,
+              live.livePph,
+              live.mediaDurationSeconds > 1
+                ? (live.activeReadingSeconds + live.lookupSeconds) /
+                    live.mediaDurationSeconds
+                : 0,
+            )}
+          </span>
+        )}
+        {canJumpToActiveWork && (
+          <ArrowUpRight className="h-4 w-4 text-[var(--m3-primary)]" />
+        )}
+      </div>
+    </>
+  ) : null;
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-[var(--m3-on-surface-variant)]">
+            Logical day {today?.logicalDate ?? todayIsoDate()}
+          </p>
         </div>
 
         {/* Category & Subcategory Filter Bar */}
@@ -272,53 +313,20 @@ export function DashboardView({
         )}
 
         {/* Active Live Session Banner */}
-        {live?.activeSessionUid && (
-          <div className="animate-pop-spring m3-card-20 flex flex-wrap items-center justify-between gap-3 bg-[var(--m3-primary-container)] px-5 py-3.5 text-xs text-[var(--m3-on-primary-container)]">
-            <div className="flex flex-wrap items-center gap-2">
-              <Radio className="h-4 w-4 animate-pulse text-[var(--m3-primary)]" />
-              <span className="font-semibold">
-                Live: {live.activeWorkTitle}
-              </span>
-              {live.activeUnitLabel && (
-                <span className="rounded-full bg-[var(--m3-surface-lowest)]/40 px-2 py-0.5 text-[11px] font-medium">
-                  {live.activeUnitLabel}
-                </span>
-              )}
-              {live.activeCategory && (
-                <span className="rounded-full bg-[var(--m3-surface-lowest)]/40 px-2 py-0.5 text-[11px] font-medium">
-                  {live.activeCategory}
-                  {live.activeSubcategory ? ` · ${live.activeSubcategory}` : ""}
-                </span>
-              )}
-              {live.activeWorkCategory &&
-                live.activeCategory &&
-                live.activeWorkCategory !== live.activeCategory && (
-                  <span className="rounded-full bg-[var(--m3-warning)]/20 px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-warning)]">
-                    Override ({live.activeWorkCategory} → {live.activeCategory})
-                  </span>
-                )}
+        {live?.activeSessionUid &&
+          (canJumpToActiveWork ? (
+            <button
+              type="button"
+              onClick={onJumpToActiveWork}
+              className="animate-pop-spring m3-card-20 flex w-full flex-wrap items-center justify-between gap-3 bg-[var(--m3-primary-container)] px-5 py-3.5 text-left text-xs text-[var(--m3-on-primary-container)] transition hover:brightness-105 cursor-pointer"
+            >
+              {liveBannerBody}
+            </button>
+          ) : (
+            <div className="animate-pop-spring m3-card-20 flex flex-wrap items-center justify-between gap-3 bg-[var(--m3-primary-container)] px-5 py-3.5 text-xs text-[var(--m3-on-primary-container)]">
+              {liveBannerBody}
             </div>
-            <div className="m3-display-num flex flex-wrap items-center gap-4">
-              <span>Active: {formatDuration(live.activeReadingSeconds)}</span>
-              <span>Lookup: {formatDuration(live.lookupSeconds)}</span>
-              <span>{live.charactersRead.toLocaleString()} chars</span>
-              {live.activeCategory && (
-                <span className="font-semibold">
-                  {formatWorkSpeed(
-                    live.activeCategory,
-                    live.activeSubcategory ?? "",
-                    live.liveCph,
-                    live.livePph,
-                    live.mediaDurationSeconds > 1
-                      ? (live.activeReadingSeconds + live.lookupSeconds) /
-                          live.mediaDurationSeconds
-                      : 0,
-                  )}
-                </span>
-              )}
-            </div>
-          </div>
-        )}
+          ))}
 
         {/* Today & All-Time Hero Bento */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -432,15 +440,7 @@ export function DashboardView({
         {/* Category-Isolated Today Speeds & Immersion */}
         {today && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <button
-              type="button"
-              onClick={() =>
-                setCategoryFilter((prev) => (prev === "Watching" ? "All" : "Watching"))
-              }
-              className={`m3-card-20 px-4 py-3.5 text-left text-xs transition cursor-pointer ${
-                categoryFilter === "Watching" ? "ring-2 ring-[var(--m3-primary)]" : ""
-              }`}
-            >
+            <div className="m3-card-20 px-4 py-3.5 text-left text-xs">
               <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
                 <span className="inline-flex items-center gap-1.5">
                   <svg viewBox="0 0 8 8" className="h-2 w-2 shrink-0" aria-hidden="true">
@@ -455,17 +455,9 @@ export function DashboardView({
               <div className="m3-display-num mt-1 text-base font-semibold text-[var(--m3-on-surface)]">
                 {formatWorkSpeed("Watching", "Anime", 0, 0, today.watchingStudyRatio)}
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setCategoryFilter((prev) => (prev === "Listening" ? "All" : "Listening"))
-              }
-              className={`m3-card-20 px-4 py-3.5 text-left text-xs transition cursor-pointer ${
-                categoryFilter === "Listening" ? "ring-2 ring-[var(--m3-primary)]" : ""
-              }`}
-            >
+            <div className="m3-card-20 px-4 py-3.5 text-left text-xs">
               <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
                 <span className="inline-flex items-center gap-1.5">
                   <svg viewBox="0 0 8 8" className="h-2 w-2 shrink-0" aria-hidden="true">
@@ -480,17 +472,9 @@ export function DashboardView({
               <div className="m3-display-num mt-1 text-base font-semibold text-[var(--m3-on-surface)]">
                 {formatWorkSpeed("Listening", "Podcast", 0, 0, today.listeningStudyRatio)}
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setCategoryFilter((prev) => (prev === "Reading" ? "All" : "Reading"))
-              }
-              className={`m3-card-20 px-4 py-3.5 text-left text-xs transition cursor-pointer ${
-                categoryFilter === "Reading" ? "ring-2 ring-[var(--m3-primary)]" : ""
-              }`}
-            >
+            <div className="m3-card-20 px-4 py-3.5 text-left text-xs">
               <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
                 <span className="inline-flex items-center gap-1.5">
                   <svg viewBox="0 0 8 8" className="h-2 w-2 shrink-0" aria-hidden="true">
@@ -508,17 +492,9 @@ export function DashboardView({
               <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
                 Manga: {formatWorkSpeed("Reading", "Manga", today.readingMangaCph, today.readingMangaPph, 0)}
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setCategoryFilter((prev) => (prev === "Playing" ? "All" : "Playing"))
-              }
-              className={`m3-card-20 px-4 py-3.5 text-left text-xs transition cursor-pointer ${
-                categoryFilter === "Playing" ? "ring-2 ring-[var(--m3-primary)]" : ""
-              }`}
-            >
+            <div className="m3-card-20 px-4 py-3.5 text-left text-xs">
               <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
                 <span className="inline-flex items-center gap-1.5">
                   <svg viewBox="0 0 8 8" className="h-2 w-2 shrink-0" aria-hidden="true">
@@ -536,7 +512,7 @@ export function DashboardView({
               <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
                 Games: {formatDuration(today.playingGameImmersionSeconds)}
               </div>
-            </button>
+            </div>
           </div>
         )}
 
@@ -619,7 +595,6 @@ export function DashboardView({
           sessions={snapshot?.recentSessions ?? []}
           onDelete={(uid) => void handleDeleteSession(uid)}
         />
-      </div>
     </div>
   );
 }

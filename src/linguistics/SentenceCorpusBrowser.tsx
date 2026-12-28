@@ -917,7 +917,7 @@ export function SentenceCorpusBrowser({
             </button>
           )}
 
-          {hasActiveFilters && (
+          {hasActiveFilters && (loading || items.length > 0) && (
             <button
               type="button"
               onClick={handleResetFilters}
@@ -1090,15 +1090,17 @@ export function SentenceCorpusBrowser({
           <div className="px-6 py-14 text-center">
             <MessageSquareText className="mx-auto h-7 w-7 text-[var(--text-muted)]" />
             <h3 className="mt-2.5 text-sm font-semibold text-[var(--text-primary)]">
-              No sentences match the active filters
+              {hasActiveFilters
+                ? "No sentences match the active filters"
+                : "No sentences stored in corpus yet"}
             </h3>
             <p className="mx-auto mt-1 max-w-md text-xs text-[var(--text-muted)]">
               {hasActiveFilters
                 ? "Try broadening your search query or clearing the media and readability filters."
                 : "Live immersion lines posted via Kyaru's HTTP API appear here automatically, or you can import your existing GameSentenceMiner history."}
             </p>
-            <div className="mt-4 flex items-center justify-center gap-2">
-              {hasActiveFilters && (
+            {hasActiveFilters && (
+              <div className="mt-4 flex items-center justify-center">
                 <button
                   type="button"
                   onClick={handleResetFilters}
@@ -1107,16 +1109,8 @@ export function SentenceCorpusBrowser({
                   <RotateCcw className="h-3.5 w-3.5" />
                   Reset filters
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={onOpenGsmImport}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--m3-primary)] px-3.5 py-2 text-xs font-medium text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
-              >
-                <Database className="h-3.5 w-3.5" />
-                Import GameSentenceMiner gsm.db
-              </button>
-            </div>
+              </div>
+            )}
           </div>
         ) : (
           <>

@@ -50,13 +50,34 @@ describe("Jimaku integration", () => {
     await screen.findByText(/No Jimaku API key saved yet/i);
   });
 
-  it("prompts for user Jimaku API key inline, searches entries, and attaches subtitles", async () => {
+  it("routes unconfigured users to Open Jimaku Settings, and searches & attaches subtitles once configured", async () => {
     const services = createMockServices();
-    const openExternalUrl = vi
-      .spyOn(services, "openExternalUrl")
-      .mockResolvedValue(undefined);
     const onAttached = vi.fn();
     const onClose = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const { unmount } = render(
+      <JimakuSearchModal
+        services={services}
+        unitUid="unit-test-1"
+        workTitle="Frieren"
+        unitLabel="S01E04"
+        onAttached={onAttached}
+        onClose={onClose}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    await screen.findByText(/No Jimaku API key configured/i);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Open Jimaku Settings/i }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    unmount();
+
+    await services.saveJimakuConfig({ apiKey: "jmk_configured_key_1234" });
+    onClose.mockClear();
 
     render(
       <JimakuSearchModal
@@ -69,24 +90,32 @@ describe("Jimaku integration", () => {
       />,
     );
 
-    await screen.findByText(/Connect Your Jimaku API Key/i);
-    fireEvent.click(screen.getByRole("link", { name: /jimaku\.cc\/account/i }));
-    expect(openExternalUrl).toHaveBeenCalledWith("https://jimaku.cc/account");
-    const keyInput = screen.getByLabelText("Jimaku API Key");
-    fireEvent.change(keyInput, { target: { value: "jmk_inline_key_1234" } });
-    fireEvent.click(screen.getByRole("button", { name: /Save & Continue/i }));
-
-    // Automatically searches using prefilled show title once key is saved
+    // Automatically searches using prefilled show title when key is configured
     await screen.findByText("葬送のフリーレン");
     fireEvent.click(screen.getByText("葬送のフリーレン"));
 
     await screen.findByText("Episode_04_WEBRip.ja.ass");
-    fireEvent.click(screen.getByRole("button", { name: /^Attach$/i }));
+
+    // Filtering to an episode with 0 direct matches shows a single Show All Episodes & Packs recovery CTA
+    vi.spyOn(services, "listJimakuEntryFiles").mockResolvedValueOnce([]);
+    fireEvent.change(screen.getByLabelText("Episode number filter"), {
+      target: { value: "99" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Filter$/i }));
+    const showAllPacksBtn = await screen.findByRole("button", {
+      name: /Show All Episodes & Packs/i,
+    });
+    expect(screen.queryByRole("button", { name: /^Show All$/i })).toBeNull();
+    fireEvent.click(showAllPacksBtn);
+
+    await screen.findByText("Episode_01_WEBRip.ja.ass");
+    const attachBtns = screen.getAllByRole("button", { name: /^Attach$/i });
+    fireEvent.click(attachBtns[0]);
 
     await waitFor(() => {
       expect(onAttached).toHaveBeenCalledTimes(1);
     });
-    expect(onAttached.mock.calls[0][0].fileName).toBe("Episode_04_WEBRip.ja.ass");
+    expect(onAttached.mock.calls[0][0].fileName).toBe("Episode_01_WEBRip.ja.ass");
     expect(onAttached.mock.calls[0][0].source).toBe("jimaku");
     expect(onClose).toHaveBeenCalledTimes(1);
   });

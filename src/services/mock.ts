@@ -983,6 +983,11 @@ export function createMockServices(): AppServices {
     httpApiScope: "automation",
     epubStripPublisherTags: true,
     epubCustomStripPatterns: [],
+    gsmAutoSync: true,
+    gsmSyncFrequency: "realtime",
+    gsmExternalMedia: true,
+    gsmSyncCovers: true,
+    gsmImportedCsv: false,
   };
 
   let portableUiPrefs: Record<string, unknown> = {};
@@ -3542,10 +3547,22 @@ export function createMockServices(): AppServices {
           new RegExp(pat.slice(1, -1));
         }
       }
+      const rawFreq = (input.gsmSyncFrequency ?? "realtime")
+        .trim()
+        .toLowerCase();
+      const gsmSyncFrequency: TelemetryConfig["gsmSyncFrequency"] =
+        rawFreq === "5m" || rawFreq === "15m" || rawFreq === "manual"
+          ? rawFreq
+          : "realtime";
       telemetryConfig = {
         ...input,
         epubStripPublisherTags: input.epubStripPublisherTags ?? true,
         epubCustomStripPatterns: Array.from(new Set(patterns)).slice(0, 64),
+        gsmAutoSync: input.gsmAutoSync ?? true,
+        gsmSyncFrequency,
+        gsmExternalMedia: input.gsmExternalMedia ?? true,
+        gsmSyncCovers: input.gsmSyncCovers ?? true,
+        gsmImportedCsv: input.gsmImportedCsv ?? false,
       };
       for (const uid of Array.from(mockParsedEpubCache.keys())) {
         invalidateMockEpub(uid);

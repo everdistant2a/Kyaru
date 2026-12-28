@@ -24,7 +24,7 @@ export interface TorrentImportPanelProps {
   services: AppServices;
   existingShows: WatchShelfWork[];
   defaultWorkUid?: string | null;
-  onCancel: () => void;
+  onCancel?: () => void;
   onImported: (result: ImportTorrentResult) => void;
 }
 
@@ -69,7 +69,6 @@ export function TorrentImportPanel({
   services,
   existingShows,
   defaultWorkUid = null,
-  onCancel,
   onImported,
 }: TorrentImportPanelProps) {
   const [source, setSource] = useState<SourceTab>("search");
@@ -480,13 +479,6 @@ export function TorrentImportPanel({
               {selected.size} selected · {formatBytes(selectedBytes)}
             </span>
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onCancel}
-                className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-              >
-                Cancel
-              </button>
               <button
                 type="button"
                 disabled={importing !== null || selected.size === 0}

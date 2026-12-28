@@ -20,6 +20,11 @@ const KEY_HTTP_ALLOW_LAN: &str = "http_api_allow_lan";
 const KEY_HTTP_SCOPE: &str = "http_api_scope";
 const KEY_EPUB_STRIP_PUBLISHER_TAGS: &str = "epub_strip_publisher_tags";
 const KEY_EPUB_CUSTOM_STRIP_PATTERNS: &str = "epub_custom_strip_patterns";
+const KEY_GSM_AUTO_SYNC: &str = "gsm_auto_sync";
+const KEY_GSM_SYNC_FREQUENCY: &str = "gsm_sync_frequency";
+const KEY_GSM_EXTERNAL_MEDIA: &str = "gsm_external_media";
+const KEY_GSM_SYNC_COVERS: &str = "gsm_sync_covers";
+const KEY_GSM_IMPORTED_CSV: &str = "gsm_imported_csv";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +55,16 @@ pub struct TelemetryConfig {
     pub epub_strip_publisher_tags: bool,
     #[serde(default)]
     pub epub_custom_strip_patterns: Vec<String>,
+    #[serde(default = "default_gsm_auto_sync")]
+    pub gsm_auto_sync: bool,
+    #[serde(default = "default_gsm_sync_frequency")]
+    pub gsm_sync_frequency: String,
+    #[serde(default = "default_gsm_external_media")]
+    pub gsm_external_media: bool,
+    #[serde(default = "default_gsm_sync_covers")]
+    pub gsm_sync_covers: bool,
+    #[serde(default)]
+    pub gsm_imported_csv: bool,
 }
 
 fn default_rollover_hour() -> u8 {
@@ -81,6 +96,22 @@ fn default_epub_strip_publisher_tags() -> bool {
     true
 }
 
+fn default_gsm_auto_sync() -> bool {
+    true
+}
+
+fn default_gsm_sync_frequency() -> String {
+    "realtime".to_string()
+}
+
+fn default_gsm_external_media() -> bool {
+    true
+}
+
+fn default_gsm_sync_covers() -> bool {
+    true
+}
+
 impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
@@ -97,6 +128,11 @@ impl Default for TelemetryConfig {
             http_api_scope: default_http_scope(),
             epub_strip_publisher_tags: default_epub_strip_publisher_tags(),
             epub_custom_strip_patterns: Vec::new(),
+            gsm_auto_sync: default_gsm_auto_sync(),
+            gsm_sync_frequency: default_gsm_sync_frequency(),
+            gsm_external_media: default_gsm_external_media(),
+            gsm_sync_covers: default_gsm_sync_covers(),
+            gsm_imported_csv: false,
         }
     }
 }
@@ -162,6 +198,12 @@ impl TelemetryConfig {
             }
         }
         out.epub_custom_strip_patterns = normalized_patterns;
+        out.gsm_sync_frequency = match out.gsm_sync_frequency.trim().to_ascii_lowercase().as_str() {
+            "5m" => "5m".to_string(),
+            "15m" => "15m".to_string(),
+            "manual" => "manual".to_string(),
+            _ => "realtime".to_string(),
+        };
         Ok(out)
     }
 
@@ -197,7 +239,9 @@ pub fn load_telemetry_config(conn: &Connection) -> Result<TelemetryConfig, DbErr
             'adaptive_tolerance', 'max_lookup_credit_seconds', 'clamp_repetitions',
             'extra_punctuation_regex', 'http_api_enabled', 'http_api_port',
             'http_api_allow_lan', 'http_api_scope',
-            'epub_strip_publisher_tags', 'epub_custom_strip_patterns'
+            'epub_strip_publisher_tags', 'epub_custom_strip_patterns',
+            'gsm_auto_sync', 'gsm_sync_frequency', 'gsm_external_media',
+            'gsm_sync_covers', 'gsm_imported_csv'
         )",
     )?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -264,6 +308,21 @@ pub fn load_telemetry_config(conn: &Connection) -> Result<TelemetryConfig, DbErr
                 .collect();
         }
     }
+    if let Some(v) = map.get(KEY_GSM_AUTO_SYNC) {
+        cfg.gsm_auto_sync = v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = map.get(KEY_GSM_SYNC_FREQUENCY) {
+        cfg.gsm_sync_frequency = v.clone();
+    }
+    if let Some(v) = map.get(KEY_GSM_EXTERNAL_MEDIA) {
+        cfg.gsm_external_media = v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = map.get(KEY_GSM_SYNC_COVERS) {
+        cfg.gsm_sync_covers = v == "1" || v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = map.get(KEY_GSM_IMPORTED_CSV) {
+        cfg.gsm_imported_csv = v == "1" || v.eq_ignore_ascii_case("true");
+    }
 
     cfg.normalized()
 }
@@ -275,7 +334,7 @@ pub fn save_telemetry_config(
 ) -> Result<TelemetryConfig, DbError> {
     let norm = cfg.normalized()?;
     let now = chrono::Utc::now().timestamp_millis();
-    let pairs: [(&str, String); 13] = [
+    let pairs: [(&str, String); 18] = [
         (KEY_ROLLOVER_HOUR, norm.day_rollover_hour.to_string()),
         (KEY_TIMEZONE_ID, norm.timezone_id.clone()),
         (KEY_SESSION_GAP, norm.session_gap_seconds.to_string()),
@@ -308,6 +367,23 @@ pub fn save_telemetry_config(
             serde_json::to_string(&norm.epub_custom_strip_patterns)
                 .unwrap_or_else(|_| "[]".to_string()),
         ),
+        (
+            KEY_GSM_AUTO_SYNC,
+            if norm.gsm_auto_sync { "1" } else { "0" }.to_string(),
+        ),
+        (KEY_GSM_SYNC_FREQUENCY, norm.gsm_sync_frequency.clone()),
+        (
+            KEY_GSM_EXTERNAL_MEDIA,
+            if norm.gsm_external_media { "1" } else { "0" }.to_string(),
+        ),
+        (
+            KEY_GSM_SYNC_COVERS,
+            if norm.gsm_sync_covers { "1" } else { "0" }.to_string(),
+        ),
+        (
+            KEY_GSM_IMPORTED_CSV,
+            if norm.gsm_imported_csv { "1" } else { "0" }.to_string(),
+        ),
     ];
 
     let tx = conn.transaction()?;
@@ -326,4 +402,101 @@ pub fn save_telemetry_config(
     }
     tx.commit()?;
     Ok(norm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{DbHandle, DbPriority};
+    use tempfile::tempdir;
+
+    #[test]
+    fn legacy_json_without_gsm_fields_deserializes_with_defaults() {
+        let legacy_json = r#"{
+            "dayRolloverHour": 5,
+            "timezoneId": "Asia/Tokyo",
+            "sessionGapSeconds": 900.0,
+            "adaptiveTolerance": 2.5,
+            "maxLookupCreditSeconds": 120.0,
+            "clampRepetitions": true,
+            "extraPunctuationRegex": "",
+            "httpApiEnabled": true,
+            "httpApiPort": 3031,
+            "httpApiAllowLan": false,
+            "httpApiScope": "automation",
+            "epubStripPublisherTags": true,
+            "epubCustomStripPatterns": []
+        }"#;
+
+        let parsed: TelemetryConfig =
+            serde_json::from_str(legacy_json).expect("deserialize legacy TelemetryConfig");
+        assert!(parsed.gsm_auto_sync);
+        assert_eq!(parsed.gsm_sync_frequency, "realtime");
+        assert!(parsed.gsm_external_media);
+        assert!(parsed.gsm_sync_covers);
+        assert!(!parsed.gsm_imported_csv);
+
+        let serialized = serde_json::to_value(&parsed).expect("serialize TelemetryConfig");
+        assert_eq!(serialized["gsmAutoSync"], true);
+        assert_eq!(serialized["gsmSyncFrequency"], "realtime");
+        assert_eq!(serialized["gsmExternalMedia"], true);
+        assert_eq!(serialized["gsmSyncCovers"], true);
+        assert_eq!(serialized["gsmImportedCsv"], false);
+    }
+
+    #[test]
+    fn gsm_sync_frequency_normalizes_known_and_unknown_values() {
+        for (input, expected) in [
+            ("realtime", "realtime"),
+            ("5m", "5m"),
+            (" 15M ", "15m"),
+            ("MANUAL", "manual"),
+            ("bogus", "realtime"),
+            ("", "realtime"),
+        ] {
+            let cfg = TelemetryConfig {
+                gsm_sync_frequency: input.to_string(),
+                ..Default::default()
+            };
+            let norm = cfg.normalized().expect("normalize");
+            assert_eq!(norm.gsm_sync_frequency, expected, "input={input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gsm_preferences_round_trip_in_sqlite_settings() {
+        let dir = tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("telemetry_cfg.db")).expect("open db");
+
+        // Legacy/empty DB returns defaults
+        let initial = db.read(load_telemetry_config).await.expect("load defaults");
+        assert!(initial.gsm_auto_sync);
+        assert_eq!(initial.gsm_sync_frequency, "realtime");
+        assert!(initial.gsm_external_media);
+        assert!(initial.gsm_sync_covers);
+        assert!(!initial.gsm_imported_csv);
+
+        // Save non-default values and verify round-trip
+        let mut updated = initial.clone();
+        updated.gsm_auto_sync = false;
+        updated.gsm_sync_frequency = "15m".to_string();
+        updated.gsm_external_media = false;
+        updated.gsm_sync_covers = false;
+        updated.gsm_imported_csv = true;
+
+        let saved = db
+            .write(DbPriority::Normal, move |conn| {
+                save_telemetry_config(conn, "dev-test", &updated)
+            })
+            .await
+            .expect("save updated config");
+        assert!(!saved.gsm_auto_sync);
+        assert_eq!(saved.gsm_sync_frequency, "15m");
+        assert!(!saved.gsm_external_media);
+        assert!(!saved.gsm_sync_covers);
+        assert!(saved.gsm_imported_csv);
+
+        let reloaded = db.read(load_telemetry_config).await.expect("reload config");
+        assert_eq!(reloaded, saved);
+    }
 }

@@ -923,6 +923,9 @@ export function SeriesDetailView({
         open={showLinkModal}
         candidates={linkCandidates}
         initialSeriesUid={seriesUid}
+        lockedSeriesUid={seriesUid}
+        lockedSeriesTitle={series?.title}
+        availableWorks={allWorks}
         onClose={() => setShowLinkModal(false)}
         onSaved={async () => {
           await onSeriesChanged();

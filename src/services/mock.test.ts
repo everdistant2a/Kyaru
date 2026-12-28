@@ -1132,4 +1132,41 @@ describe("Milestone 5 backup, OCC CSV & sync workflows", () => {
     });
     expect(enabledState.videoEnabled).toBe(true);
   });
+
+  it("exposes GSM sync preference defaults and persists updates in telemetryConfig", async () => {
+    const services = createMockServices();
+    const initial = await services.getTelemetryConfig();
+    expect(initial.config.gsmAutoSync).toBe(true);
+    expect(initial.config.gsmSyncFrequency).toBe("realtime");
+    expect(initial.config.gsmExternalMedia).toBe(true);
+    expect(initial.config.gsmSyncCovers).toBe(true);
+    expect(initial.config.gsmImportedCsv).toBe(false);
+
+    const updated = await services.updateTelemetryConfig({
+      ...initial.config,
+      gsmAutoSync: false,
+      gsmSyncFrequency: "15m",
+      gsmExternalMedia: false,
+      gsmSyncCovers: false,
+      gsmImportedCsv: true,
+    });
+    expect(updated.config.gsmAutoSync).toBe(false);
+    expect(updated.config.gsmSyncFrequency).toBe("15m");
+    expect(updated.config.gsmExternalMedia).toBe(false);
+    expect(updated.config.gsmSyncCovers).toBe(false);
+    expect(updated.config.gsmImportedCsv).toBe(true);
+
+    const reloaded = await services.getTelemetryConfig();
+    expect(reloaded.config.gsmAutoSync).toBe(false);
+    expect(reloaded.config.gsmSyncFrequency).toBe("15m");
+    expect(reloaded.config.gsmExternalMedia).toBe(false);
+    expect(reloaded.config.gsmSyncCovers).toBe(false);
+    expect(reloaded.config.gsmImportedCsv).toBe(true);
+
+    const normalized = await services.updateTelemetryConfig({
+      ...reloaded.config,
+      gsmSyncFrequency: "invalid" as unknown as "realtime",
+    });
+    expect(normalized.config.gsmSyncFrequency).toBe("realtime");
+  });
 });

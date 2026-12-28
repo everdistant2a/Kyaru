@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { ArrowUpRight, Copy, Search, X } from "lucide-react";
+import { ArrowUpRight, Search } from "lucide-react";
 import { DictionaryPopup } from "../dictionary/DictionaryPopup";
 import type { AppServices, MiningCandidateRow } from "../services/types";
 
 interface MiningCandidatesPanelProps {
-  services?: AppServices;
+  services: AppServices;
   candidates: MiningCandidateRow[];
   minLookups: number;
   onMinLookupsChange: (val: number) => void;
@@ -19,17 +19,6 @@ export function MiningCandidatesPanel({
   onInspectWord,
 }: MiningCandidatesPanelProps) {
   const [lookupTarget, setLookupTarget] = useState<MiningCandidateRow | null>(null);
-  const [copiedWord, setCopiedWord] = useState<string | null>(null);
-
-  const handleCopyWord = (word: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(word).catch(() => {});
-    }
-    setCopiedWord(word);
-    window.setTimeout(() => {
-      setCopiedWord((cur) => (cur === word ? null : cur));
-    }, 1800);
-  };
 
   return (
     <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
@@ -59,7 +48,7 @@ export function MiningCandidatesPanel({
         </label>
       </div>
 
-      {lookupTarget && services && (
+      {lookupTarget && (
         <DictionaryPopup
           services={services}
           recordTelemetry={false}
@@ -69,65 +58,6 @@ export function MiningCandidatesPanel({
           }}
           onClose={() => setLookupTarget(null)}
         />
-      )}
-
-      {lookupTarget && !services && (
-        <div
-          role="region"
-          aria-label="Popup dictionary lookup"
-          className="mb-4 rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-elevated)] p-4 text-xs space-y-2.5"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="flex flex-wrap items-baseline gap-2.5">
-              <span
-                className="text-lg font-bold text-[var(--text-primary)]"
-                data-lookup-term={lookupTarget.headword}
-                data-lookup-reading={lookupTarget.reading}
-              >
-                {lookupTarget.headword}
-              </span>
-              {lookupTarget.reading && lookupTarget.reading !== lookupTarget.headword && (
-                <span className="text-xs text-[var(--text-muted)]">{lookupTarget.reading}</span>
-              )}
-              <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)]">
-                Popup Dictionary
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setLookupTarget(null)}
-              aria-label="Close popup dictionary lookup"
-              className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[var(--text-muted)]">
-              Latest work: <strong className="text-[var(--text-primary)]">{lookupTarget.latestWorkTitle || "—"}</strong> · Lookups: <strong className="text-[var(--text-primary)]">{lookupTarget.lookupCount}</strong>
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleCopyWord(lookupTarget.headword)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>{copiedWord === lookupTarget.headword ? "Copied" : "Copy Word"}</span>
-              </button>
-              {onInspectWord && (
-                <button
-                  type="button"
-                  onClick={() => onInspectWord(lookupTarget.headword, lookupTarget.reading)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
-                >
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                  <span>Source Sentences</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
       )}
 
       {candidates.length === 0 ? (

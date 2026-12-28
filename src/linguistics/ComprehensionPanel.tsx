@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen } from "lucide-react";
 import type {
   ComprehensionSummary,
   SentenceReadabilityBucket,
@@ -131,18 +131,6 @@ export function ComprehensionPanel({
               <option value={10}>Anki + seen 10+ (0 lookups)</option>
             </select>
           </label>
-
-          {summary.i1Count > 0 && (
-            <button
-              type="button"
-              onClick={() => onDrilldownBucket("i1")}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--m3-primary)]/40 bg-[var(--m3-primary)]/12 px-3 py-1.5 text-xs font-medium text-[var(--m3-primary)] transition-colors hover:bg-[var(--m3-primary)]/20"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Browse {summary.i1Count.toLocaleString()} i+1 Lines
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       </div>
 
@@ -160,16 +148,14 @@ export function ComprehensionPanel({
         <div className="flex h-3 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
           {buckets.map((b) =>
             b.pct > 0 ? (
-              <button
+              <div
                 key={b.key}
-                type="button"
-                onClick={() => onDrilldownBucket(b.key)}
-                title={`${b.label}: ${b.count.toLocaleString()} sentences (${b.pct.toFixed(1)}%) — click to filter`}
+                title={`${b.label}: ${b.count.toLocaleString()} sentences (${b.pct.toFixed(1)}%)`}
                 style={{
                   width: `${Math.max(b.pct, 1.5)}%`,
                   backgroundColor: b.color,
                 }}
-                className="h-full transition-opacity hover:opacity-85"
+                className="h-full"
               />
             ) : null,
           )}
@@ -183,7 +169,7 @@ export function ComprehensionPanel({
             key={b.key}
             type="button"
             onClick={() => onDrilldownBucket(b.key)}
-            className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-left transition-colors hover:border-[var(--m3-primary)]/50"
+            className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-left transition-colors hover:border-[var(--m3-primary)]/50 cursor-pointer"
           >
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
@@ -193,8 +179,9 @@ export function ComprehensionPanel({
                 />
                 {b.label}
               </span>
-              <span className="font-mono text-xs font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)]">
-                {b.pct.toFixed(1)}%
+              <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-[var(--text-muted)] group-hover:text-[var(--text-primary)]">
+                <span>{b.pct.toFixed(1)}%</span>
+                <ArrowRight className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-100" />
               </span>
             </div>
             <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--text-primary)]">

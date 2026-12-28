@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
-  CheckCircle2,
   Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
   FileArchive,
   FileText,
   KeyRound,
   Loader2,
-  PlugZap,
   Search,
+  Settings,
   Subtitles,
   X,
 } from "lucide-react";
@@ -22,12 +18,11 @@ import type {
   JimakuConfigSummary,
   JimakuEntry,
   JimakuFile,
-  JimakuTestResult,
   SubtitleSlot,
   VideoSubtitleTrack,
 } from "../services/types";
 
-interface JimakuSearchModalProps {
+export interface JimakuSearchModalProps {
   services: AppServices;
   unitUid: string;
   workTitle: string;
@@ -37,6 +32,7 @@ interface JimakuSearchModalProps {
   allowSlotChoice?: boolean;
   onAttached: (track: VideoSubtitleTrack, slot?: SubtitleSlot) => void;
   onClose: () => void;
+  onOpenSettings?: () => void;
 }
 
 export function extractEpisodeNumberFromLabel(label?: string | null): number | null {
@@ -78,18 +74,13 @@ export function JimakuSearchModal({
   allowSlotChoice = false,
   onAttached,
   onClose,
+  onOpenSettings,
 }: JimakuSearchModalProps) {
   const initialEp = extractEpisodeNumberFromLabel(unitLabel);
 
   const [targetSlot, setTargetSlot] = useState<SubtitleSlot>(defaultSlot);
   const [config, setConfig] = useState<JimakuConfigSummary | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
-  const [editingKey, setEditingKey] = useState(false);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [showKey, setShowKey] = useState(false);
-  const [savingKey, setSavingKey] = useState(false);
-  const [testingKey, setTestingKey] = useState(false);
-  const [testResult, setTestResult] = useState<JimakuTestResult | null>(null);
 
   const [query, setQuery] = useState(workTitle.trim());
   const [includeAnime, setIncludeAnime] = useState(true);
@@ -123,6 +114,17 @@ export function JimakuSearchModal({
   useEffect(() => {
     setTargetSlot(defaultSlot);
   }, [defaultSlot]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !downloadingKey && !inspectingArchiveUrl) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [downloadingKey, inspectingArchiveUrl, onClose]);
 
   const runSearch = useCallback(
     async (opts?: {
@@ -173,9 +175,11 @@ export function JimakuSearchModal({
       .then((summary) => {
         if (!active) return;
         setConfig(summary);
-        if (!summary.hasApiKey) {
-          setEditingKey(true);
-        } else if (!initialSearchDoneRef.current && (workTitle.trim() || initialAnilistId)) {
+        if (
+          summary.hasApiKey &&
+          !initialSearchDoneRef.current &&
+          (workTitle.trim() || initialAnilistId)
+        ) {
           initialSearchDoneRef.current = true;
           void runSearchRef.current({
             queryText: workTitle.trim(),
@@ -218,55 +222,6 @@ export function JimakuSearchModal({
     },
     [services],
   );
-
-  const handleSaveApiKey = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = apiKeyInput.trim();
-    if (!trimmed) {
-      setError("Paste your Jimaku API key first.");
-      return;
-    }
-    setSavingKey(true);
-    setError(null);
-    setTestResult(null);
-    try {
-      const next = await services.saveJimakuConfig({ apiKey: trimmed });
-      setConfig(next);
-      setApiKeyInput("");
-      setShowKey(false);
-      setEditingKey(false);
-      if (query.trim() || initialAnilistId) {
-        await runSearch({
-          queryText: query.trim(),
-          anilistId: initialAnilistId ?? null,
-        });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
-  const handleTestApiKey = async () => {
-    setTestingKey(true);
-    setError(null);
-    setTestResult(null);
-    try {
-      const candidate = apiKeyInput.trim();
-      const res = await services.testJimakuConnection(
-        candidate ? { apiKey: candidate } : undefined,
-      );
-      setTestResult(res);
-    } catch (err) {
-      setTestResult({
-        ok: false,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setTestingKey(false);
-    }
-  };
 
   const handleAttachFile = async (
     file: JimakuFile,
@@ -371,23 +326,6 @@ export function JimakuSearchModal({
                 </button>
               </div>
             )}
-            {config?.hasApiKey && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingKey((v) => !v);
-                  setTestResult(null);
-                }}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                  editingKey
-                    ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                    : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)]"
-                }`}
-              >
-                <KeyRound className="h-3 w-3" />
-                {config.apiKeyHint ? `Key ${config.apiKeyHint}` : "API Key"}
-              </button>
-            )}
             <button
               type="button"
               onClick={onClose}
@@ -408,120 +346,6 @@ export function JimakuSearchModal({
             </div>
           ) : (
             <>
-              {/* Inline API Key Form (shown automatically if unconfigured, or when user clicks API Key button) */}
-              {(!config?.hasApiKey || editingKey) && (
-                <form
-                  onSubmit={(e) => void handleSaveApiKey(e)}
-                  className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-1.5 font-semibold text-[var(--m3-on-surface)]">
-                        <KeyRound className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                        {config?.hasApiKey
-                          ? "Update Jimaku API Key"
-                          : "Connect Your Jimaku API Key"}
-                      </div>
-                      <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                        Jimaku requires a free personal API key from your
-                        jimaku.cc account. Your key is saved locally on this
-                        device only.
-                      </p>
-                    </div>
-                    <a
-                      href="https://jimaku.cc/account"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void services.openExternalUrl("https://jimaku.cc/account").catch((err) => {
-                          setError(err instanceof Error ? err.message : String(err));
-                        });
-                      }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                    >
-                      <ExternalLink className="h-3 w-3" />
-                      jimaku.cc/account
-                    </a>
-                  </div>
-
-                  <div className="relative flex items-center">
-                    <input
-                      type={showKey ? "text" : "password"}
-                      aria-label="Jimaku API Key"
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder="Paste your Jimaku API key…"
-                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] pl-3 pr-9 font-mono text-xs text-[var(--m3-on-surface)] placeholder:font-sans placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      aria-label={showKey ? "Hide API key" : "Show API key"}
-                      onClick={() => setShowKey((s) => !s)}
-                      className="absolute right-2 rounded-lg p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                    >
-                      {showKey ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={savingKey || !apiKeyInput.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 py-1.5 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      {savingKey && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      Save & Continue
-                    </button>
-                    <button
-                      type="button"
-                      disabled={testingKey || (!apiKeyInput.trim() && !config?.hasApiKey)}
-                      onClick={() => void handleTestApiKey()}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-1.5 text-xs font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-                    >
-                      {testingKey ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <PlugZap className="h-3.5 w-3.5" />
-                      )}
-                      Test Key
-                    </button>
-                    {config?.hasApiKey && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingKey(false)}
-                        className="rounded-full px-3 py-1.5 text-xs text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-
-                  {testResult && (
-                    <div
-                      className={`flex items-start gap-1.5 rounded-xl border px-3 py-2 text-[11px] ${
-                        testResult.ok
-                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                          : "border-rose-500/35 bg-rose-500/10 text-rose-300"
-                      }`}
-                    >
-                      {testResult.ok ? (
-                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span>{testResult.message}</span>
-                    </div>
-                  )}
-                </form>
-              )}
-
               {error && (
                 <div className="flex items-start gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -529,8 +353,35 @@ export function JimakuSearchModal({
                 </div>
               )}
 
-              {/* Search & Browse UI (when API key is configured) */}
-              {config?.hasApiKey && (
+              {!config?.hasApiKey ? (
+                <div className="space-y-4 py-6 text-center">
+                  <KeyRound className="mx-auto h-8 w-8 text-[var(--m3-on-surface-variant)]" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-[var(--m3-on-surface)]">
+                      No Jimaku API key configured
+                    </p>
+                    <p className="mx-auto max-w-md text-xs text-[var(--m3-on-surface-variant)]">
+                      Add your personal Jimaku API key in Settings → Jimaku to
+                      search and attach Japanese subtitles.
+                    </p>
+                  </div>
+                  {onOpenSettings && (
+                    <div className="flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenSettings();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 py-2 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 cursor-pointer"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        Open Jimaku Settings
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
                 <>
                   {/* Search Form */}
                   <form
@@ -709,7 +560,7 @@ export function JimakuSearchModal({
                           >
                             Filter
                           </button>
-                          {episodeFilter && (
+                          {episodeFilter && (loadingFiles || files.length > 0) && (
                             <button
                               type="button"
                               onClick={() => {

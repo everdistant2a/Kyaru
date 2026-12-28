@@ -222,11 +222,9 @@ export function HoshiModalBottomSheet<T extends string = string>({
         className="mx-auto flex max-h-[82%] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl border-x border-t border-[var(--m3-outline-variant)] bg-[var(--m3-surface-lowest)] text-[var(--m3-on-surface)] shadow-2xl"
       >
         <div className="flex shrink-0 flex-col items-center gap-2 px-4 pt-2.5 pb-2">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close sheet"
-            className="h-1.5 w-10 rounded-full bg-[var(--m3-on-surface-variant)]/50 transition hover:opacity-80 cursor-pointer"
+          <div
+            aria-hidden="true"
+            className="h-1.5 w-10 rounded-full bg-[var(--m3-on-surface-variant)]/40"
           />
           <div className="flex w-full items-center justify-between gap-2">
             <h2 className="truncate text-sm font-bold text-[var(--m3-on-surface)]">
@@ -282,7 +280,7 @@ export function HoshiModalBottomSheet<T extends string = string>({
 
 /* -------------------- Reusable Controls -------------------- */
 
-function SwitchRow({
+export function SwitchRow({
   label,
   sub,
   checked,
@@ -329,7 +327,7 @@ function SwitchRow({
   );
 }
 
-function StepperRow({
+export function StepperRow({
   label,
   valueText,
   onDec,
@@ -372,7 +370,7 @@ function StepperRow({
   );
 }
 
-function SegmentedRow<T extends string>({
+export function SegmentedRow<T extends string>({
   options,
   value,
   onChange,
@@ -405,7 +403,7 @@ function SegmentedRow<T extends string>({
   );
 }
 
-function KyaruThemeCards({
+export function KyaruThemeCards({
   value,
   onChange,
 }: {
@@ -952,6 +950,7 @@ export function EpubGoToSheet({
 export interface EpubAppearanceSheetProps {
   prefs: EpubReaderPreferences;
   chromePrefs: EpubChromePreferences;
+  appMode?: "light" | "dark";
   onChangePrefs: (patch: Partial<EpubReaderPreferences>) => void;
   onChangeChromePrefs: (patch: Partial<EpubChromePreferences>) => void;
   onClose: () => void;
@@ -960,11 +959,14 @@ export interface EpubAppearanceSheetProps {
 export function EpubAppearanceSheet({
   prefs,
   chromePrefs,
+  appMode = "dark",
   onChangePrefs,
   onChangeChromePrefs,
   onClose,
 }: EpubAppearanceSheetProps) {
   const [tab, setTab] = useState<AppearanceSheetTab>("text");
+  const matchedTheme: KyaruReaderTheme =
+    appMode === "light" ? "kyaru-light" : "kyaru-dark";
 
   return (
     <HoshiModalBottomSheet
@@ -1227,48 +1229,25 @@ export function EpubAppearanceSheet({
       )}
 
       {tab === "display" && (
-        <KyaruThemeCards
-          value={prefs.readerTheme}
-          onChange={(readerTheme) => onChangePrefs({ readerTheme })}
-        />
+        <div className="space-y-2.5">
+          <KyaruThemeCards
+            value={prefs.readerTheme}
+            onChange={(readerTheme) => onChangePrefs({ readerTheme })}
+          />
+          <button
+            type="button"
+            onClick={() => onChangePrefs({ readerTheme: matchedTheme })}
+            className="w-full rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--m3-primary)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+          >
+            Match Main App Theme ({matchedTheme === "kyaru-light" ? "Kyaru Light" : "Kyaru Dark"})
+          </button>
+        </div>
       )}
     </HoshiModalBottomSheet>
   );
 }
 
-/* -------------------- 3. Display Quick Sheet -------------------- */
-
-export interface EpubDisplaySheetProps {
-  readerTheme: KyaruReaderTheme;
-  appMode: "light" | "dark";
-  onChangeTheme: (theme: KyaruReaderTheme) => void;
-  onClose: () => void;
-}
-
-export function EpubDisplaySheet({
-  readerTheme,
-  appMode,
-  onChangeTheme,
-  onClose,
-}: EpubDisplaySheetProps) {
-  const matchedTheme: KyaruReaderTheme =
-    appMode === "light" ? "kyaru-light" : "kyaru-dark";
-
-  return (
-    <HoshiModalBottomSheet title="Display" onClose={onClose}>
-      <KyaruThemeCards value={readerTheme} onChange={onChangeTheme} />
-      <button
-        type="button"
-        onClick={() => onChangeTheme(matchedTheme)}
-        className="w-full rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-4 py-2.5 text-xs font-semibold text-[var(--m3-primary)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-      >
-        Match Main App Theme ({matchedTheme === "kyaru-light" ? "Kyaru Light" : "Kyaru Dark"})
-      </button>
-    </HoshiModalBottomSheet>
-  );
-}
-
-/* -------------------- 4. Statistics Sheet -------------------- */
+/* -------------------- 3. Statistics Sheet -------------------- */
 
 export interface EpubStatisticsSheetProps {
   statsTracking: boolean;
@@ -1285,11 +1264,11 @@ export interface EpubStatisticsSheetProps {
   onClose: () => void;
 }
 
-function KvRow({ label, value }: { label: string; value: string }) {
+export function KvRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
       <span className="text-[var(--m3-on-surface-variant)]">{label}</span>
-      <span className="font-mono font-semibold text-[var(--m3-on-surface)]">
+      <span className="truncate font-mono font-semibold text-[var(--m3-on-surface)]">
         {value}
       </span>
     </div>

@@ -1061,19 +1061,6 @@ export function MokuroCatalogPanel({
                   </button>
                 );
               })}
-              {selectedGenres.size > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedGenres(new Set());
-                    setVisibleCount(PAGE_SIZE);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--m3-primary)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                >
-                  <X className="h-3 w-3" />
-                  Clear tags
-                </button>
-              )}
             </div>
           )}
 

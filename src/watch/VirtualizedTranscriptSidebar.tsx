@@ -26,13 +26,11 @@ export interface VirtualizedTranscriptSidebarProps {
   onTokenClick: (cue: SubtitleCue, token: SubtitleTokenAnnotation) => void;
   onLoopRange: () => void;
   onMineRange: () => void;
-  onUpdateLastCardRange: () => void;
   onClearRange: () => void;
   formatTime: (seconds: number) => string;
-  lookupSlot?: ReactNode;
-  headerSlot?: ReactNode;
+  tabsSlot?: ReactNode;
   open: boolean;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 function annotationStyle(kind: SubtitleAnnotationKind): string {
@@ -128,11 +126,9 @@ export function VirtualizedTranscriptSidebar({
   onTokenClick,
   onLoopRange,
   onMineRange,
-  onUpdateLastCardRange,
   onClearRange,
   formatTime,
-  lookupSlot,
-  headerSlot,
+  tabsSlot,
   open,
   onClose,
 }: VirtualizedTranscriptSidebarProps) {
@@ -214,25 +210,33 @@ export function VirtualizedTranscriptSidebar({
       aria-label="Transcript sidebar"
       className="flex h-full w-80 shrink-0 flex-col border-l border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface)] lg:w-96"
     >
-      {headerSlot}
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--m3-outline-variant)]/50 px-3 py-2.5">
-        <div className="flex items-center gap-2">
+      {/* Unified Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--m3-outline-variant)]/50 px-3 py-2">
+        {tabsSlot ? (
+          <div className="min-w-0 flex-1">{tabsSlot}</div>
+        ) : (
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
             Transcript
           </h2>
-          <span className="text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]/70">
+        )}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span
+            title="Matching subtitle lines"
+            className="rounded-full bg-[var(--m3-surface-container-high)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--m3-on-surface-variant)]"
+          >
             {filteredCues.length}
           </span>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close sidebar"
+              className="rounded-lg p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-container-high)] cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close transcript sidebar"
-          className="rounded-lg p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-container-high)]"
-        >
-          <X className="h-4 w-4" />
-        </button>
       </div>
 
       {/* Search */}
@@ -263,7 +267,7 @@ export function VirtualizedTranscriptSidebar({
           <button
             type="button"
             onClick={onLoopRange}
-            className="inline-flex items-center gap-1 rounded-md bg-[var(--m3-surface-container-high)] px-2 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-primary)]/20"
+            className="inline-flex items-center gap-1 rounded-md bg-[var(--m3-surface-container-high)] px-2 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-primary)]/20 cursor-pointer"
           >
             <Repeat className="h-3 w-3" />
             Loop Range
@@ -271,23 +275,16 @@ export function VirtualizedTranscriptSidebar({
           <button
             type="button"
             onClick={onMineRange}
-            className="inline-flex items-center gap-1 rounded-md bg-[var(--m3-primary)] px-2 py-1 font-medium text-[var(--m3-on-primary)] hover:opacity-90"
+            className="inline-flex items-center gap-1 rounded-md bg-[var(--m3-primary)] px-2 py-1 font-medium text-[var(--m3-on-primary)] hover:opacity-90 cursor-pointer"
           >
             <Sparkles className="h-3 w-3" />
             Mine Range
           </button>
           <button
             type="button"
-            onClick={onUpdateLastCardRange}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2 py-1 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-container-high)]"
-          >
-            Update Last Card
-          </button>
-          <button
-            type="button"
             onClick={onClearRange}
             aria-label="Clear selected range"
-            className="rounded-md p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-container-high)]"
+            className="rounded-md p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-container-high)] cursor-pointer"
           >
             <X className="h-3 w-3" />
           </button>
@@ -386,9 +383,6 @@ export function VirtualizedTranscriptSidebar({
           </button>
         )}
       </div>
-
-      {/* Embedded Hachidori Lookup Card slot */}
-      {lookupSlot}
     </aside>
   );
 }

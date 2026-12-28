@@ -10,8 +10,6 @@ import type {
 interface SortPopoverProps {
   config: LibrarySortConfig;
   facetSchemas: ExtraDataFacetSchema[];
-  groupByCategory: boolean;
-  onGroupByCategoryChange: (next: boolean) => void;
   onChange: (config: LibrarySortConfig) => void;
   onClose: () => void;
 }
@@ -57,8 +55,6 @@ function parseSortField(raw: string): SortField {
 export function SortPopover({
   config,
   facetSchemas,
-  groupByCategory,
-  onGroupByCategoryChange,
   onChange,
   onClose,
 }: SortPopoverProps) {
@@ -106,15 +102,6 @@ export function SortPopover({
       </div>
 
       <div className="mb-3 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5">
-        <label className="flex cursor-pointer items-center justify-between text-xs text-[var(--text-primary)]">
-          <span>Group by category</span>
-          <input
-            type="checkbox"
-            checked={groupByCategory}
-            onChange={(e) => onGroupByCategoryChange(e.target.checked)}
-            className="accent-[var(--accent)]"
-          />
-        </label>
         <label className="flex cursor-pointer items-center justify-between text-xs text-[var(--text-primary)]">
           <span>Pin Ongoing works first</span>
           <input

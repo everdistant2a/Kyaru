@@ -262,8 +262,8 @@ export function JimakuSettingsPanel({
               </button>
             </div>
             <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-              Stored locally on this device only and never included in
-              multi-device sync snapshots.
+              Stored locally by default and only synced across devices if you
+              opt in under Sync or Kyaru Connect.
             </p>
           </div>
 

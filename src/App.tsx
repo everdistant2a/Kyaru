@@ -5,20 +5,18 @@ import {
   Link2,
   Moon,
   Play,
-  Radio,
   Settings,
   Sun,
   X,
 } from "lucide-react";
 import { BookshelfView } from "./bookshelf/BookshelfView";
 import { KyaruLogo } from "./components/KyaruLogo";
-import { LogoStudioModal } from "./components/LogoStudioModal";
 import { HachidoriRuntimeProvider } from "./dictionary/embeddedRuntime";
-import { formatDuration } from "./dashboard/formatters";
 import { StatsView, type StatsTabId } from "./dashboard/StatsView";
 import { initServices } from "./services";
 import type {
   AppServices,
+  ConnectStatus,
   LiveStatsSnapshot,
   PendingPairingRequest,
 } from "./services/types";
@@ -64,6 +62,16 @@ function extractPairingUriFromLocation(): string | null {
   return null;
 }
 
+function selectActivePairingRequest(
+  requests: PendingPairingRequest[],
+): PendingPairingRequest | null {
+  return (
+    requests.find(
+      (r) => r.status === "pending" || r.status === "pin_required",
+    ) ?? null
+  );
+}
+
 const TABS: Array<{
   id: AppTab;
   label: string;
@@ -93,14 +101,15 @@ function AppShell({ services }: { services: AppServices }) {
   const [statsSubTab, setStatsSubTab] = useState<StatsTabId>("overview");
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
-    useState<SettingsTab>("appearance");
+    useState<SettingsTab>("telemetry");
+  const [settingsActiveTab, setSettingsActiveTab] =
+    useState<SettingsTab>("telemetry");
   const [pendingDeepLinkPairUri, setPendingDeepLinkPairUri] = useState<
     string | null
   >(null);
   const [incomingPairReq, setIncomingPairReq] =
     useState<PendingPairingRequest | null>(null);
   const [pairReqBusy, setPairReqBusy] = useState(false);
-  const [showLogoStudio, setShowLogoStudio] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [externalOpenWorkUid, setExternalOpenWorkUid] = useState<string | null>(null);
   const [liveStats, setLiveStats] = useState<LiveStatsSnapshot | null>(null);
@@ -110,6 +119,16 @@ function AppShell({ services }: { services: AppServices }) {
     returnTab: "collection" | "watch";
   } | null>(null);
   const lastConnectResumeSyncRef = useRef<number>(0);
+
+  const openSettingsAt = useCallback((tab: SettingsTab) => {
+    setSettingsInitialTab(tab);
+    setSettingsActiveTab(tab);
+    setShowSettings(true);
+  }, []);
+
+  const syncIncomingPairFromStatus = useCallback((st: ConnectStatus) => {
+    setIncomingPairReq(selectActivePairingRequest(st.pendingPairingRequests));
+  }, []);
 
   const handleWindowTitle = useCallback(
     (label: string) => {
@@ -313,25 +332,36 @@ function AppShell({ services }: { services: AppServices }) {
     };
   }, [triggerConnectSync]);
 
-  // Surface incoming Kyaru Connect pairing approval requests on the Host
+  // Surface incoming Kyaru Connect pairing approval requests on the Host and keep synchronized with ConnectStatus
   useEffect(() => {
-    if (typeof services.subscribeConnectPairingRequests !== "function") return;
     let active = true;
-    const unsub = services.subscribeConnectPairingRequests((req) => {
-      if (!active) return;
-      if (req.status === "pending" || req.status === "pin_required") {
-        setIncomingPairReq(req);
-      } else {
-        setIncomingPairReq((prev) =>
-          prev?.requestId === req.requestId ? null : prev,
-        );
-      }
-    });
+    const unsubPair =
+      typeof services.subscribeConnectPairingRequests === "function"
+        ? services.subscribeConnectPairingRequests((req) => {
+            if (!active) return;
+            if (req.status === "pending" || req.status === "pin_required") {
+              setIncomingPairReq(req);
+            } else {
+              setIncomingPairReq((prev) =>
+                prev?.requestId === req.requestId ? null : prev,
+              );
+            }
+          })
+        : null;
+    const unsubStatus =
+      typeof services.subscribeConnectStatus === "function"
+        ? services.subscribeConnectStatus((st) => {
+            if (!active) return;
+            syncIncomingPairFromStatus(st);
+          })
+        : null;
+
     return () => {
       active = false;
-      unsub();
+      unsubPair?.();
+      unsubStatus?.();
     };
-  }, [services]);
+  }, [services, syncIncomingPairFromStatus]);
 
   // Detect kyaru://pair?... deep-link URI on launch or hash navigation
   useEffect(() => {
@@ -339,13 +369,12 @@ function AppShell({ services }: { services: AppServices }) {
       const uri = extractPairingUriFromLocation();
       if (!uri) return;
       setPendingDeepLinkPairUri(uri);
-      setSettingsInitialTab("connect");
-      setShowSettings(true);
+      openSettingsAt("connect");
     };
     checkDeepLink();
     window.addEventListener("hashchange", checkDeepLink);
     return () => window.removeEventListener("hashchange", checkDeepLink);
-  }, []);
+  }, [openSettingsAt]);
 
   const handleRespondIncomingPair = useCallback(
     async (approve: boolean) => {
@@ -370,7 +399,15 @@ function AppShell({ services }: { services: AppServices }) {
     [incomingPairReq, services],
   );
 
-  const hasActiveSession = Boolean(liveStats?.activeSessionUid && liveStats?.activeWorkUid);
+  const handleCloseSettings = useCallback(() => {
+    setShowSettings(false);
+    if (typeof services.getConnectStatus === "function") {
+      void services
+        .getConnectStatus()
+        .then((st) => syncIncomingPairFromStatus(st))
+        .catch(() => {});
+    }
+  }, [services, syncIncomingPairFromStatus]);
 
   const handleJumpToActiveWork = () => {
     if (!liveStats?.activeWorkUid) return;
@@ -383,33 +420,55 @@ function AppShell({ services }: { services: AppServices }) {
     setExternalOpenWorkUid(null);
   }, []);
 
+  const showGlobalPairBanner =
+    Boolean(incomingPairReq) &&
+    !(showSettings && settingsActiveTab === "connect");
+
+  const settingsModal = showSettings ? (
+    <TelemetrySettingsModal
+      services={services}
+      initialTab={settingsInitialTab}
+      initialPairingUri={pendingDeepLinkPairUri}
+      onInitialPairingUriHandled={() => setPendingDeepLinkPairUri(null)}
+      onTabChange={setSettingsActiveTab}
+      onConnectStatusChange={syncIncomingPairFromStatus}
+      onClose={handleCloseSettings}
+      onSaved={() => setRefreshNonce((n) => n + 1)}
+    />
+  ) : null;
+
   if (activeReaderTarget) {
     return (
-      <div
-        data-native-video-cutout="true"
-        className="safe-area-top-pad h-full w-full overflow-hidden bg-[var(--m3-surface)] text-[var(--m3-on-surface)]"
-      >
-        <ReaderShell
-          services={services}
-          workUid={activeReaderTarget.workUid}
-          unitUid={activeReaderTarget.unitUid}
-          onSelectUnit={(nextUnitUid, nextWorkUid) =>
-            setActiveReaderTarget({
-              workUid: nextWorkUid ?? activeReaderTarget.workUid,
-              unitUid: nextUnitUid,
-              returnTab: activeReaderTarget.returnTab,
-            })
-          }
-          onClose={() => {
-            const backTab = activeReaderTarget.returnTab;
-            setActiveReaderTarget(null);
-            setActiveTab(backTab);
-            setRefreshNonce((n) => n + 1);
-            handleWindowTitle(backTab === "watch" ? "Watch" : "Bookshelf");
-            void triggerConnectSync("reader_close");
-          }}
-        />
-      </div>
+      <>
+        <div
+          data-native-video-cutout="true"
+          className="safe-area-top-pad h-full w-full overflow-hidden bg-[var(--m3-surface)] text-[var(--m3-on-surface)]"
+        >
+          <ReaderShell
+            services={services}
+            workUid={activeReaderTarget.workUid}
+            unitUid={activeReaderTarget.unitUid}
+            onSelectUnit={(nextUnitUid, nextWorkUid) =>
+              setActiveReaderTarget({
+                workUid: nextWorkUid ?? activeReaderTarget.workUid,
+                unitUid: nextUnitUid,
+                returnTab: activeReaderTarget.returnTab,
+              })
+            }
+            onOpenJimakuSettings={() => openSettingsAt("jimaku")}
+            onOpenAnkiSettings={() => openSettingsAt("anki")}
+            onClose={() => {
+              const backTab = activeReaderTarget.returnTab;
+              setActiveReaderTarget(null);
+              setActiveTab(backTab);
+              setRefreshNonce((n) => n + 1);
+              handleWindowTitle(backTab === "watch" ? "Watch" : "Bookshelf");
+              void triggerConnectSync("reader_close");
+            }}
+          />
+        </div>
+        {settingsModal}
+      </>
     );
   }
 
@@ -418,11 +477,14 @@ function AppShell({ services }: { services: AppServices }) {
       {/* Desktop Left M3 Navigation Rail (zero global + Log FAB) */}
       <aside className="hidden w-[90px] shrink-0 flex-col items-center justify-between bg-[var(--m3-surface-lowest)] py-5 md:flex">
         <div className="flex flex-col items-center gap-6">
-          {/* Brand Crest */}
+          {/* Brand Crest -> Bookshelf */}
           <button
             type="button"
-            onClick={() => setShowLogoStudio(true)}
-            title="Kyaru Vector Logo — Click to inspect & export SVG"
+            onClick={() => {
+              setExternalOpenWorkUid(null);
+              setActiveTab("collection");
+            }}
+            title="Kyaru — Go to Bookshelf"
             className="group flex flex-col items-center gap-1 cursor-pointer"
           >
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl transition-transform duration-200 group-hover:scale-105 group-active:scale-95">
@@ -475,18 +537,8 @@ function AppShell({ services }: { services: AppServices }) {
           </nav>
         </div>
 
-        {/* Bottom Rail Controls (live session pulse shown ONLY on Stats) */}
+        {/* Bottom Rail Controls */}
         <div className="flex flex-col items-center gap-2.5">
-          {hasActiveSession && liveStats && activeTab === "dashboard" && (
-            <button
-              type="button"
-              onClick={handleJumpToActiveWork}
-              title={`Active: ${liveStats.activeWorkTitle ?? "Session"} (${formatDuration(liveStats.activeReadingSeconds)})`}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--m3-tertiary-container)] text-[var(--m3-tertiary)] transition hover:scale-105 cursor-pointer"
-            >
-              <Radio className="h-4 w-4 animate-pulse" />
-            </button>
-          )}
           <button
             type="button"
             onClick={toggleMode}
@@ -501,11 +553,8 @@ function AppShell({ services }: { services: AppServices }) {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setSettingsInitialTab("appearance");
-              setShowSettings(true);
-            }}
-            title="Telemetry & Theme Settings"
+            onClick={() => openSettingsAt("telemetry")}
+            title="Settings"
             className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--m3-surface-low)] text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
           >
             <Settings className="h-4 w-4" />
@@ -515,7 +564,7 @@ function AppShell({ services }: { services: AppServices }) {
 
       {/* Main Content Stage */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {incomingPairReq && (
+        {showGlobalPairBanner && incomingPairReq && (
           <div
             role="status"
             aria-label="Incoming Kyaru Connect pairing request"
@@ -597,10 +646,8 @@ function AppShell({ services }: { services: AppServices }) {
                 setActiveReaderTarget({ workUid, unitUid, returnTab: "watch" })
               }
               onShelfMutated={() => setRefreshNonce((n) => n + 1)}
-              onOpenMediaServerSettings={() => {
-                setSettingsInitialTab("mediaServers");
-                setShowSettings(true);
-              }}
+              onOpenMediaServerSettings={() => openSettingsAt("mediaServers")}
+              onOpenJimakuSettings={() => openSettingsAt("jimaku")}
             />
           )}
           {activeTab === "dashboard" && (
@@ -614,6 +661,7 @@ function AppShell({ services }: { services: AppServices }) {
               onTitleChange={handleWindowTitle}
               externalOpenWorkUid={externalOpenWorkUid}
               onExternalWorkHandled={handleExternalWorkHandled}
+              onOpenAnkiSettings={() => openSettingsAt("anki")}
             />
           )}
         </main>
@@ -621,14 +669,6 @@ function AppShell({ services }: { services: AppServices }) {
         {/* Mobile / Narrow Floating Bottom Capsule Navigation (zero global + Log FAB) */}
         <div className="mobile-bottom-nav-safe pointer-events-none fixed inset-x-0 z-30 flex items-center justify-center md:hidden">
           <div className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)]/95 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
-            <button
-              type="button"
-              onClick={() => setShowLogoStudio(true)}
-              title="Kyaru Vector Logo"
-              className="flex h-9 w-9 items-center justify-center rounded-full transition hover:scale-105 cursor-pointer"
-            >
-              <KyaruLogo badge className="h-8 w-8" />
-            </button>
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -636,7 +676,12 @@ function AppShell({ services }: { services: AppServices }) {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    if (tab.id !== "dashboard") {
+                      setExternalOpenWorkUid(null);
+                    }
+                    setActiveTab(tab.id);
+                  }}
                   className={`flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium transition cursor-pointer ${
                     isActive
                       ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)] font-semibold"
@@ -650,22 +695,7 @@ function AppShell({ services }: { services: AppServices }) {
             })}
             <button
               type="button"
-              onClick={toggleMode}
-              title={
-                mode === "dark"
-                  ? "Switch to kyaru-light"
-                  : "Switch to kyaru-dark"
-              }
-              className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
-            >
-              {mode === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsInitialTab("appearance");
-                setShowSettings(true);
-              }}
+              onClick={() => openSettingsAt("telemetry")}
               title="Settings"
               className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-highest)] cursor-pointer"
             >
@@ -675,20 +705,7 @@ function AppShell({ services }: { services: AppServices }) {
         </div>
       </div>
 
-      {showSettings && (
-        <TelemetrySettingsModal
-          services={services}
-          initialTab={settingsInitialTab}
-          initialPairingUri={pendingDeepLinkPairUri}
-          onInitialPairingUriHandled={() => setPendingDeepLinkPairUri(null)}
-          onClose={() => setShowSettings(false)}
-          onSaved={() => setRefreshNonce((n) => n + 1)}
-        />
-      )}
-
-      {showLogoStudio && (
-        <LogoStudioModal onClose={() => setShowLogoStudio(false)} />
-      )}
+      {settingsModal}
     </div>
   );
 }

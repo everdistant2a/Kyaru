@@ -128,8 +128,9 @@ describe("Mokuro Catalog importer inside Import Manga", () => {
     expect(screen.queryByText("よつばと!")).toBeNull();
     expect(screen.queryByText("ぼっち・ざ・ろっく!")).toBeNull();
 
-    // Clear tags restores all series
-    fireEvent.click(screen.getByRole("button", { name: /Clear tags/i }));
+    // Duplicate "Clear tags" button is absent; toggling Drama or clicking All restores all series
+    expect(screen.queryByRole("button", { name: /Clear tags/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^All\b/i }));
     expect(screen.getByText("よつばと!")).toBeTruthy();
     expect(screen.getByText("ぼっち・ざ・ろっく!")).toBeTruthy();
   });

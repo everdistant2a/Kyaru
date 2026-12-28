@@ -23,7 +23,7 @@ export interface YoutubeChatSidebarProps {
   open: boolean;
   onLookupText: (query: string, sentence: string) => void;
   onClose?: () => void;
-  headerSlot?: React.ReactNode;
+  tabsSlot?: React.ReactNode;
 }
 
 const MAX_LIVE_MESSAGES = 500;
@@ -99,7 +99,7 @@ export function YoutubeChatSidebar({
   open,
   onLookupText,
   onClose,
-  headerSlot,
+  tabsSlot,
 }: YoutubeChatSidebarProps) {
   const [session, setSession] = useState<YoutubeChatSession | null>(null);
   const [loading, setLoading] = useState(false);
@@ -413,19 +413,26 @@ export function YoutubeChatSidebar({
 
   if (!open) return null;
 
+  const showEmptyErrorCard =
+    !loading && Boolean(error) && visibleMessages.length === 0;
+
   return (
     <aside
       data-testid="youtube-chat-sidebar"
       className="flex h-full w-80 shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-xs text-[var(--m3-on-surface)] lg:w-96"
     >
-      {headerSlot}
-
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--m3-primary)]" />
-          <span className="truncate font-semibold">
-            {session?.isReplay ? "Chat Replay" : "Live Chat"}
-          </span>
+        {tabsSlot ? (
+          <div className="min-w-0 flex-1">{tabsSlot}</div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--m3-primary)]" />
+            <span className="truncate font-semibold">
+              {session?.isReplay ? "Chat Replay" : "Live Chat"}
+            </span>
+          </div>
+        )}
+        <div className="flex shrink-0 items-center gap-1">
           {session?.available && !ended && (
             <span
               className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -442,21 +449,23 @@ export function YoutubeChatSidebar({
               {session.isReplay ? "SYNC" : "LIVE"}
             </span>
           )}
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setRetryToken((t) => t + 1)}
-            title="Reconnect chat"
-            className="rounded-md p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
+          {!showEmptyErrorCard && (
+            <button
+              type="button"
+              onClick={() => setRetryToken((t) => t + 1)}
+              title="Reconnect chat"
+              aria-label="Reconnect chat"
+              className="rounded-md p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          )}
           {onClose && (
             <button
               type="button"
               onClick={onClose}
               title="Close sidebar"
+              aria-label="Close sidebar"
               className="rounded-md p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />

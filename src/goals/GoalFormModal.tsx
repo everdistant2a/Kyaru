@@ -93,8 +93,9 @@ export function GoalFormModal({
     defaultStartDateTime(initial, defaultStartDate),
   );
   const [endDateTime, setEndDateTime] = useState(defaultEndDateTime(initial));
-  const [icon, setIcon] = useState<string>(initial?.icon ?? "🎯");
-  const [overrideIcon, setOverrideIcon] = useState<string>(initial?.overrideIcon ?? "");
+  const [icon, setIcon] = useState<string>(
+    () => initial?.overrideIcon?.trim() || initial?.icon?.trim() || "🎯",
+  );
   const initialEasy = initial?.easyDays ?? DEFAULT_EASY_DAYS;
   const [easyDrafts, setEasyDrafts] = useState<Record<keyof EasyDays, string>>({
     mon: String(initialEasy.mon),
@@ -108,7 +109,7 @@ export function GoalFormModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const resolvedIcon = overrideIcon.trim() || icon || "🎯";
+  const resolvedIcon = icon.trim() || "🎯";
 
   const applyPreset = (sat: number, sun: number) => {
     setEasyDrafts({
@@ -167,8 +168,8 @@ export function GoalFormModal({
           mediaType: mediaType.trim() || null,
           startDateTime: startDateTime.trim() || null,
           endDateTime: endDateTime.trim() || null,
-          icon: icon.trim() || null,
-          overrideIcon: overrideIcon.trim() || null,
+          icon: resolvedIcon,
+          overrideIcon: null,
         },
         initial?.uid,
       );
@@ -348,44 +349,46 @@ export function GoalFormModal({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-2">
             <label className="block">
               <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                Select an icon:
+                Goal Icon
               </span>
-              <div className="flex items-center gap-2">
-                <span
-                  aria-label="Selected goal icon preview"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] text-lg"
-                >
-                  {resolvedIcon}
-                </span>
-                <select
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={8}
                   value={icon}
                   onChange={(e) => setIcon(e.target.value)}
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                  placeholder="🎯"
+                  aria-label="Goal icon"
+                  className="w-24 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-center text-sm text-[var(--text-primary)]"
+                />
+                <div
+                  className="flex flex-wrap items-center gap-1"
+                  role="group"
+                  aria-label="Goal icon presets"
                 >
-                  {ICON_PRESETS.map((preset) => (
-                    <option key={preset.value} value={preset.value}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
+                  {ICON_PRESETS.map((preset) => {
+                    const active = resolvedIcon === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        title={preset.label}
+                        onClick={() => setIcon(preset.value)}
+                        className={`flex h-8 w-8 items-center justify-center rounded-lg border text-sm transition-colors cursor-pointer ${
+                          active
+                            ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)]"
+                            : "border-[var(--border-subtle)] bg-[var(--surface-1)] hover:bg-[var(--surface-hover)]"
+                        }`}
+                      >
+                        {preset.value}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </label>
-
-            <label className="block">
-              <span className="mb-1 block font-medium text-[var(--text-secondary)]">
-                Override Icon:
-              </span>
-              <input
-                type="text"
-                maxLength={8}
-                value={overrideIcon}
-                onChange={(e) => setOverrideIcon(e.target.value)}
-                placeholder="Any custom emoji (e.g., ⚔️)"
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-              />
             </label>
           </div>
 
