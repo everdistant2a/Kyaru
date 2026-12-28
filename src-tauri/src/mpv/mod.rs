@@ -44,6 +44,19 @@ use crate::torrent::TorrentController;
 const TIME_POS_THROTTLE: Duration = Duration::from_millis(60); // ~16.6 Hz
 const DEFAULT_MAX_SCREENSHOT_WIDTH: u32 = 1280;
 
+fn format_libmpv_fallback_reason(reason: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        format!(
+            "{reason}. Place libmpv-2.dll in %APPDATA%\\dev.kyaru.app\\mpv\\ (or on your system PATH) and restart Kyaru to enable native libmpv playback."
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        reason.to_string()
+    }
+}
+
 // =========================================================================
 // Public DTOs
 // =========================================================================
@@ -567,7 +580,7 @@ impl NativeVideoController {
                 libmpv_version: None,
                 loaded_path: None,
                 surface_backend: self.inner.surface.backend_name().into(),
-                fallback_reason: Some(reason),
+                fallback_reason: Some(format_libmpv_fallback_reason(&reason)),
             },
         }
     }
@@ -592,6 +605,15 @@ impl NativeVideoController {
         #[cfg(target_os = "linux")]
         unsafe {
             libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            // MSVC UCRT `LC_NUMERIC` is 4 (`<locale.h>`).
+            const LC_NUMERIC: c_int = 4;
+            extern "C" {
+                fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
+            }
+            setlocale(LC_NUMERIC, c"C".as_ptr());
         }
         let handle = unsafe { (lib.create)() };
         if handle.is_null() {

@@ -16,6 +16,11 @@ on:
         required: false
         default: true
         type: boolean
+      windows_only:
+        description: "Build and publish only Windows (x64) release artifacts"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -27,6 +32,7 @@ concurrency:
 jobs:
   build-arch-package:
     name: Build Arch Linux Package (x86_64)
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -120,6 +126,7 @@ jobs:
 
   build-linux-appimage:
     name: Build Linux AppImage (x86_64)
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -208,6 +215,7 @@ jobs:
 
   build-android-apk:
     name: Build Android APK (arm64-v8a)
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -762,6 +770,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-arch-package, build-linux-appimage, build-android-apk, build-windows]
+    if: ${{ always() && !cancelled() && needs.build-windows.result == 'success' && (inputs.windows_only || (needs.build-arch-package.result == 'success' && needs.build-linux-appimage.result == 'success' && needs.build-android-apk.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Download build artifacts
@@ -778,6 +787,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG_NAME: ${{ inputs.tag_name }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_WINDOWS_ONLY: ${{ inputs.windows_only }}
           SIGNING_MODE: ${{ needs.build-android-apk.outputs.signing_mode }}
         run: |
           set -euo pipefail
@@ -798,36 +808,71 @@ jobs:
             exit 1
           fi
 
-          (
-            cd release-artifacts
-            sha256sum kyaru-*.pkg.tar.zst Kyaru_* > SHA256SUMS.txt
-          )
-
-          ARCH_PKG_FILE="$(ls release-artifacts/kyaru-*.pkg.tar.zst | head -n 1)"
-          APPIMAGE_FILE="$(ls release-artifacts/Kyaru_*_amd64.AppImage | head -n 1)"
-          APK_FILE="$(ls release-artifacts/Kyaru_*_arm64-v8a.apk | head -n 1)"
           WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
           WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
-          ARCH_PKG_NAME="$(basename "${ARCH_PKG_FILE}")"
-          APPIMAGE_NAME="$(basename "${APPIMAGE_FILE}")"
-          APK_NAME="$(basename "${APK_FILE}")"
           WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
           WIN_PORTABLE_NAME="$(basename "${WIN_PORTABLE_FILE}")"
 
-          if [ "${SIGNING_MODE}" = "release-signed" ]; then
-            SIGNING_NOTE="Signed with the repository's Android release keystore."
-          else
-            SIGNING_NOTE="Test-signed with an ephemeral keystore for sideloading. Enable **Install unknown apps** to install, and uninstall before installing a future production-signed build."
-          fi
-
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
-          cat <<EOF > "${NOTES_FILE}"
+
+          if [ "${INPUT_WINDOWS_ONLY}" = "true" ]; then
+            (
+              cd release-artifacts
+              sha256sum "${WIN_SETUP_NAME}" "${WIN_PORTABLE_NAME}" > SHA256SUMS.txt
+            )
+
+            cat <<EOF > "${NOTES_FILE}"
           Built natively by GitHub Actions from \`${GITHUB_SHA:0:7}\`.
 
           ### Windows (x64)
           - **Installer (\`${WIN_SETUP_NAME}\`):** Per-user NSIS installer (no administrator privileges required; downloads WebView2 Runtime automatically on Windows 10 if missing).
           - **Portable (\`${WIN_PORTABLE_NAME}\`):** Standalone \`kyaru.exe\` archive — extract and run without installing.
           - Unsigned pre-release builds may trigger a Windows SmartScreen warning on first launch (**More info → Run anyway**).
+          - **Native anime playback (\`MKV\`, \`10-bit H.264\`, \`HEVC\`, \`ASS\` subtitles):** Drop \`libmpv-2.dll\` (e.g. from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` (or on \`PATH\`) and restart Kyaru. Without \`libmpv-2.dll\` (or with \`KYARU_DISABLE_LIBMPV=1\`), Watch falls back to HTML5 \`<video>\`.
+          - Optional tools for full Watch functionality (YouTube import & subtitle audio/screenshot mining):
+            \`\`\`powershell
+            winget install Gyan.FFmpeg yt-dlp.yt-dlp
+            \`\`\`
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat release-artifacts/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+            RELEASE_TITLE="Kyaru ${TAG_NAME} (Windows x64)"
+            RELEASE_FILES=(
+              "${WIN_SETUP_FILE}"
+              "${WIN_PORTABLE_FILE}"
+              release-artifacts/SHA256SUMS.txt
+            )
+          else
+            (
+              cd release-artifacts
+              sha256sum kyaru-*.pkg.tar.zst Kyaru_* > SHA256SUMS.txt
+            )
+
+            ARCH_PKG_FILE="$(ls release-artifacts/kyaru-*.pkg.tar.zst | head -n 1)"
+            APPIMAGE_FILE="$(ls release-artifacts/Kyaru_*_amd64.AppImage | head -n 1)"
+            APK_FILE="$(ls release-artifacts/Kyaru_*_arm64-v8a.apk | head -n 1)"
+            ARCH_PKG_NAME="$(basename "${ARCH_PKG_FILE}")"
+            APPIMAGE_NAME="$(basename "${APPIMAGE_FILE}")"
+            APK_NAME="$(basename "${APK_FILE}")"
+
+            if [ "${SIGNING_MODE}" = "release-signed" ]; then
+              SIGNING_NOTE="Signed with the repository's Android release keystore."
+            else
+              SIGNING_NOTE="Test-signed with an ephemeral keystore for sideloading. Enable **Install unknown apps** to install, and uninstall before installing a future production-signed build."
+            fi
+
+            cat <<EOF > "${NOTES_FILE}"
+          Built natively by GitHub Actions from \`${GITHUB_SHA:0:7}\`.
+
+          ### Windows (x64)
+          - **Installer (\`${WIN_SETUP_NAME}\`):** Per-user NSIS installer (no administrator privileges required; downloads WebView2 Runtime automatically on Windows 10 if missing).
+          - **Portable (\`${WIN_PORTABLE_NAME}\`):** Standalone \`kyaru.exe\` archive — extract and run without installing.
+          - Unsigned pre-release builds may trigger a Windows SmartScreen warning on first launch (**More info → Run anyway**).
+          - **Native anime playback (\`MKV\`, \`10-bit H.264\`, \`HEVC\`, \`ASS\` subtitles):** Drop \`libmpv-2.dll\` (e.g. from shinchiro's \`mpv-dev-x86_64\`) into \`%APPDATA%\\dev.kyaru.app\\mpv\\\` (or on \`PATH\`) and restart Kyaru. Without \`libmpv-2.dll\` (or with \`KYARU_DISABLE_LIBMPV=1\`), Watch falls back to HTML5 \`<video>\`.
           - Optional tools for full Watch functionality (YouTube import & subtitle audio/screenshot mining):
             \`\`\`powershell
             winget install Gyan.FFmpeg yt-dlp.yt-dlp
@@ -858,16 +903,21 @@ jobs:
           \`\`\`
           EOF
 
-          RELEASE_TITLE="Kyaru ${TAG_NAME} (Arch Package + Android APK + Linux AppImage + Windows)"
+            RELEASE_TITLE="Kyaru ${TAG_NAME} (Arch Package + Android APK + Linux AppImage + Windows)"
+            RELEASE_FILES=(
+              "${ARCH_PKG_FILE}"
+              "${APK_FILE}"
+              "${APPIMAGE_FILE}"
+              "${WIN_SETUP_FILE}"
+              "${WIN_PORTABLE_FILE}"
+              release-artifacts/SHA256SUMS.txt
+            )
+          fi
+
           if gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" \
               --repo "${GITHUB_REPOSITORY}" \
-              "${ARCH_PKG_FILE}" \
-              "${APK_FILE}" \
-              "${APPIMAGE_FILE}" \
-              "${WIN_SETUP_FILE}" \
-              "${WIN_PORTABLE_FILE}" \
-              release-artifacts/SHA256SUMS.txt \
+              "${RELEASE_FILES[@]}" \
               --clobber
             EDIT_ARGS=(--repo "${GITHUB_REPOSITORY}" --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}")
             if [ "${IS_PRERELEASE}" = "true" ]; then
@@ -887,11 +937,6 @@ jobs:
               CREATE_ARGS+=(--prerelease)
             fi
             gh release create "${TAG_NAME}" \
-              "${ARCH_PKG_FILE}" \
-              "${APK_FILE}" \
-              "${APPIMAGE_FILE}" \
-              "${WIN_SETUP_FILE}" \
-              "${WIN_PORTABLE_FILE}" \
-              release-artifacts/SHA256SUMS.txt \
+              "${RELEASE_FILES[@]}" \
               "${CREATE_ARGS[@]}"
           fi

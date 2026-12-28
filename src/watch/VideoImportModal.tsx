@@ -1208,40 +1208,42 @@ export function VideoImportModal({
                   </div>
                 </div>
               )}
-
-              {/* Step 3: Import Actions Footer */}
-              <div className="sticky bottom-0 -mx-6 -mb-6 mt-4 flex justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--m3-surface)]/95 px-6 py-3.5 backdrop-blur-sm">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    importing ||
-                    scanningFolder ||
-                    selectedShowCount === 0 ||
-                    selectedEpisodeCount === 0
-                  }
-                  onClick={() => void handleImportScannedShows()}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] disabled:opacity-50 cursor-pointer"
-                >
-                  {importing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Film className="h-3.5 w-3.5" />
-                  )}
-                  {selectedShowCount > 0
-                    ? `Import ${selectedShowCount} ${selectedShowCount === 1 ? "Show" : "Shows"} (${selectedEpisodeCount} ${selectedEpisodeCount === 1 ? "Episode" : "Episodes"})`
-                    : "Import Shows"}
-                </button>
-              </div>
             </div>
           )}
         </div>
+
+        {/* Dedicated non-overlapping footer for Local Folder tab */}
+        {tab === "local" && (
+          <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--m3-surface)] px-6 py-3.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-full px-4 py-2 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={
+                importing ||
+                scanningFolder ||
+                selectedShowCount === 0 ||
+                selectedEpisodeCount === 0
+              }
+              onClick={() => void handleImportScannedShows()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-5 py-2 text-xs font-semibold text-[var(--m3-on-primary)] disabled:opacity-50 cursor-pointer"
+            >
+              {importing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Film className="h-3.5 w-3.5" />
+              )}
+              {selectedShowCount > 0
+                ? `Import ${selectedShowCount} ${selectedShowCount === 1 ? "Show" : "Shows"} (${selectedEpisodeCount} ${selectedEpisodeCount === 1 ? "Episode" : "Episodes"})`
+                : "Import Shows"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

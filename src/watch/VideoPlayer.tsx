@@ -60,6 +60,7 @@ import type {
   VideoSubtitleTrack,
   WatchMiningSettings,
 } from "../services/types";
+import { detectRuntimeOs } from "../utils/path";
 import { formatCueRangeLabel, resolveCueTiming } from "./cueTiming";
 import { JimakuSearchModal } from "./JimakuSearchModal";
 import { keyboardEventToMpvKey } from "./mpvKeyMap";
@@ -83,6 +84,8 @@ import {
 
 const SPEED_PRESETS = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2] as const;
 const OBSCURE_MODES: readonly SubtitleObscureMode[] = ["none", "blur", "hide"];
+const WINDOWS_LIBMPV_GUIDANCE =
+  "For native MKV / 10-bit H.264 / HEVC anime playback on Windows, place libmpv-2.dll in %APPDATA%\\dev.kyaru.app\\mpv\\ (or on PATH) and restart Kyaru.";
 
 function nextObscureMode(mode: SubtitleObscureMode): SubtitleObscureMode {
   return OBSCURE_MODES[(OBSCURE_MODES.indexOf(mode) + 1) % OBSCURE_MODES.length];
@@ -585,6 +588,11 @@ export function VideoPlayer({
   useEffect(() => {
     setHtml5PlaybackError(null);
   }, [unit.uid, streamUrl, backend]);
+
+  const showWindowsLibmpvGuidance =
+    detectRuntimeOs() === "windows" &&
+    backend !== "libmpv" &&
+    !capabilities?.libmpvAvailable;
 
   isPlayingRef.current = isPlaying;
   eofReachedRef.current = eofReached;
@@ -2619,9 +2627,16 @@ export function VideoPlayer({
                 title={
                   backend === "libmpv"
                     ? "Native libmpv GPU renderer active"
-                    : capabilities?.fallbackReason
-                      ? `HTML5 fallback active: ${capabilities.fallbackReason}`
-                      : "HTML5 video renderer active"
+                    : [
+                        capabilities?.fallbackReason
+                          ? `HTML5 fallback active: ${capabilities.fallbackReason}`
+                          : "HTML5 video renderer active",
+                        showWindowsLibmpvGuidance
+                          ? WINDOWS_LIBMPV_GUIDANCE
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" — ")
                 }
                 className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-mono text-[10px]"
               >
@@ -3638,11 +3653,32 @@ export function VideoPlayer({
                     crossOrigin="anonymous"
                     playsInline
                     onLoadedMetadata={(e) => {
-                      setHtml5PlaybackError(null);
-                      html5Handlers.onLoadedMetadata(e.currentTarget);
+                      const el = e.currentTarget;
+                      if (
+                        !audioOnlyActive &&
+                        el.videoWidth === 0 &&
+                        el.videoHeight === 0
+                      ) {
+                        const fallbackDetail = capabilities?.fallbackReason
+                          ? ` Native libmpv is inactive: ${capabilities.fallbackReason}.`
+                          : "";
+                        setHtml5PlaybackError(
+                          `HTML5 video could not decode this video track (commonly 10-bit H.264 / HEVC inside .mkv), resulting in a black screen.${fallbackDetail}`,
+                        );
+                      } else {
+                        setHtml5PlaybackError(null);
+                      }
+                      html5Handlers.onLoadedMetadata(el);
                     }}
-                    onPlay={() => {
-                      setHtml5PlaybackError(null);
+                    onPlay={(e) => {
+                      const el = e.currentTarget;
+                      if (
+                        audioOnlyActive ||
+                        el.videoWidth > 0 ||
+                        el.videoHeight > 0
+                      ) {
+                        setHtml5PlaybackError(null);
+                      }
                       html5Handlers.onPlay();
                     }}
                     onPause={(e) => html5Handlers.onPause(e.currentTarget)}
@@ -3685,9 +3721,27 @@ export function VideoPlayer({
                     className="absolute inset-x-4 top-4 z-30 mx-auto flex max-w-lg items-start gap-2.5 rounded-2xl border border-rose-500/45 bg-black/85 px-4 py-3 text-xs text-rose-200 shadow-xl backdrop-blur-md"
                   >
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                    <span className="flex-1 leading-relaxed">
-                      {html5PlaybackError}
-                    </span>
+                    <div className="flex-1 space-y-1.5 leading-relaxed">
+                      <div>{html5PlaybackError}</div>
+                      {showWindowsLibmpvGuidance && (
+                        <div className="text-[11px] text-rose-100/90">
+                          For native MKV / 10-bit H.264 / HEVC anime playback on
+                          Windows, place{" "}
+                          <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+                            libmpv-2.dll
+                          </code>{" "}
+                          in{" "}
+                          <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+                            {"%APPDATA%\\dev.kyaru.app\\mpv\\"}
+                          </code>{" "}
+                          (or on{" "}
+                          <code className="rounded bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+                            PATH
+                          </code>
+                          ) and restart Kyaru.
+                        </div>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={(e) => {

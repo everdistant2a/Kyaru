@@ -516,9 +516,10 @@ export function useVideoEngine({
     };
   }, [isConnectUnit, services, stageRef, unitUid]);
 
-  // 2. Sync native underlay geometry on resize / fullscreen
+  // 2. Sync native underlay geometry on resize / fullscreen / DPI scale change
   useEffect(() => {
     if (backend !== "libmpv") return;
+    let disposed = false;
     const syncRect = () => {
       const rect = readStageRect(stageRef.current);
       if (rect && rect.width > 0 && rect.height > 0) {
@@ -538,10 +539,38 @@ export function useVideoEngine({
       if (fullscreenTimer !== null) window.clearTimeout(fullscreenTimer);
       fullscreenTimer = window.setTimeout(syncRect, 120);
     };
+    let cleanupDprListener: (() => void) | null = null;
+    const observeDpr = () => {
+      cleanupDprListener?.();
+      cleanupDprListener = null;
+      if (
+        disposed ||
+        typeof window === "undefined" ||
+        typeof window.matchMedia !== "function"
+      ) {
+        return;
+      }
+      const dpr = window.devicePixelRatio || 1;
+      const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      if (!mq || typeof mq.addEventListener !== "function") return;
+      const onDprChange = () => {
+        if (disposed) return;
+        syncRect();
+        observeDpr();
+      };
+      mq.addEventListener("change", onDprChange);
+      cleanupDprListener = () => {
+        mq.removeEventListener("change", onDprChange);
+      };
+    };
+    observeDpr();
     window.addEventListener("resize", syncRect);
     document.addEventListener("fullscreenchange", onFullscreenChange);
     return () => {
+      disposed = true;
       ro?.disconnect();
+      cleanupDprListener?.();
+      cleanupDprListener = null;
       if (fullscreenTimer !== null) window.clearTimeout(fullscreenTimer);
       window.removeEventListener("resize", syncRect);
       document.removeEventListener("fullscreenchange", onFullscreenChange);

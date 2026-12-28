@@ -333,6 +333,28 @@ impl std::fmt::Display for LibMpvLoadError {
     }
 }
 
+unsafe fn open_library_candidate(candidate: &std::path::Path) -> Result<Library, libloading::Error> {
+    #[cfg(target_os = "windows")]
+    {
+        if candidate.is_absolute() {
+            // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x0100) | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000)
+            const SEARCH_DLL_AND_DEFAULT_DIRS: u32 = 0x0000_1100;
+            // LOAD_WITH_ALTERED_SEARCH_PATH (0x0008)
+            const ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+            return libloading::os::windows::Library::load_with_flags(
+                candidate,
+                SEARCH_DLL_AND_DEFAULT_DIRS,
+            )
+            .or_else(|_| {
+                libloading::os::windows::Library::load_with_flags(candidate, ALTERED_SEARCH_PATH)
+            })
+            .map(Library::from)
+            .or_else(|_| Library::new(candidate));
+        }
+    }
+    Library::new(candidate)
+}
+
 impl LibMpv {
     pub fn load_with_dirs(resource_dirs: &[PathBuf]) -> Result<Arc<Self>, LibMpvLoadError> {
         let candidates = candidate_library_paths(resource_dirs);
@@ -344,7 +366,7 @@ impl LibMpv {
                 tried.push(format!("{label} (missing)"));
                 continue;
             }
-            match unsafe { Library::new(&cand) } {
+            match unsafe { open_library_candidate(&cand) } {
                 Ok(lib) => {
                     let lib = Arc::new(lib);
                     match unsafe { Self::bind(lib, label.clone()) } {

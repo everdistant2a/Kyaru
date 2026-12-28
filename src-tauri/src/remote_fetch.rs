@@ -285,6 +285,25 @@ fn public_client() -> Result<&'static reqwest::Client, FetchError> {
     res.as_ref().map_err(|e| FetchError::Network(e.clone()))
 }
 
+/// Long-lived streaming client for large binary downloads (e.g. Mokuro `.cbz`
+/// manga volumes or Hachidori archives). Uses `connect_timeout` + per-chunk
+/// `read_timeout` instead of a short total request `.timeout()`, preventing
+/// valid large downloads from failing mid-stream with `error decoding response body`.
+fn public_stream_client() -> Result<&'static reqwest::Client, FetchError> {
+    static STREAM_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let res = STREAM_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(60))
+            .dns_resolver(Arc::new(PublicIpResolver))
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    res.as_ref().map_err(|e| FetchError::Network(e.clone()))
+}
+
 #[cfg(test)]
 fn test_client() -> Result<&'static reqwest::Client, FetchError> {
     static TEST_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -546,10 +565,10 @@ async fn fetch_to_file_with_policy(
         }
         #[cfg(not(test))]
         {
-            public_client()?
+            public_stream_client()?
         }
     } else {
-        public_client()?
+        public_stream_client()?
     };
 
     for hop in 0..=MAX_REDIRECTS {
