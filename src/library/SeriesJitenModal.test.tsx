@@ -189,7 +189,7 @@ describe("SeriesJitenModal & DiffMergeModal Jiten volume integration", () => {
 
     // Search input pre-fills with the series stem ("無職転生") rather than the volume suffix
     const searchInput = screen.getByPlaceholderText(
-      /Search title or paste https:\/\/jiten\.moe/i,
+      /Search title across recommended providers or paste any provider URL/i,
     ) as HTMLInputElement;
     expect(searchInput.value).toBe("無職転生");
 

@@ -292,23 +292,147 @@ export function computeMetadataDiff(
   return { scalars, extraData, tags, units, seriesProposal };
 }
 
+export type DiffMergePreset = "fill_empty" | "overwrite_all" | "custom";
+
+export interface DiffSelectionSummary {
+  totalSelected: number;
+  scalarCount: number;
+  extraCount: number;
+  tagCount: number;
+  unitCount: number;
+  changedScalarCount: number;
+  changedExtraCount: number;
+  newTagCount: number;
+  newUnitCount: number;
+}
+
+function isProtectedExtraKey(key: string): boolean {
+  return key.trim().toLowerCase() === "gsm_sync";
+}
+
 export function defaultDiffSelection(plan: MetadataDiffPlan): DiffSelectionState {
+  return selectionForPreset(plan, "fill_empty");
+}
+
+/**
+ * Computes a DiffSelectionState for a high-level merge preset:
+ * - `"fill_empty"`: non-destructive defaults (fills empty scalars/extra keys, adds new tags/units).
+ * - `"overwrite_all"`: selects every changed scalar, changed extra key (excluding protected `gsm_sync`),
+ *   new tag, and new/updated unit.
+ */
+export function selectionForPreset(
+  plan: MetadataDiffPlan,
+  preset: Exclude<DiffMergePreset, "custom">,
+  options?: { includeUnits?: boolean },
+): DiffSelectionState {
+  const includeUnits = options?.includeUnits ?? true;
+
+  if (preset === "overwrite_all") {
+    return {
+      selectedScalars: new Set(
+        plan.scalars.filter((s) => s.changed).map((s) => s.id),
+      ),
+      selectedExtraKeys: new Set(
+        plan.extraData
+          .filter((e) => e.changed && !isProtectedExtraKey(e.key))
+          .map((e) => e.key),
+      ),
+      selectedTagKeys: new Set(
+        plan.tags.filter((t) => !t.alreadyPresent).map((t) => tagKey(t.tag)),
+      ),
+      selectedUnitIndices: includeUnits
+        ? new Set(
+            plan.units
+              .filter((u) => u.defaultSelected)
+              .map((u) => u.unit.sortIndex),
+          )
+        : new Set(),
+      linkToSeries: Boolean(plan.seriesProposal?.defaultSelected),
+    };
+  }
+
+  // "fill_empty": non-destructive — only select empty/missing fields and new tags/units
   return {
     selectedScalars: new Set(
       plan.scalars.filter((s) => s.defaultSelected).map((s) => s.id),
     ),
     selectedExtraKeys: new Set(
-      plan.extraData.filter((e) => e.defaultSelected).map((e) => e.key),
+      plan.extraData
+        .filter((e) => {
+          if (!e.changed || isProtectedExtraKey(e.key)) return false;
+          // Source URLs & provider IDs are safe to fill/update when empty or defaultSelected
+          const oldEmpty = !e.oldValue || e.oldValue.trim() === "";
+          return oldEmpty || e.defaultSelected;
+        })
+        .map((e) => e.key),
     ),
     selectedTagKeys: new Set(
       plan.tags.filter((t) => t.defaultSelected).map((t) => tagKey(t.tag)),
     ),
-    selectedUnitIndices: new Set(
-      plan.units
-        .filter((u) => u.defaultSelected)
-        .map((u) => u.unit.sortIndex),
-    ),
+    selectedUnitIndices: includeUnits
+      ? new Set(
+          plan.units
+            .filter((u) => u.defaultSelected)
+            .map((u) => u.unit.sortIndex),
+        )
+      : new Set(),
     linkToSeries: Boolean(plan.seriesProposal?.defaultSelected),
+  };
+}
+
+function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+export function detectPresetFromSelection(
+  plan: MetadataDiffPlan,
+  selection: DiffSelectionState,
+): DiffMergePreset {
+  const fillEmpty = selectionForPreset(plan, "fill_empty");
+  if (
+    setsEqual(selection.selectedScalars, fillEmpty.selectedScalars) &&
+    setsEqual(selection.selectedExtraKeys, fillEmpty.selectedExtraKeys) &&
+    setsEqual(selection.selectedTagKeys, fillEmpty.selectedTagKeys) &&
+    setsEqual(selection.selectedUnitIndices, fillEmpty.selectedUnitIndices)
+  ) {
+    return "fill_empty";
+  }
+
+  const overwriteAll = selectionForPreset(plan, "overwrite_all");
+  if (
+    setsEqual(selection.selectedScalars, overwriteAll.selectedScalars) &&
+    setsEqual(selection.selectedExtraKeys, overwriteAll.selectedExtraKeys) &&
+    setsEqual(selection.selectedTagKeys, overwriteAll.selectedTagKeys) &&
+    setsEqual(selection.selectedUnitIndices, overwriteAll.selectedUnitIndices)
+  ) {
+    return "overwrite_all";
+  }
+
+  return "custom";
+}
+
+export function summarizeDiffSelection(
+  plan: MetadataDiffPlan,
+  selection: DiffSelectionState,
+): DiffSelectionSummary {
+  const scalarCount = selection.selectedScalars.size;
+  const extraCount = selection.selectedExtraKeys.size;
+  const tagCount = selection.selectedTagKeys.size;
+  const unitCount = selection.selectedUnitIndices.size;
+  return {
+    totalSelected: scalarCount + extraCount + tagCount + unitCount,
+    scalarCount,
+    extraCount,
+    tagCount,
+    unitCount,
+    changedScalarCount: plan.scalars.filter((s) => s.changed).length,
+    changedExtraCount: plan.extraData.filter((e) => e.changed).length,
+    newTagCount: plan.tags.filter((t) => !t.alreadyPresent).length,
+    newUnitCount: plan.units.filter((u) => !u.alreadyExists).length,
   };
 }
 

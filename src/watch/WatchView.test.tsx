@@ -653,4 +653,103 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
       expect(screen.getByText("No videos bound yet")).toBeTruthy();
     });
   });
+
+  it("groups multi-season anime sharing a seriesUid into a single Franchise Series card with drilldown", async () => {
+    const services = createMockServices();
+    vi.spyOn(services, "listWatchShelf").mockResolvedValue([
+      {
+        uid: "work-s1",
+        title: "葬送のフリーレン Season 1",
+        variant: "",
+        subcategory: "Anime",
+        description: "",
+        coverBlobSha256: null,
+        updatedAt: 200,
+        episodeCount: 1,
+        subtitledCount: 1,
+        resumeUnitUid: "unit-s1-1",
+        seriesUid: "series-frieren",
+        seriesTitle: "葬送のフリーレン",
+        seriesOrder: 1,
+        seriesLabel: "Season 1",
+        units: [
+          {
+            uid: "unit-s1-1",
+            workUid: "work-s1",
+            numberLabel: "Ep. 1",
+            title: "冒険の終わり",
+            sortIndex: 1,
+            durationSeconds: 1440,
+            positionSeconds: 0,
+            percentComplete: 0,
+            lastOpenedAt: null,
+            hasSubtitles: true,
+            subtitleFileName: "ep01.ja.srt",
+            mediaAssetUri: "/anime/frieren_s1_01.mkv",
+            sourceKind: "local_path",
+            isYoutubeStream: false,
+            isMediaServerStream: false,
+          },
+        ],
+      },
+      {
+        uid: "work-s2",
+        title: "葬送のフリーレン Season 2",
+        variant: "",
+        subcategory: "Anime",
+        description: "",
+        coverBlobSha256: null,
+        updatedAt: 300,
+        episodeCount: 1,
+        subtitledCount: 0,
+        resumeUnitUid: "unit-s2-1",
+        seriesUid: "series-frieren",
+        seriesTitle: "葬送のフリーレン",
+        seriesOrder: 2,
+        seriesLabel: "Season 2",
+        units: [
+          {
+            uid: "unit-s2-1",
+            workUid: "work-s2",
+            numberLabel: "Ep. 1",
+            title: "新たな旅立ち",
+            sortIndex: 1,
+            durationSeconds: 1440,
+            positionSeconds: 0,
+            percentComplete: 0,
+            lastOpenedAt: null,
+            hasSubtitles: false,
+            subtitleFileName: null,
+            mediaAssetUri: "/anime/frieren_s2_01.mkv",
+            sourceKind: "local_path",
+            isYoutubeStream: false,
+            isMediaServerStream: false,
+          },
+        ],
+      },
+    ]);
+
+    render(<WatchView services={services} onOpenPlayer={vi.fn()} />);
+
+    // Renders a single Franchise Series card ("2 seasons") instead of two separate top-level cards
+    await waitFor(() => {
+      expect(screen.getByTestId("watch-series-card-series-frieren")).toBeTruthy();
+      expect(screen.getByText("2 seasons")).toBeTruthy();
+      expect(screen.getByText("葬送のフリーレン")).toBeTruthy();
+    });
+
+    // Clicking the Franchise Series card drills down into ordered seasons
+    fireEvent.click(screen.getByText("葬送のフリーレン"));
+    await waitFor(() => {
+      expect(screen.getByTestId("watch-franchise-series-grid")).toBeTruthy();
+      expect(screen.getByText("Season 1")).toBeTruthy();
+      expect(screen.getByText("Season 2")).toBeTruthy();
+    });
+
+    // Clicking Season 1 drills down into its episodes
+    fireEvent.click(screen.getByText("葬送のフリーレン Season 1"));
+    await waitFor(() => {
+      expect(screen.getByText("冒険の終わり")).toBeTruthy();
+    });
+  });
 });

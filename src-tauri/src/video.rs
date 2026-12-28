@@ -159,6 +159,14 @@ pub struct WatchShelfWork {
     pub connect_host_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_order: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_label: Option<String>,
     pub units: Vec<WatchShelfUnit>,
 }
 
@@ -778,6 +786,10 @@ pub fn list_watch_shelf(
         work_cover_blob_sha256: Option<String>,
         work_updated_at: i64,
         work_extra_data_json: String,
+        series_uid: Option<String>,
+        series_title: Option<String>,
+        series_order: Option<f64>,
+        series_label: Option<String>,
         unit: Unit,
     }
 
@@ -791,6 +803,10 @@ pub fn list_watch_shelf(
             w.cover_blob_sha256 AS work_cover_blob_sha256,
             w.updated_at AS work_updated_at,
             w.extra_data AS work_extra_data_json,
+            s.uid AS series_uid,
+            s.title AS series_title,
+            w.series_order AS series_order,
+            w.series_label AS series_label,
             u.id, u.uid, u.work_id, u.work_uid, u.unit_kind, u.sort_index,
             u.number_label, u.title, u.character_count, u.page_count,
             u.duration_seconds, u.cover_blob_sha256, u.tracking_status,
@@ -798,6 +814,7 @@ pub fn list_watch_shelf(
             u.created_at, u.updated_at, u.updated_by_device_id
          FROM works w
          INNER JOIN units u ON u.work_id = w.id
+         LEFT JOIN series s ON s.uid = w.series_uid
          WHERE w.status = 'Active'
            AND w.category = ?1
            AND u.media_asset_uri IS NOT NULL
@@ -808,6 +825,8 @@ pub fn list_watch_shelf(
     let raw_rows = stmt
         .query_map(params![MediaCategory::Watching.as_str()], |row| {
             let unit = unit_from_row(row)?;
+            let raw_series_label: Option<String> = row.get("series_label")?;
+            let series_label = raw_series_label.filter(|l| !l.trim().is_empty());
             Ok(RawRow {
                 work_uid: row.get("work_uid")?,
                 work_title: row.get("work_title")?,
@@ -817,6 +836,10 @@ pub fn list_watch_shelf(
                 work_cover_blob_sha256: row.get("work_cover_blob_sha256")?,
                 work_updated_at: row.get("work_updated_at")?,
                 work_extra_data_json: row.get("work_extra_data_json")?,
+                series_uid: row.get("series_uid")?,
+                series_title: row.get("series_title")?,
+                series_order: row.get("series_order")?,
+                series_label,
                 unit,
             })
         })?
@@ -832,6 +855,10 @@ pub fn list_watch_shelf(
         updated_at: i64,
         media_server_uid: Option<String>,
         media_server_kind: Option<String>,
+        series_uid: Option<String>,
+        series_title: Option<String>,
+        series_order: Option<f64>,
+        series_label: Option<String>,
         units: Vec<WatchShelfUnit>,
     }
 
@@ -920,6 +947,10 @@ pub fn list_watch_shelf(
                 updated_at: raw.work_updated_at,
                 media_server_uid: extra_map.get("media_server_uid").cloned(),
                 media_server_kind: extra_map.get("media_server_kind").cloned(),
+                series_uid: raw.series_uid,
+                series_title: raw.series_title,
+                series_order: raw.series_order,
+                series_label: raw.series_label,
                 units: Vec::new(),
             }
         });
@@ -951,6 +982,10 @@ pub fn list_watch_shelf(
                 media_server_kind: acc.media_server_kind,
                 connect_host_id: None,
                 connect_host_name: None,
+                series_uid: acc.series_uid,
+                series_title: acc.series_title,
+                series_order: acc.series_order,
+                series_label: acc.series_label,
                 units: acc.units,
             });
         }
@@ -4678,5 +4713,118 @@ mod tests {
         assert_eq!(html5_360.active_quality, Some(360));
         assert_eq!(html5_360.stream_url, "https://cdn.example/360_mux.mp4");
         assert!(html5_360.audio_url.is_none());
+    }
+
+    #[tokio::test]
+    async fn list_watch_shelf_populates_series_metadata_for_linked_seasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DbHandle::open(&dir.path().join("kyaru.db")).unwrap();
+
+        let (series_uid, s1_uid, standalone_uid) = db
+            .write(DbPriority::High, |conn| {
+                let series = crate::db::library::create_series_conn(
+                    conn,
+                    "dev-test",
+                    crate::db::models::CreateSeriesInput {
+                        title: "Sousou no Frieren".into(),
+                        variant: String::new(),
+                        description: String::new(),
+                        cover_blob_sha256: None,
+                        unit_count_target: 0,
+                        extra_data: std::collections::BTreeMap::new(),
+                    },
+                )?;
+                let s1 = crate::db::library::create_work(
+                    conn,
+                    "dev-test",
+                    crate::db::models::CreateWorkInput {
+                        title: "Sousou no Frieren Season 1".into(),
+                        variant: String::new(),
+                        category: MediaCategory::Watching,
+                        subcategory: "Anime".into(),
+                        status: crate::db::models::WorkStatus::Active,
+                        tracking_status: crate::db::models::TrackingStatus::Ongoing,
+                        language: "Japanese".into(),
+                        description: String::new(),
+                        cover_blob_sha256: None,
+                        character_count_target: 0,
+                        unit_count_target: 28,
+                        extra_data: std::collections::BTreeMap::new(),
+                        tag_uids: vec![],
+                        series_uid: Some(series.uid.clone()),
+                        series_order: Some(1.0),
+                        series_label: "Season 1".into(),
+                    },
+                )?;
+                let s1_id: i64 = conn.query_row(
+                    "SELECT id FROM works WHERE uid = ?1",
+                    params![s1.work.uid],
+                    |r| r.get(0),
+                )?;
+                conn.execute(
+                    "INSERT INTO units (
+                        uid, work_id, work_uid, unit_kind, sort_index, number_label, title,
+                        character_count, page_count, duration_seconds, tracking_status,
+                        media_asset_uri, reader_progress_json, created_at, updated_at, updated_by_device_id
+                     ) VALUES (?1, ?2, ?3, 'episode', 1, 'Ep. 1', 'Episode 1', 0, 0, 1440, 'Ongoing', '/videos/frieren_s1_01.mkv', '{}', 1, 1, 'dev-test')",
+                    params!["unit-frieren-s1-1", s1_id, s1.work.uid],
+                )?;
+
+                let standalone = crate::db::library::create_work(
+                    conn,
+                    "dev-test",
+                    crate::db::models::CreateWorkInput {
+                        title: "Standalone Movie".into(),
+                        variant: String::new(),
+                        category: MediaCategory::Watching,
+                        subcategory: "Movie".into(),
+                        status: crate::db::models::WorkStatus::Active,
+                        tracking_status: crate::db::models::TrackingStatus::Ongoing,
+                        language: "Japanese".into(),
+                        description: String::new(),
+                        cover_blob_sha256: None,
+                        character_count_target: 0,
+                        unit_count_target: 1,
+                        extra_data: std::collections::BTreeMap::new(),
+                        tag_uids: vec![],
+                        series_uid: None,
+                        series_order: None,
+                        series_label: String::new(),
+                    },
+                )?;
+                let standalone_id: i64 = conn.query_row(
+                    "SELECT id FROM works WHERE uid = ?1",
+                    params![standalone.work.uid],
+                    |r| r.get(0),
+                )?;
+                conn.execute(
+                    "INSERT INTO units (
+                        uid, work_id, work_uid, unit_kind, sort_index, number_label, title,
+                        character_count, page_count, duration_seconds, tracking_status,
+                        media_asset_uri, reader_progress_json, created_at, updated_at, updated_by_device_id
+                     ) VALUES (?1, ?2, ?3, 'episode', 1, '1', 'Movie', 0, 0, 5400, 'Ongoing', '/videos/movie.mkv', '{}', 1, 1, 'dev-test')",
+                    params!["unit-standalone-1", standalone_id, standalone.work.uid],
+                )?;
+
+                Ok((series.uid, s1.work.uid, standalone.work.uid))
+            })
+            .await
+            .unwrap();
+
+        let shelf = db.read(|conn| list_watch_shelf(conn, false)).await.unwrap();
+        let s1 = shelf.iter().find(|w| w.uid == s1_uid).expect("s1 on shelf");
+        assert_eq!(s1.series_uid.as_deref(), Some(series_uid.as_str()));
+        assert_eq!(s1.series_title.as_deref(), Some("Sousou no Frieren"));
+        assert_eq!(s1.series_order, Some(1.0));
+        assert_eq!(s1.series_label.as_deref(), Some("Season 1"));
+
+        let standalone = shelf
+            .iter()
+            .find(|w| w.uid == standalone_uid)
+            .expect("standalone on shelf");
+        assert!(standalone.series_uid.is_none());
+        assert!(standalone.series_title.is_none());
+        assert!(standalone.series_order.is_none());
+        assert!(standalone.series_label.is_none());
     }
 }

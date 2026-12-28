@@ -24,6 +24,8 @@ import type {
   SeriesSummary,
   WorkSummary,
 } from "../services/types";
+import { applyMediaImportMetadata } from "../importers/mediaImportEnricher";
+import { anilistProvider } from "../importers/providers/anilist";
 
 const DEFAULT_CATALOG_BASE_URL = "https://mokuro.moe";
 const CATALOG_URL_STORAGE_KEY = "kyaru:mokuro:catalogBaseUrl:v1";
@@ -322,9 +324,12 @@ export function MokuroCatalogPanel({
 
     const importedResults: ImportedMangaResult[] = [];
     let resolvedSeriesUid: string | null = null;
+    let resolvedSeriesObj: SeriesSummary | null = null;
     if (importMode === "series") {
       if (targetSeriesUid) {
         resolvedSeriesUid = targetSeriesUid;
+        resolvedSeriesObj =
+          existingSeries.find((s) => s.uid === targetSeriesUid) ?? null;
       } else {
         const seriesTitleLower = selectedSeries.displayTitle.trim().toLowerCase();
         const variantLower = (selectedSeries.tag ?? "").trim().toLowerCase();
@@ -335,6 +340,7 @@ export function MokuroCatalogPanel({
         );
         if (matched) {
           resolvedSeriesUid = matched.uid;
+          resolvedSeriesObj = matched;
         } else if (typeof services.createSeries === "function") {
           try {
             const created = await services.createSeries({
@@ -342,22 +348,21 @@ export function MokuroCatalogPanel({
               variant: selectedSeries.tag ?? "",
             });
             resolvedSeriesUid = created.uid;
-            setExistingSeries((prev) => [
-              ...prev,
-              {
-                uid: created.uid,
-                title: created.title,
-                variant: created.variant,
-                description: created.description,
-                coverBlobSha256: created.coverBlobSha256,
-                unitCountTarget: created.unitCountTarget,
-                extraData: created.extraData,
-                workCount: 0,
-                completedWorkCount: 0,
-                createdAt: created.createdAt,
-                updatedAt: created.updatedAt,
-              },
-            ]);
+            const summary: SeriesSummary = {
+              uid: created.uid,
+              title: created.title,
+              variant: created.variant,
+              description: created.description,
+              coverBlobSha256: created.coverBlobSha256,
+              unitCountTarget: created.unitCountTarget,
+              extraData: created.extraData,
+              workCount: 0,
+              completedWorkCount: 0,
+              createdAt: created.createdAt,
+              updatedAt: created.updatedAt,
+            };
+            resolvedSeriesObj = summary;
+            setExistingSeries((prev) => [...prev, summary]);
           } catch (err) {
             setSeriesError(err instanceof Error ? err.message : String(err));
             setDownloadingBatch(false);
@@ -447,6 +452,33 @@ export function MokuroCatalogPanel({
             error: err instanceof Error ? err.message : String(err),
           },
         }));
+      }
+    }
+
+    if (
+      importedResults.length > 0 &&
+      selectedSeries.anilistId &&
+      selectedSeries.anilistId > 0 &&
+      typeof services.fetchExternalText === "function"
+    ) {
+      try {
+        const proposed = await anilistProvider.fetchDetails(
+          String(selectedSeries.anilistId),
+          services.fetchExternalText,
+        );
+        const uniqueWorkUids = Array.from(
+          new Set(importedResults.map((r) => r.work.work.uid)),
+        );
+        await applyMediaImportMetadata({
+          services,
+          proposed,
+          series: importMode === "series" ? resolvedSeriesObj : null,
+          workUids: uniqueWorkUids,
+          scaffoldUnimportedUnits: false,
+          overwriteCover: false,
+        });
+      } catch {
+        // Non-fatal: catalog manga remains imported even if AniList is unreachable
       }
     }
 

@@ -6,7 +6,15 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import { ImagePlus, Layers, Plus, Trash2, X } from "lucide-react";
+import { ImagePlus, Layers, Loader2, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import { commitCachedCover } from "../importers/coverCache";
+import {
+  detectProviderFromUrl,
+  getProvider,
+  searchRecommendedProviders,
+  type ImporterSearchHit,
+  type ProposedMetadata,
+} from "../importers/index";
 import { extractSeriesStem } from "../reader/epub/bookshelfGrouping";
 import type {
   AppServices,
@@ -134,6 +142,121 @@ export function WorkFormModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Quick-fill from provider search or pasted URL (when creating a new work)
+  const [quickQuery, setQuickQuery] = useState("");
+  const [quickSearching, setQuickSearching] = useState(false);
+  const [quickHits, setQuickHits] = useState<ImporterSearchHit[]>([]);
+  const [quickLoadingDetails, setQuickLoadingDetails] = useState(false);
+  const [quickAppliedLabel, setQuickAppliedLabel] = useState<string | null>(null);
+
+  const applyProposedToForm = async (proposed: ProposedMetadata) => {
+    if (proposed.title) setTitle(proposed.title);
+    if (proposed.subcategory) {
+      setSubcategory(proposed.subcategory);
+      setSubcategoryTouched(true);
+      const inferred = inferDefaultCategoryFromSubcategory(proposed.subcategory);
+      if (inferred) {
+        setCategory(inferred);
+        setCategoryManuallyOverridden(false);
+      } else if (proposed.category) {
+        setCategory(proposed.category);
+      }
+    } else if (proposed.category) {
+      setCategory(proposed.category);
+    }
+    if (proposed.language) setLanguage(proposed.language);
+    if (proposed.description) setDescription(proposed.description);
+    if (proposed.characterCountTarget && proposed.characterCountTarget > 0) {
+      setCharacterCountTarget(String(proposed.characterCountTarget));
+    }
+    if (proposed.unitCountTarget && proposed.unitCountTarget > 0) {
+      setUnitCountTarget(String(proposed.unitCountTarget));
+    }
+    if (Object.keys(proposed.extraData).length > 0) {
+      setExtraRows((prev) => {
+        const merged = new Map(prev.map((r) => [r.key, r.value]));
+        for (const [k, v] of Object.entries(proposed.extraData)) {
+          merged.set(k, v);
+        }
+        return Array.from(merged.entries()).map(([key, value]) => ({
+          key,
+          value,
+        }));
+      });
+    }
+    if (proposed.coverUrl) {
+      try {
+        const sha = await commitCachedCover(
+          services,
+          proposed.coverUrl,
+          proposed.coverHeaders,
+        );
+        if (sha) setCoverBlobSha256(sha);
+      } catch {
+        // Non-fatal
+      }
+    }
+    setQuickAppliedLabel(
+      `Filled from ${proposed.providerLabel}${proposed.title ? ` (${proposed.title})` : ""}`,
+    );
+    setQuickHits([]);
+  };
+
+  const handleQuickSearchOrUrl = async () => {
+    const trimmed = quickQuery.trim();
+    if (!trimmed) return;
+    setError(null);
+    const detected = detectProviderFromUrl(trimmed);
+    if (detected) {
+      setQuickLoadingDetails(true);
+      try {
+        const details = await detected.fetchDetails(
+          trimmed,
+          services.fetchExternalText,
+        );
+        await applyProposedToForm(details);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setQuickLoadingDetails(false);
+      }
+      return;
+    }
+    setQuickSearching(true);
+    try {
+      const res = await searchRecommendedProviders(
+        trimmed,
+        services.fetchExternalText,
+        { category, subcategory, maxProviders: 3 },
+      );
+      setQuickHits(res.hits);
+      if (res.hits.length === 0 && res.errors.length > 0) {
+        setError(res.errors[0].message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickSearching(false);
+    }
+  };
+
+  const handleSelectQuickHit = async (hit: ImporterSearchHit) => {
+    setQuickLoadingDetails(true);
+    setError(null);
+    try {
+      const provider = getProvider(hit.provider);
+      const details = await provider.fetchDetails(
+        hit.externalId || hit.url,
+        services.fetchExternalText,
+      );
+      await applyProposedToForm(details);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQuickLoadingDetails(false);
+    }
+  };
 
   useEffect(() => {
     if (initialSeriesList && initialSeriesList.length > 0) {
@@ -348,6 +471,87 @@ export function WorkFormModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {!existing && (
+          <div
+            className="mb-4 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+            data-testid="work-form-quick-autofill"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Quick Autofill (Search or Paste Provider URL)
+              </span>
+              {quickAppliedLabel && (
+                <span className="text-[11px] font-medium text-emerald-400">
+                  {quickAppliedLabel}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  aria-label="Search metadata or paste URL"
+                  value={quickQuery}
+                  onChange={(e) => setQuickQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleQuickSearchOrUrl();
+                    }
+                  }}
+                  placeholder="Search Jiten / AniList / VNDB / Bookmeter or paste any provider URL…"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-1.5 pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={
+                  quickSearching || quickLoadingDetails || !quickQuery.trim()
+                }
+                onClick={() => void handleQuickSearchOrUrl()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-contrast,white)] disabled:opacity-50 cursor-pointer"
+              >
+                {quickSearching || quickLoadingDetails ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : detectProviderFromUrl(quickQuery) ? (
+                  `Fetch ${detectProviderFromUrl(quickQuery)?.label}`
+                ) : (
+                  "Search"
+                )}
+              </button>
+            </div>
+            {quickHits.length > 0 && (
+              <div className="max-h-40 space-y-1 overflow-y-auto pt-1">
+                {quickHits.slice(0, 6).map((hit) => (
+                  <button
+                    key={`${hit.provider}:${hit.externalId || hit.url}`}
+                    type="button"
+                    disabled={quickLoadingDetails}
+                    onClick={() => void handleSelectQuickHit(hit)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left text-xs transition hover:border-[var(--accent)] cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--text-primary)]">
+                        {hit.title}
+                      </div>
+                      {hit.subtitle && (
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                          {hit.subtitle}
+                        </div>
+                      )}
+                    </div>
+                    <span className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                      {getProvider(hit.provider).label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-3 py-2 text-xs text-[var(--danger)]">

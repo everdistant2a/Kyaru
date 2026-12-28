@@ -7416,6 +7416,12 @@ export function createMockServices(): AppServices {
           mediaServerUid: work.extraData?.media_server_uid ?? null,
           mediaServerKind:
             msKind === "jellyfin" || msKind === "plex" ? msKind : null,
+          seriesUid: work.seriesUid ?? null,
+          seriesTitle: work.seriesUid
+            ? (seriesMap.get(work.seriesUid)?.title ?? work.seriesTitle ?? null)
+            : null,
+          seriesOrder: work.seriesOrder ?? null,
+          seriesLabel: work.seriesLabel || null,
         });
       }
       return out;

@@ -25,6 +25,14 @@ import type {
   WorkSummary,
 } from "../services/types";
 import {
+  InlineMetadataSeriesBar,
+  type InlineMetadataSelection,
+} from "../importers/InlineMetadataSeriesBar";
+import {
+  applyMediaImportMetadata,
+  findMatchingSeriesByStem,
+} from "../importers/mediaImportEnricher";
+import {
   deduplicateVolumeLabels,
   detectBookshelfGrouping,
   extractSeriesStem,
@@ -271,6 +279,12 @@ export function EpubImportModal({
   const [bookshelfSubcategoryChoice, setBookshelfSubcategoryChoice] = useState<
     string | null
   >(null);
+  const [metadataSelection, setMetadataSelection] =
+    useState<InlineMetadataSelection>({
+      proposed: null,
+      fromSeriesMemory: false,
+      optedOut: false,
+    });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -306,8 +320,8 @@ export function EpubImportModal({
   );
 
   const groupingSuggestion = useMemo(() => {
-    if (groupableItems.length < 2) return null;
-    return detectBookshelfGrouping(
+    if (groupableItems.length === 0) return null;
+    const base = detectBookshelfGrouping(
       groupableItems.map((i) => {
         const preview = i.kind === "manga" ? i.mangaPreview! : i.epubPreview!;
         return {
@@ -318,7 +332,27 @@ export function EpubImportModal({
         };
       }),
     );
-  }, [groupableItems]);
+    if (groupableItems.length === 1) {
+      const only = groupableItems[0];
+      const preview = only.kind === "manga" ? only.mangaPreview! : only.epubPreview!;
+      const fromTitle = extractSeriesStem(preview.cleanedTitle);
+      const fromWork = extractSeriesStem(preview.suggestedWorkTitle);
+      const hasExplicitVolume =
+        fromTitle.volumeLabel !== null || fromWork.volumeLabel !== null;
+      const matchesSeries = Boolean(
+        findMatchingSeriesByStem(
+          existingSeries,
+          base.suggestedBookshelfName,
+        ),
+      );
+      return {
+        ...base,
+        // Per D2: default to Series when a single file matches an existing Series OR has an explicit volume marker
+        isSimilar: matchesSeries || hasExplicitVolume,
+      };
+    }
+    return base;
+  }, [existingSeries, groupableItems]);
 
   const isGrouped = Boolean(
     groupingSuggestion && (groupChoice ?? groupingSuggestion.isSimilar),
@@ -333,12 +367,9 @@ export function EpubImportModal({
   }, [groupingSuggestion, readingWorks]);
 
   const matchedExistingSeries = useMemo(() => {
-    const suggested = groupingSuggestion?.suggestedBookshelfName.trim().toLowerCase();
+    const suggested = groupingSuggestion?.suggestedBookshelfName.trim();
     if (!suggested) return null;
-    return (
-      existingSeries.find((s) => s.title.trim().toLowerCase() === suggested) ??
-      null
-    );
+    return findMatchingSeriesByStem(existingSeries, suggested);
   }, [existingSeries, groupingSuggestion]);
 
   const hasExistingTargets =
@@ -843,9 +874,11 @@ export function EpubImportModal({
       let lastRes: ImportedEpubResult | ImportedMangaResult | null = null;
 
       let resolvedSeriesUid: string | null = null;
+      let resolvedSeriesObj: SeriesSummary | null = null;
       if (isSeriesGrouped) {
         if (effectiveBookshelfTargetMode === "existing") {
           resolvedSeriesUid = effectiveSeriesExistingUid || null;
+          resolvedSeriesObj = selectedExistingSeries;
         } else {
           const exactExisting = existingSeries.find(
             (s) =>
@@ -854,28 +887,28 @@ export function EpubImportModal({
           );
           if (exactExisting) {
             resolvedSeriesUid = exactExisting.uid;
+            resolvedSeriesObj = exactExisting;
           } else {
             try {
               const created = await services.createSeries({
                 title: trimmedBookshelfName,
               });
               resolvedSeriesUid = created.uid;
-              setExistingSeries((prev) => [
-                ...prev,
-                {
-                  uid: created.uid,
-                  title: created.title,
-                  variant: created.variant,
-                  description: created.description,
-                  coverBlobSha256: created.coverBlobSha256,
-                  unitCountTarget: created.unitCountTarget,
-                  extraData: created.extraData,
-                  workCount: 0,
-                  completedWorkCount: 0,
-                  createdAt: created.createdAt,
-                  updatedAt: created.updatedAt,
-                },
-              ]);
+              const summary: SeriesSummary = {
+                uid: created.uid,
+                title: created.title,
+                variant: created.variant,
+                description: created.description,
+                coverBlobSha256: created.coverBlobSha256,
+                unitCountTarget: created.unitCountTarget,
+                extraData: created.extraData,
+                workCount: 0,
+                completedWorkCount: 0,
+                createdAt: created.createdAt,
+                updatedAt: created.updatedAt,
+              };
+              resolvedSeriesObj = summary;
+              setExistingSeries((prev) => [...prev, summary]);
             } catch (err) {
               setGlobalError(err instanceof Error ? err.message : String(err));
               setImporting(false);
@@ -1224,6 +1257,28 @@ export function EpubImportModal({
         }
       }
 
+      if (
+        completed.length > 0 &&
+        metadataSelection.proposed &&
+        !metadataSelection.optedOut
+      ) {
+        const uniqueWorkUids = Array.from(
+          new Set(completed.map((r) => r.work.work.uid)),
+        );
+        try {
+          await applyMediaImportMetadata({
+            services,
+            proposed: metadataSelection.proposed,
+            series: isSeriesGrouped ? resolvedSeriesObj : null,
+            workUids: uniqueWorkUids,
+            scaffoldUnimportedUnits: false,
+            overwriteCover: false,
+          });
+        } catch {
+          // Non-fatal: imported files remain usable even if metadata enrichment fails
+        }
+      }
+
       setImporting(false);
       if (lastRes && completed.length > 0) {
         onImported(completed);
@@ -1520,15 +1575,21 @@ export function EpubImportModal({
                   </div>
                   <div className="space-y-0.5">
                     <div className="text-xs font-bold text-[var(--m3-on-surface)]">
-                      {groupingSuggestion.isSimilar
-                        ? `These ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} look like part of the same series — Group them?`
-                        : `Group these ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} into a series?`}
+                      {groupableItems.length === 1
+                        ? matchedExistingSeries
+                          ? `Add to existing series “${matchedExistingSeries.title}”?`
+                          : groupingSuggestion.isSimilar
+                            ? `Start a series for “${groupingSuggestion.suggestedBookshelfName}”?`
+                            : `Link this ${isMangaMode ? "volume" : "book"} to a series?`
+                        : groupingSuggestion.isSimilar
+                          ? `These ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} look like part of the same series — Group them?`
+                          : `Group these ${groupableItems.length} ${isMangaMode ? "volumes" : "books"} into a series?`}
                     </div>
                     <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
                       {!isGrouped
-                        ? "Enable grouping to link these volumes together into a series."
+                        ? "Enable grouping to link volumes together into a series."
                         : groupingStrategy === "series"
-                          ? "Each volume becomes its own Media card with its own cover and per-book stats, grouped together on your Bookshelf."
+                          ? "Each volume becomes its own Media card with its own cover, grouped together on your Bookshelf."
                           : "All queued files will be imported as units/chapters under a single Work."}
                     </p>
                   </div>
@@ -1710,6 +1771,27 @@ export function EpubImportModal({
                   </div>
                 </div>
               )}
+
+              <InlineMetadataSeriesBar
+                services={services}
+                query={
+                  isGrouped
+                    ? activeBookshelfDisplayName
+                    : groupingSuggestion.suggestedBookshelfName
+                }
+                category="Reading"
+                subcategory={effectiveBookshelfSubcategory}
+                existingSeries={
+                  isGrouped &&
+                  groupingStrategy === "series" &&
+                  effectiveBookshelfTargetMode === "existing"
+                    ? selectedExistingSeries
+                    : null
+                }
+                onChange={setMetadataSelection}
+                compact
+                label="Metadata"
+              />
             </div>
           )}
 

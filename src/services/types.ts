@@ -2536,6 +2536,10 @@ export interface WatchShelfWork {
   mediaServerKind?: MediaServerKind | null;
   connectHostId?: string | null;
   connectHostName?: string | null;
+  seriesUid?: string | null;
+  seriesTitle?: string | null;
+  seriesOrder?: number | null;
+  seriesLabel?: string | null;
 }
 
 export interface YtdlpStatus {

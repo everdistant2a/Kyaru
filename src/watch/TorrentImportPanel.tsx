@@ -19,6 +19,14 @@ import type {
   TorrentMode,
   WatchShelfWork,
 } from "../services/types";
+import {
+  InlineMetadataSeriesBar,
+  type InlineMetadataSelection,
+} from "../importers/InlineMetadataSeriesBar";
+import {
+  applyMediaImportMetadata,
+  cleanMediaReleaseTitle,
+} from "../importers/mediaImportEnricher";
 
 export interface TorrentImportPanelProps {
   services: AppServices;
@@ -94,6 +102,12 @@ export function TorrentImportPanel({
   const [workUid, setWorkUid] = useState<string>(defaultWorkUid ?? "");
   const [workTitle, setWorkTitle] = useState("");
   const [importing, setImporting] = useState<TorrentMode | null>(null);
+  const [metadataSelection, setMetadataSelection] =
+    useState<InlineMetadataSelection>({
+      proposed: null,
+      fromSeriesMemory: false,
+      optedOut: false,
+    });
 
   const videoFiles = useMemo(
     () => inspected?.files.filter((f) => f.kind === "video") ?? [],
@@ -176,6 +190,19 @@ export function TorrentImportPanel({
         workTitle: workUid ? null : workTitle.trim() || inspected.suggestedTitle,
         selectedFileIndices: indices,
       });
+      if (metadataSelection.proposed && !metadataSelection.optedOut) {
+        try {
+          await applyMediaImportMetadata({
+            services,
+            proposed: metadataSelection.proposed,
+            workUids: [res.workUid],
+            scaffoldUnimportedUnits: false,
+            overwriteCover: false,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       onImported(res);
     } catch (err) {
       setError(errMsg(err));
@@ -473,6 +500,20 @@ export function TorrentImportPanel({
               </label>
             )}
           </div>
+
+          <InlineMetadataSeriesBar
+            services={services}
+            query={
+              cleanMediaReleaseTitle(
+                workTitle.trim() || inspected.suggestedTitle || inspected.name,
+              ).cleanTitle
+            }
+            category="Watching"
+            subcategory="Anime"
+            compact
+            label="Metadata"
+            onChange={setMetadataSelection}
+          />
 
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-[var(--m3-on-surface-variant)]">

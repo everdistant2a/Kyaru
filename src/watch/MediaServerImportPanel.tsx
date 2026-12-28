@@ -20,6 +20,14 @@ import type {
   MediaServerSummary,
   WatchShelfWork,
 } from "../services/types";
+import {
+  InlineMetadataSeriesBar,
+  type InlineMetadataSelection,
+} from "../importers/InlineMetadataSeriesBar";
+import {
+  applyMediaImportMetadata,
+  cleanMediaReleaseTitle,
+} from "../importers/mediaImportEnricher";
 
 export interface MediaServerImportPanelProps {
   services: AppServices;
@@ -117,6 +125,12 @@ export function MediaServerImportPanel({
     defaultWorkUid ?? "",
   );
   const [subcategory, setSubcategory] = useState("Anime");
+  const [metadataSelection, setMetadataSelection] =
+    useState<InlineMetadataSelection>({
+      proposed: null,
+      fromSeriesMemory: false,
+      optedOut: false,
+    });
 
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -283,6 +297,19 @@ export function MediaServerImportPanel({
         targetWorkUid: targetWorkUid || null,
         subcategory: subcategory.trim() || "Anime",
       });
+      if (metadataSelection.proposed && !metadataSelection.optedOut) {
+        try {
+          await applyMediaImportMetadata({
+            services,
+            proposed: metadataSelection.proposed,
+            workUids: [result.workUid],
+            scaffoldUnimportedUnits: false,
+            overwriteCover: false,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
       onImported(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -533,6 +560,16 @@ export function MediaServerImportPanel({
                 );
               })}
             </div>
+
+            <InlineMetadataSeriesBar
+              services={services}
+              query={cleanMediaReleaseTitle(detail.series.title).cleanTitle}
+              category="Watching"
+              subcategory={subcategory.trim() || "Anime"}
+              compact
+              label="Metadata"
+              onChange={setMetadataSelection}
+            />
 
             <div className="flex items-center justify-end pt-2">
               <button

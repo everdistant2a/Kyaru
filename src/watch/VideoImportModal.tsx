@@ -28,11 +28,22 @@ import type {
   ScannedVideoEpisode,
   ScannedVideoFolderResult,
   ScannedVideoShow,
+  SeriesSummary,
   WatchShelfWork,
   YoutubeImportResult,
   YoutubeInspectResult,
   YtdlpStatus,
 } from "../services/types";
+import {
+  InlineMetadataSeriesBar,
+  type InlineMetadataSelection,
+} from "../importers/InlineMetadataSeriesBar";
+import {
+  applyMediaImportMetadata,
+  cleanMediaReleaseTitle,
+  findMatchingSeriesByStem,
+  normalizeCompareKey,
+} from "../importers/mediaImportEnricher";
 import { formatTimestampSeconds } from "../reader/progress";
 import { MediaServerImportPanel } from "./MediaServerImportPanel";
 import { TorrentImportPanel } from "./TorrentImportPanel";
@@ -359,6 +370,25 @@ export function VideoImportModal({
     });
   };
 
+  const [existingSeries, setExistingSeries] = useState<SeriesSummary[]>([]);
+  const [metadataByShowKey, setMetadataByShowKey] = useState<
+    Record<string, InlineMetadataSelection>
+  >({});
+
+  useEffect(() => {
+    if (typeof services.listSeries !== "function") return;
+    let active = true;
+    void services
+      .listSeries()
+      .then((list) => {
+        if (active) setExistingSeries(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [services]);
+
   const handleImportScannedShows = async () => {
     if (selectedShowEntries.length === 0) {
       setError("Select at least one show and episode to import.");
@@ -386,6 +416,110 @@ export function VideoImportModal({
         })),
       };
       const res = await services.importScannedVideoShows(payload);
+
+      // Group multi-season franchises into a shared Series (per D4) and apply matched metadata
+      const stemBuckets = new Map<
+        string,
+        {
+          stemTitle: string;
+          matchedSeries: SeriesSummary | null;
+          members: Array<{
+            showKey: string;
+            workUid: string;
+            seasonNumber: number | null;
+            seasonLabel: string | null;
+          }>;
+        }
+      >();
+
+      selectedShowEntries.forEach(({ show, draft }, idx) => {
+        const importedShow = res.shows[idx];
+        if (!importedShow) return;
+        const cleaned = cleanMediaReleaseTitle(
+          draft.title.trim() || show.suggestedTitle,
+        );
+        const key = normalizeCompareKey(cleaned.seriesStem);
+        if (!key) return;
+        const matchedSeries = findMatchingSeriesByStem(
+          existingSeries,
+          cleaned.seriesStem,
+        );
+        const bucket = stemBuckets.get(key) ?? {
+          stemTitle: matchedSeries?.title ?? cleaned.seriesStem,
+          matchedSeries,
+          members: [],
+        };
+        bucket.members.push({
+          showKey: show.key,
+          workUid: importedShow.workUid,
+          seasonNumber: cleaned.seasonNumber,
+          seasonLabel: cleaned.seasonLabel,
+        });
+        stemBuckets.set(key, bucket);
+      });
+
+      const assignedSeriesByShowKey = new Map<string, SeriesSummary>();
+      if (typeof services.assignWorksToSeries === "function") {
+        for (const bucket of stemBuckets.values()) {
+          const shouldGroup =
+            bucket.members.length >= 2 ||
+            Boolean(bucket.matchedSeries) ||
+            bucket.members.some((m) => Boolean(m.seasonLabel));
+          if (!shouldGroup) continue;
+          try {
+            const assigned = await services.assignWorksToSeries({
+              seriesUid: bucket.matchedSeries?.uid ?? null,
+              newSeriesTitle: bucket.matchedSeries ? null : bucket.stemTitle,
+              members: bucket.members.map((m, i) => ({
+                workUid: m.workUid,
+                seriesOrder: m.seasonNumber ?? i + 1,
+                seriesLabel:
+                  m.seasonLabel ?? `Season ${m.seasonNumber ?? i + 1}`,
+              })),
+            });
+            const summary: SeriesSummary = {
+              uid: assigned.uid,
+              title: assigned.title,
+              variant: assigned.variant,
+              description: assigned.description,
+              coverBlobSha256: assigned.coverBlobSha256,
+              unitCountTarget: assigned.unitCountTarget,
+              extraData: assigned.extraData,
+              workCount: bucket.members.length,
+              completedWorkCount: 0,
+              createdAt: assigned.createdAt,
+              updatedAt: assigned.updatedAt,
+            };
+            for (const m of bucket.members) {
+              assignedSeriesByShowKey.set(m.showKey, summary);
+            }
+          } catch {
+            // Non-fatal: imported shows remain available standalone
+          }
+        }
+      }
+
+      for (let idx = 0; idx < selectedShowEntries.length; idx += 1) {
+        const entry = selectedShowEntries[idx];
+        const importedShow = res.shows[idx];
+        if (!entry || !importedShow) continue;
+        const meta = metadataByShowKey[entry.show.key];
+        if (meta?.proposed && !meta.optedOut) {
+          try {
+            await applyMediaImportMetadata({
+              services,
+              proposed: meta.proposed,
+              series: assignedSeriesByShowKey.get(entry.show.key) ?? null,
+              workUids: [importedShow.workUid],
+              scaffoldUnimportedUnits: false,
+              overwriteCover: false,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+
       onLocalFolderImported?.(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1160,6 +1294,40 @@ export function VideoImportModal({
                               </div>
                             )}
                           </div>
+
+                          {/* Inline Metadata Auto-Match */}
+                          {draft.selected && (
+                            <div className="border-t border-[var(--border-subtle)]/70 px-3.5 py-2.5">
+                              <InlineMetadataSeriesBar
+                                services={services}
+                                query={
+                                  cleanMediaReleaseTitle(
+                                    draft.title.trim() || show.suggestedTitle,
+                                  ).cleanTitle
+                                }
+                                category="Watching"
+                                subcategory={
+                                  draft.subcategory.trim() ||
+                                  show.subcategory ||
+                                  "Anime"
+                                }
+                                existingSeries={findMatchingSeriesByStem(
+                                  existingSeries,
+                                  cleanMediaReleaseTitle(
+                                    draft.title.trim() || show.suggestedTitle,
+                                  ).seriesStem,
+                                )}
+                                compact
+                                label="Metadata"
+                                onChange={(selection) =>
+                                  setMetadataByShowKey((prev) => ({
+                                    ...prev,
+                                    [show.key]: selection,
+                                  }))
+                                }
+                              />
+                            </div>
+                          )}
 
                           {/* Expandable Episode List */}
                           {draft.expanded && (

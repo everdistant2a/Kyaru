@@ -5,6 +5,7 @@ import {
   Download,
   Film,
   FolderSync,
+  Layers,
   Loader2,
   Play,
   Plus,
@@ -20,7 +21,9 @@ import {
   DeleteItemsModal,
   type DeleteScope,
 } from "../components/DeleteItemsModal";
+import { extractAniListId } from "../importers/providers/anilist";
 import { CoverImage } from "../library/CoverImage";
+import { getExtraDataEntry } from "../library/extraData";
 import { formatTimestampSeconds } from "../reader/progress";
 import type {
   AppServices,
@@ -111,7 +114,11 @@ export function WatchView({
   const [search, setSearch] = useState("");
   const [storageFilter, setStorageFilter] = useState<WatchStorageFilter>("all");
   const [contentTab, setContentTab] = useState<WatchContentTab>("all");
+  const [selectedSeriesUid, setSelectedSeriesUid] = useState<string | null>(null);
   const [selectedWorkUid, setSelectedWorkUid] = useState<string | null>(null);
+  const [selectedShowAnilistId, setSelectedShowAnilistId] = useState<
+    number | null
+  >(null);
   const [episodeSelectionMode, setEpisodeSelectionMode] = useState(false);
   const [selectedEpisodeUids, setSelectedEpisodeUids] = useState<Set<string>>(
     () => new Set(),
@@ -236,6 +243,61 @@ export function WatchView({
     () => shows.find((s) => s.uid === selectedWorkUid) ?? null,
     [shows, selectedWorkUid],
   );
+
+  useEffect(() => {
+    if (!selectedShow || typeof services.getWorkDetail !== "function") {
+      setSelectedShowAnilistId(null);
+      return;
+    }
+    let active = true;
+    void services
+      .getWorkDetail(selectedShow.uid)
+      .then((detail) => {
+        if (!active) return;
+        const explicitId = getExtraDataEntry(
+          detail.work.extraData,
+          "AniList ID",
+        )?.value?.trim();
+        if (explicitId && /^\d+$/.test(explicitId)) {
+          setSelectedShowAnilistId(Number.parseInt(explicitId, 10));
+          return;
+        }
+        const sourceUrl = getExtraDataEntry(
+          detail.work.extraData,
+          "Source (AniList)",
+        )?.value;
+        setSelectedShowAnilistId(sourceUrl ? extractAniListId(sourceUrl) : null);
+      })
+      .catch(() => {
+        if (active) setSelectedShowAnilistId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedShow, services]);
+
+  const selectedFranchiseSeries = useMemo(() => {
+    if (!selectedSeriesUid) return null;
+    const seasons = shows
+      .filter((s) => !isYoutubeWork(s) && s.seriesUid === selectedSeriesUid)
+      .sort(
+        (a, b) =>
+          (a.seriesOrder ?? Number.MAX_SAFE_INTEGER) -
+            (b.seriesOrder ?? Number.MAX_SAFE_INTEGER) ||
+          a.title.localeCompare(b.title),
+      );
+    if (seasons.length === 0) return null;
+    const title = seasons[0].seriesTitle?.trim() || seasons[0].title;
+    const totalEpisodes = seasons.reduce((acc, s) => acc + s.episodeCount, 0);
+    const totalSubtitled = seasons.reduce((acc, s) => acc + s.subtitledCount, 0);
+    return {
+      uid: selectedSeriesUid,
+      title,
+      seasons,
+      totalEpisodes,
+      totalSubtitled,
+    };
+  }, [selectedSeriesUid, shows]);
 
   const resetEpisodeSelection = useCallback(() => {
     setEpisodeSelectionMode(false);
@@ -421,6 +483,7 @@ export function WatchView({
       if (!q) return true;
       return (
         s.title.toLowerCase().includes(q) ||
+        (s.seriesTitle ?? "").toLowerCase().includes(q) ||
         s.subcategory.toLowerCase().includes(q) ||
         s.units.some((u) => u.title.toLowerCase().includes(q))
       );
@@ -431,6 +494,62 @@ export function WatchView({
     () => filteredShows.filter((s) => !isYoutubeWork(s)),
     [filteredShows],
   );
+
+  type AnimeShelfEntry =
+    | {
+        kind: "series";
+        seriesUid: string;
+        title: string;
+        coverBlobSha256: string | null;
+        subcategory: string;
+        seasons: WatchShelfWork[];
+        totalEpisodes: number;
+        totalSubtitled: number;
+      }
+    | { kind: "work"; show: WatchShelfWork };
+
+  const animeShelfEntries = useMemo<AnimeShelfEntry[]>(() => {
+    const bySeries = new Map<string, WatchShelfWork[]>();
+    for (const show of animeShows) {
+      if (show.seriesUid) {
+        const list = bySeries.get(show.seriesUid) ?? [];
+        list.push(show);
+        bySeries.set(show.seriesUid, list);
+      }
+    }
+    const entries: AnimeShelfEntry[] = [];
+    const emittedSeries = new Set<string>();
+    for (const show of animeShows) {
+      if (show.seriesUid) {
+        const group = bySeries.get(show.seriesUid);
+        if (group && group.length >= 2) {
+          if (emittedSeries.has(show.seriesUid)) continue;
+          emittedSeries.add(show.seriesUid);
+          const sortedSeasons = [...group].sort(
+            (a, b) =>
+              (a.seriesOrder ?? Number.MAX_SAFE_INTEGER) -
+                (b.seriesOrder ?? Number.MAX_SAFE_INTEGER) ||
+              a.title.localeCompare(b.title),
+          );
+          entries.push({
+            kind: "series",
+            seriesUid: show.seriesUid,
+            title: sortedSeasons[0].seriesTitle?.trim() || sortedSeasons[0].title,
+            coverBlobSha256:
+              sortedSeasons.find((s) => s.coverBlobSha256)?.coverBlobSha256 ??
+              null,
+            subcategory: sortedSeasons[0].subcategory || "Anime",
+            seasons: sortedSeasons,
+            totalEpisodes: sortedSeasons.reduce((acc, s) => acc + s.episodeCount, 0),
+            totalSubtitled: sortedSeasons.reduce((acc, s) => acc + s.subtitledCount, 0),
+          });
+          continue;
+        }
+      }
+      entries.push({ kind: "work", show });
+    }
+    return entries;
+  }, [animeShows]);
 
   const youtubeShows = useMemo(
     () =>
@@ -692,23 +811,36 @@ export function WatchView({
       {/* Unified Header */}
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          {selectedShow && (
+          {(selectedShow || selectedFranchiseSeries) && (
             <button
               type="button"
-              onClick={() => setSelectedWorkUid(null)}
+              onClick={() => {
+                if (selectedShow) {
+                  setSelectedWorkUid(null);
+                } else {
+                  setSelectedSeriesUid(null);
+                }
+              }}
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              All Shows
+              {selectedShow && selectedFranchiseSeries
+                ? selectedFranchiseSeries.title
+                : "All Shows"}
             </button>
           )}
           <div className="min-w-0">
             <h1 className="truncate text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-              {selectedShow ? selectedShow.title : "Watch"}
+              {selectedShow
+                ? selectedShow.title
+                : selectedFranchiseSeries
+                  ? selectedFranchiseSeries.title
+                  : "Watch"}
             </h1>
-            {selectedShow && (
+            {selectedShow ? (
               <p className="text-xs tabular-nums text-[var(--m3-on-surface-variant)]">
                 {selectedShow.subcategory || "Anime"}
+                {selectedShow.seriesLabel ? ` · ${selectedShow.seriesLabel}` : ""}
                 {selectedShow.mediaServerKind
                   ? ` · ${selectedShow.mediaServerKind === "jellyfin" ? "Jellyfin" : "Plex"}`
                   : ""}
@@ -716,7 +848,13 @@ export function WatchView({
                 {selectedShow.episodeCount} episode
                 {selectedShow.episodeCount === 1 ? "" : "s"}
               </p>
-            )}
+            ) : selectedFranchiseSeries ? (
+              <p className="text-xs tabular-nums text-[var(--m3-on-surface-variant)]">
+                {selectedFranchiseSeries.seasons.length} seasons ·{" "}
+                {selectedFranchiseSeries.totalEpisodes} episode
+                {selectedFranchiseSeries.totalEpisodes === 1 ? "" : "s"}
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -816,7 +954,7 @@ export function WatchView({
       </header>
 
       {/* Unified Search & Storage Filter Row */}
-      {!selectedShow && shows.length > 0 && (
+      {!selectedShow && !selectedFranchiseSeries && shows.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative flex min-w-[200px] max-w-md flex-1 items-center">
             <Search className="pointer-events-none absolute left-3.5 h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
@@ -1151,6 +1289,55 @@ export function WatchView({
             );
           })}
         </section>
+      ) : selectedFranchiseSeries ? (
+        /* Franchise Series -> Seasons Drilldown (100% stat-free) */
+        <section
+          className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4"
+          data-testid="watch-franchise-series-grid"
+        >
+          {selectedFranchiseSeries.seasons.map((season, idx) => (
+            <div
+              key={season.uid}
+              className="group relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-left transition hover:border-[var(--m3-primary)] hover:shadow-md"
+            >
+              <button
+                type="button"
+                onClick={() => setSelectedWorkUid(season.uid)}
+                className="flex flex-1 flex-col text-left cursor-pointer"
+              >
+                <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--m3-surface-high)]">
+                  {season.coverBlobSha256 ? (
+                    <CoverImage
+                      services={services}
+                      sha256={season.coverBlobSha256}
+                      title={season.title}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-[var(--m3-on-surface-variant)]/40">
+                      <Film className="h-10 w-10" />
+                    </div>
+                  )}
+                  <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                    {season.seriesLabel || `Season ${season.seriesOrder ?? idx + 1}`}
+                  </span>
+                  <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
+                    {season.episodeCount} ep
+                    {season.episodeCount === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div className="space-y-1 p-3">
+                  <div className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                    {season.title}
+                  </div>
+                  <div className="text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                    {season.subtitledCount}/{season.episodeCount} subtitles paired
+                  </div>
+                </div>
+              </button>
+            </div>
+          ))}
+        </section>
       ) : shows.length === 0 ? (
         /* Empty Watch Shelf */
         <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-16 text-center">
@@ -1385,13 +1572,63 @@ export function WatchView({
                     <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
                       Anime &amp; Shows
                     </h2>
-                    {animeShows.length === 0 ? (
+                    {animeShelfEntries.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/60 px-6 py-8 text-center text-xs text-[var(--m3-on-surface-variant)]">
                         No anime or shows imported yet.
                       </div>
                     ) : (
                       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-                        {animeShows.map((show) => {
+                        {animeShelfEntries.map((entry) => {
+                          if (entry.kind === "series") {
+                            return (
+                              <div
+                                key={`series:${entry.seriesUid}`}
+                                data-testid={`watch-series-card-${entry.seriesUid}`}
+                                className="group relative flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-left transition hover:border-[var(--m3-primary)] hover:shadow-md"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedSeriesUid(entry.seriesUid)
+                                  }
+                                  className="flex flex-1 flex-col text-left cursor-pointer"
+                                >
+                                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--m3-surface-high)]">
+                                    {entry.coverBlobSha256 ? (
+                                      <CoverImage
+                                        services={services}
+                                        sha256={entry.coverBlobSha256}
+                                        title={entry.title}
+                                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                                      />
+                                    ) : (
+                                      <div className="flex h-full w-full items-center justify-center text-[var(--m3-on-surface-variant)]/40">
+                                        <Layers className="h-10 w-10" />
+                                      </div>
+                                    )}
+                                    <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                                      <Layers className="h-3 w-3" />
+                                      {entry.seasons.length} seasons
+                                    </span>
+                                    <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm">
+                                      {entry.totalEpisodes} ep
+                                      {entry.totalEpisodes === 1 ? "" : "s"}
+                                    </span>
+                                  </div>
+                                  <div className="space-y-1 p-3">
+                                    <div className="truncate text-sm font-semibold text-[var(--m3-on-surface)]">
+                                      {entry.title}
+                                    </div>
+                                    <div className="text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                                      {entry.totalSubtitled}/{entry.totalEpisodes}{" "}
+                                      subtitles paired
+                                    </div>
+                                  </div>
+                                </button>
+                              </div>
+                            );
+                          }
+                          const show = entry.show;
                           const showHostName =
                             show.connectHostName ||
                             show.units.find((u) => u.isConnectHostStream)
@@ -1603,6 +1840,7 @@ export function WatchView({
           unitUid={jimakuTarget.unitUid}
           workTitle={jimakuTarget.workTitle}
           unitLabel={jimakuTarget.unitLabel}
+          initialAnilistId={selectedShowAnilistId}
           onOpenSettings={onOpenJimakuSettings}
           onAttached={(track) => {
             setToast(

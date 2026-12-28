@@ -6,7 +6,18 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { ArrowRight, Check, Download, ExternalLink, Layers, Loader2, Search, X } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Search,
+  X,
+} from "lucide-react";
 import { CoverImage } from "../library/CoverImage";
 import {
   applyExclusiveJitenRowAction,
@@ -20,10 +31,14 @@ import type {
   WorkDetail,
   WorkSummary,
 } from "../services/types";
+import { commitCachedCover, fetchPreviewCoverCached } from "./coverCache";
 import {
   buildApplyImportInput,
   computeMetadataDiff,
   defaultDiffSelection,
+  detectPresetFromSelection,
+  selectionForPreset,
+  summarizeDiffSelection,
   tagKey,
   type DiffSelectionState,
   type ScalarFieldId,
@@ -32,6 +47,9 @@ import {
   detectProviderFromUrl,
   getProvider,
   METADATA_PROVIDERS,
+  rankSearchableProvidersForCategory,
+  searchRecommendedProviders,
+  URL_ONLY_PROVIDERS,
   type ImporterSearchHit,
   type ProposedMetadata,
   type ProviderId,
@@ -104,14 +122,17 @@ export function DiffMergeModal({
   onSeriesImported,
   onClose,
 }: DiffMergeModalProps) {
-  const [providerId, setProviderId] = useState<ProviderId>(
-    initialMode === "jiten" ? "jiten" : (initialSource?.provider ?? "jiten"),
+  const [providerId, setProviderId] = useState<ProviderId | "auto">(
+    initialMode === "jiten"
+      ? "jiten"
+      : (initialSource?.provider ?? "auto"),
   );
   const [query, setQuery] = useState(() =>
     buildInitialSearchQuery(existingDetail, initialSource, initialMode),
   );
   const [searching, setSearching] = useState(false);
   const [hits, setHits] = useState<ImporterSearchHit[]>([]);
+  const [showUnchanged, setShowUnchanged] = useState(false);
 
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [rawProposed, setRawProposed] = useState<ProposedMetadata | null>(null);
@@ -136,7 +157,19 @@ export function DiffMergeModal({
   const requestIdRef = useRef(0);
   const coverReqIdRef = useRef(0);
 
-  const provider = useMemo(() => getProvider(providerId), [providerId]);
+  const rankedSearchableProviders = useMemo(
+    () =>
+      rankSearchableProvidersForCategory(
+        existingDetail?.work.category,
+        existingDetail?.work.subcategory,
+      ),
+    [existingDetail?.work.category, existingDetail?.work.subcategory],
+  );
+
+  const provider = useMemo(
+    () => (providerId === "auto" ? null : getProvider(providerId)),
+    [providerId],
+  );
 
   const refreshCoverPreview = useCallback(
     (coverUrl?: string, coverHeaders?: Record<string, string>) => {
@@ -147,8 +180,7 @@ export function DiffMergeModal({
         return;
       }
       setCoverDownloading(true);
-      void services
-        .previewCover(coverUrl, coverHeaders)
+      void fetchPreviewCoverCached(services, coverUrl, coverHeaders)
         .then((dataUrl) => {
           if (coverReqIdRef.current === cReq) {
             setPreviewCoverDataUrl(dataUrl);
@@ -283,7 +315,7 @@ export function DiffMergeModal({
       return;
     }
 
-    if (!provider.supportsSearch) {
+    if (provider && !provider.supportsSearch) {
       await loadProposal(provider.id, trimmed);
       return;
     }
@@ -291,10 +323,32 @@ export function DiffMergeModal({
     setSearching(true);
     setHits([]);
     try {
-      const results = await provider.search(trimmed, services.fetchExternalText);
-      setHits(results);
-      if (results.length === 0) {
-        setError(`No results found on ${provider.label} for "${trimmed}".`);
+      if (!provider) {
+        const res = await searchRecommendedProviders(
+          trimmed,
+          services.fetchExternalText,
+          {
+            category: existingDetail?.work.category,
+            subcategory: existingDetail?.work.subcategory,
+            maxProviders: 2,
+          },
+        );
+        setHits(res.hits);
+        if (res.hits.length === 0) {
+          setError(
+            res.errors[0]?.message ??
+              `No results found for "${trimmed}". Try pasting a provider URL.`,
+          );
+        }
+      } else {
+        const results = await provider.search(
+          trimmed,
+          services.fetchExternalText,
+        );
+        setHits(results);
+        if (results.length === 0) {
+          setError(`No results found on ${provider.label} for "${trimmed}".`);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -536,7 +590,8 @@ export function DiffMergeModal({
       let mainCoverSha: string | null = null;
       if (selection.selectedScalars.has("cover") && proposed.coverUrl) {
         try {
-          mainCoverSha = await services.downloadAndStoreCover(
+          mainCoverSha = await commitCachedCover(
+            services,
             proposed.coverUrl,
             proposed.coverHeaders,
           );
@@ -703,10 +758,25 @@ export function DiffMergeModal({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-6">
-          {/* Provider tabs + Search/URL bar */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap gap-1.5">
-              {METADATA_PROVIDERS.map((p) => (
+          {/* Smart Omnibox: Auto + Searchable providers + URL auto-detection */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setProviderId("auto");
+                  setHits([]);
+                  setError(null);
+                }}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  providerId === "auto"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                Auto
+              </button>
+              {rankedSearchableProviders.map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -715,7 +785,7 @@ export function DiffMergeModal({
                     setHits([]);
                     setError(null);
                   }}
-                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     providerId === p.id
                       ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
@@ -733,25 +803,37 @@ export function DiffMergeModal({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={provider.placeholder}
+                  placeholder={
+                    provider
+                      ? provider.placeholder
+                      : "Search title across recommended providers or paste any provider URL…"
+                  }
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] py-2 pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
               <button
                 type="submit"
                 disabled={searching || loadingDetails}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-50 cursor-pointer"
               >
                 {searching || loadingDetails ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <Download className="h-4 w-4" />
                 )}
-                {provider.supportsSearch && !detectProviderFromUrl(query)
-                  ? "Search"
-                  : "Fetch"}
+                {detectProviderFromUrl(query)
+                  ? `Fetch ${detectProviderFromUrl(query)?.label}`
+                  : !provider || provider.supportsSearch
+                    ? "Search"
+                    : "Fetch"}
               </button>
             </form>
+
+            <p className="text-[11px] text-[var(--text-muted)]">
+              Also paste any URL directly from{" "}
+              {URL_ONLY_PROVIDERS.map((p) => p.label).join(", ")} — provider is
+              auto-detected.
+            </p>
           </div>
 
           {error && (
@@ -763,7 +845,7 @@ export function DiffMergeModal({
           {loadingDetails && (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-[var(--text-secondary)]">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Fetching metadata from {provider.label}...
+              Fetching metadata{provider ? ` from ${provider.label}` : ""}...
             </div>
           )}
 
@@ -1003,12 +1085,83 @@ export function DiffMergeModal({
                 </div>
               )}
 
+              {/* Merge Presets & Summary Bar */}
+              {(() => {
+                const activePreset = detectPresetFromSelection(diffPlan, selection);
+                const summary = summarizeDiffSelection(diffPlan, selection);
+                const hiddenUnchangedCount =
+                  diffPlan.scalars.filter((s) => !s.changed).length +
+                  diffPlan.extraData.filter((e) => !e.changed).length;
+                return (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5"
+                    data-testid="diff-merge-presets-bar"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelection(selectionForPreset(diffPlan, "fill_empty"))
+                        }
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                          activePreset === "fill_empty"
+                            ? "bg-[var(--accent)] text-white"
+                            : "border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        Fill Empty Only
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelection(selectionForPreset(diffPlan, "overwrite_all"))
+                        }
+                        className={`rounded-full px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                          activePreset === "overwrite_all"
+                            ? "bg-[var(--accent)] text-white"
+                            : "border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        Overwrite Changed
+                      </button>
+                      <span className="ml-1 text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {summary.totalSelected} field
+                        {summary.totalSelected === 1 ? "" : "s"} selected
+                      </span>
+                    </div>
+                    {hiddenUnchangedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowUnchanged((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {showUnchanged ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        {showUnchanged
+                          ? `Hide unchanged (${hiddenUnchangedCount})`
+                          : `Show unchanged (${hiddenUnchangedCount})`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Scalar field diffs */}
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Core Fields
                 </h3>
-                {diffPlan.scalars.map((row) => (
+                {diffPlan.scalars
+                  .filter(
+                    (row) =>
+                      showUnchanged ||
+                      row.changed ||
+                      selection.selectedScalars.has(row.id),
+                  )
+                  .map((row) => (
                   <label
                     key={row.id}
                     className="flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 hover:bg-[var(--surface-hover)]/40"
@@ -1254,7 +1407,7 @@ export function DiffMergeModal({
             </button>
             <button
               type="button"
-              disabled={!proposed || applying || coverDownloading}
+              disabled={!proposed || applying}
               onClick={() => void handleApply()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
