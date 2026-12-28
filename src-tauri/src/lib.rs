@@ -6,6 +6,7 @@ pub mod covers;
 pub mod csv_import;
 pub mod db;
 pub mod dictionary;
+pub mod fs_utils;
 pub mod goals;
 pub mod hachidori;
 pub mod hoshi_android;
@@ -59,7 +60,11 @@ fn build_protocol_response(
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Accept-Ranges, Content-Range, Content-Length, Content-Type",
+        );
     for (k, v) in extra_headers {
         builder = builder.header(*k, v.as_str());
     }

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command as StdCommand;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -542,7 +541,8 @@ pub fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), St
         f.sync_all()
             .map_err(|e| format!("Failed syncing connect file: {e}"))?;
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("Failed committing connect file: {e}"))?;
+    crate::fs_utils::rename_with_retry(&tmp, path)
+        .map_err(|e| format!("Failed committing connect file: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -607,7 +607,7 @@ pub fn normalize_public_url(raw: &str) -> Result<String, String> {
 pub fn detect_ffmpeg_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        StdCommand::new("ffmpeg")
+        crate::fs_utils::silent_std_command("ffmpeg")
             .arg("-version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

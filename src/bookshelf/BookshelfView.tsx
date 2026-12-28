@@ -41,6 +41,7 @@ import type {
   WorkSummary,
 } from "../services/types";
 import { flattenBookshelfToSeriesCandidates } from "./BookshelfSeriesModal";
+import { examplePath } from "../utils/path";
 
 const SHELF_PREFS_STORAGE_KEY = "kyaru:bookshelf:prefs:v1";
 const MIN_ZOOM = 75;
@@ -933,7 +934,10 @@ export function BookshelfView({
               type="text"
               value={relinkFolder}
               onChange={(e) => setRelinkFolder(e.target.value)}
-              placeholder="/path/to/bookshelf/folder (matches SHA-256 first, then filename)"
+              placeholder={examplePath({
+                unix: "/path/to/bookshelf/folder (matches SHA-256 first, then filename)",
+                windows: "C:\\Users\\you\\Books (matches SHA-256 first, then filename)",
+              })}
               className="h-10 min-w-[220px] flex-1 rounded-full bg-[var(--m3-surface-high)] px-4 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)]"
             />
             <button

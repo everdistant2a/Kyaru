@@ -1277,45 +1277,48 @@ async fn loopback_video_proxy_mkv_subtitles_and_ffmpeg_raii_cleanup() {
     assert!(t480_args.contains(&"1000k".to_string()));
 
     // 6. Verify RAII ChildStdoutStream + ActiveTranscodeRegistry terminates superseded child process
-    let registry = ActiveTranscodeRegistry::new();
-    let mut child1 = Command::new("sh")
-        .args(["-c", "echo first; sleep 30"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn sh child1");
-    let pid1 = child1.id().expect("pid1");
-    let stdout1 = child1.stdout.take().unwrap();
-    let (id1, rx1) = registry.register("peer-1", "unit-1");
-    let mut stream1 = ChildStdoutStream::new(
-        child1,
-        stdout1,
-        rx1,
-        Some((registry.clone(), "peer-1".into(), "unit-1".into(), id1)),
-    );
-
-    // Read initial bytes to prove child1 is alive
-    let first_chunk = stream1.next().await.expect("chunk").expect("ok bytes");
-    assert!(String::from_utf8_lossy(&first_chunk).contains("first"));
-
-    // Registering a new stream for the same (peer-1, unit-1) immediately cancels stream1!
-    let (_id2, _rx2) = registry.register("peer-1", "unit-1");
-    let ended = tokio::time::timeout(Duration::from_secs(2), stream1.next())
-        .await
-        .expect("cancelled stream must end immediately");
-    assert!(ended.is_none(), "superseded stream must terminate cleanly");
-    drop(stream1);
-
-    // Give OS a brief moment to reap the killed child and confirm it's no longer alive.
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        let stat = std::fs::read_to_string(format!("/proc/{pid1}/stat")).unwrap_or_default();
-        assert!(
-            stat.is_empty() || stat.contains(") Z "),
-            "superseded child pid {pid1} should be terminated, got /proc stat: {stat}"
+        let registry = ActiveTranscodeRegistry::new();
+        let mut child1 = Command::new("sh")
+            .args(["-c", "echo first; sleep 30"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sh child1");
+        let pid1 = child1.id().expect("pid1");
+        let stdout1 = child1.stdout.take().unwrap();
+        let (id1, rx1) = registry.register("peer-1", "unit-1");
+        let mut stream1 = ChildStdoutStream::new(
+            child1,
+            stdout1,
+            rx1,
+            Some((registry.clone(), "peer-1".into(), "unit-1".into(), id1)),
         );
+
+        // Read initial bytes to prove child1 is alive
+        let first_chunk = stream1.next().await.expect("chunk").expect("ok bytes");
+        assert!(String::from_utf8_lossy(&first_chunk).contains("first"));
+
+        // Registering a new stream for the same (peer-1, unit-1) immediately cancels stream1!
+        let (_id2, _rx2) = registry.register("peer-1", "unit-1");
+        let ended = tokio::time::timeout(Duration::from_secs(2), stream1.next())
+            .await
+            .expect("cancelled stream must end immediately");
+        assert!(ended.is_none(), "superseded stream must terminate cleanly");
+        drop(stream1);
+
+        // Give OS a brief moment to reap the killed child and confirm it's no longer alive.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        #[cfg(target_os = "linux")]
+        {
+            let stat = std::fs::read_to_string(format!("/proc/{pid1}/stat")).unwrap_or_default();
+            assert!(
+                stat.is_empty() || stat.contains(") Z "),
+                "superseded child pid {pid1} should be terminated, got /proc stat: {stat}"
+            );
+        }
     }
 
     host.connect.shutdown().await;

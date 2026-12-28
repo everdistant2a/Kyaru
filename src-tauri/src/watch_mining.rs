@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -759,7 +759,7 @@ pub fn build_animated_avif_args_str(
 fn run_ffmpeg_with_timeout(args: &[String], timeout: Duration) -> Result<(), DbError> {
     use std::io::Read;
 
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::fs_utils::silent_std_command("ffmpeg")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -865,23 +865,26 @@ pub fn extract_cue_audio_clip_from_source(
         .prefix("kyaru_audio_")
         .suffix(&format!(".{ext}"))
         .tempfile()?;
+    // Close the OS file handle before spawning `ffmpeg -y` (required on Windows)
+    // while retaining RAII auto-cleanup via `TempPath`.
+    let tmp_path = tmp.into_temp_path();
     let args = build_audio_clip_args_str(
         input_source,
         start_seconds,
         end_seconds,
         audio_stream_index,
         format,
-        tmp.path(),
+        &tmp_path,
     )?;
     run_ffmpeg_with_timeout(&args, Duration::from_secs(FFMPEG_TIMEOUT_SECS))?;
-    let meta = std::fs::metadata(tmp.path())?;
+    let meta = std::fs::metadata(&tmp_path)?;
     if meta.len() == 0 {
         return Err(DbError::Validation("ffmpeg produced an empty audio clip".into()));
     }
     if meta.len() > MAX_MEDIA_OUTPUT_BYTES {
         return Err(DbError::Validation("Cue audio clip exceeds size limit".into()));
     }
-    let bytes = std::fs::read(tmp.path())?;
+    let bytes = std::fs::read(&tmp_path)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let mime = format.mime().to_string();
     Ok(ExtractedCueMedia {
@@ -924,6 +927,9 @@ pub fn extract_animated_avif_clip_from_source(
         .prefix("kyaru_clip_")
         .suffix(".avif")
         .tempfile()?;
+    // Close the OS file handle before spawning `ffmpeg -y` (required on Windows)
+    // while retaining RAII auto-cleanup via `TempPath`.
+    let tmp_path = tmp.into_temp_path();
     let args = build_animated_avif_args_str(
         input_source,
         start_seconds,
@@ -931,17 +937,17 @@ pub fn extract_animated_avif_clip_from_source(
         settings.animated_avif_fps,
         settings.animated_avif_max_width,
         settings.animated_avif_max_duration_sec,
-        tmp.path(),
+        &tmp_path,
     )?;
     run_ffmpeg_with_timeout(&args, Duration::from_secs(FFMPEG_TIMEOUT_SECS))?;
-    let meta = std::fs::metadata(tmp.path())?;
+    let meta = std::fs::metadata(&tmp_path)?;
     if meta.len() == 0 {
         return Err(DbError::Validation("ffmpeg produced an empty AVIF clip".into()));
     }
     if meta.len() > MAX_MEDIA_OUTPUT_BYTES {
         return Err(DbError::Validation("Animated AVIF clip exceeds size limit".into()));
     }
-    let bytes = std::fs::read(tmp.path())?;
+    let bytes = std::fs::read(&tmp_path)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(ExtractedCueMedia {
         data_url: format!("data:image/avif;base64,{b64}"),

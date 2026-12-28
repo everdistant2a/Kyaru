@@ -317,7 +317,7 @@ impl SyncTransport for LocalFolderTransport {
                     tmp.write_all(&data)?;
                     tmp.sync_all()?;
                 }
-                fs::rename(&tmp_path, &target)?;
+                crate::fs_utils::rename_with_retry(&tmp_path, &target)?;
                 if let Ok(dir_handle) = File::open(&ns_dir) {
                     let _ = dir_handle.sync_all();
                 }
@@ -403,7 +403,7 @@ impl SyncTransport for LocalFolderTransport {
 
                 match copy_res {
                     Ok(sha) => {
-                        fs::rename(&tmp_path, &target)?;
+                        crate::fs_utils::rename_with_retry(&tmp_path, &target)?;
                         if let Ok(dir_handle) = File::open(&ns_dir) {
                             let _ = dir_handle.sync_all();
                         }
@@ -485,7 +485,7 @@ impl SyncTransport for LocalFolderTransport {
                                 )));
                             }
                         }
-                        fs::rename(&tmp_path, &dst_path)?;
+                        crate::fs_utils::rename_with_retry(&tmp_path, &dst_path)?;
                         Ok(bytes)
                     }
                     Err(e) => {

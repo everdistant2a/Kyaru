@@ -656,9 +656,110 @@ jobs:
           path: release-artifacts/Kyaru_*_arm64-v8a.apk
           if-no-files-found: error
 
+  build-windows:
+    name: Build Windows (x64 NSIS + Portable ZIP)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: C:\t
+      LINDERA_BUILD_DICTIONARY_CACHE_DIR: ${{ runner.temp }}\lindera-cache
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NASM (for aws-lc-sys)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: windows-x86_64
+
+      - name: Cache Lindera IPADIC dictionary
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\lindera-cache
+          key: lindera-ipadic-win-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
+          restore-keys: |
+            lindera-ipadic-win-
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+
+      - name: Verify Rust and TypeScript on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:LINDERA_BUILD_DICTIONARY_CACHE_DIR | Out-Null
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+          npm run typecheck
+
+      - name: Build Windows NSIS installer and Portable ZIP
+        shell: pwsh
+        env:
+          KYARU_GOOGLE_CLIENT_ID: ${{ secrets.KYARU_GOOGLE_CLIENT_ID }}
+          KYARU_GOOGLE_CLIENT_SECRET: ${{ secrets.KYARU_GOOGLE_CLIENT_SECRET }}
+          HOSHI_GOOGLE_CLIENT_ID: ${{ secrets.HOSHI_GOOGLE_CLIENT_ID }}
+          HOSHI_GOOGLE_CLIENT_SECRET: ${{ secrets.HOSHI_GOOGLE_CLIENT_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:LINDERA_BUILD_DICTIONARY_CACHE_DIR, 'release-artifacts' | Out-Null
+          $appVersion = (Get-Content -Raw 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+          npx tauri build --bundles nsis --config src-tauri/tauri.windows.conf.json
+
+          $nsisInstaller = Get-ChildItem -Path 'C:\t\release\bundle\nsis' -Filter '*_x64-setup.exe' | Select-Object -First 1
+          if (-not $nsisInstaller) {
+            Write-Error 'No NSIS x64 installer produced in C:\t\release\bundle\nsis'
+            exit 1
+          }
+          $setupOut = "release-artifacts/Kyaru_${appVersion}_x64-setup.exe"
+          Copy-Item -Path $nsisInstaller.FullName -Destination $setupOut -Force
+
+          $exePath = 'C:\t\release\kyaru.exe'
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Release binary not found at $exePath"
+            exit 1
+          }
+          $portableOut = "release-artifacts/Kyaru_${appVersion}_x64-portable.zip"
+          if (Test-Path $portableOut) {
+            Remove-Item -Path $portableOut -Force
+          }
+          Compress-Archive -Path $exePath -DestinationPath $portableOut -CompressionLevel Optimal
+          Get-Item $setupOut, $portableOut | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            release-artifacts/Kyaru_*_x64-setup.exe
+            release-artifacts/Kyaru_*_x64-portable.zip
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-arch-package, build-linux-appimage, build-android-apk]
+    needs: [build-arch-package, build-linux-appimage, build-android-apk, build-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Download build artifacts
@@ -703,9 +804,13 @@ jobs:
           ARCH_PKG_FILE="$(ls release-artifacts/kyaru-*.pkg.tar.zst | head -n 1)"
           APPIMAGE_FILE="$(ls release-artifacts/Kyaru_*_amd64.AppImage | head -n 1)"
           APK_FILE="$(ls release-artifacts/Kyaru_*_arm64-v8a.apk | head -n 1)"
+          WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
+          WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
           ARCH_PKG_NAME="$(basename "${ARCH_PKG_FILE}")"
           APPIMAGE_NAME="$(basename "${APPIMAGE_FILE}")"
           APK_NAME="$(basename "${APK_FILE}")"
+          WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
+          WIN_PORTABLE_NAME="$(basename "${WIN_PORTABLE_FILE}")"
 
           if [ "${SIGNING_MODE}" = "release-signed" ]; then
             SIGNING_NOTE="Signed with the repository's Android release keystore."
@@ -716,6 +821,15 @@ jobs:
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           cat <<EOF > "${NOTES_FILE}"
           Built natively by GitHub Actions from \`${GITHUB_SHA:0:7}\`.
+
+          ### Windows (x64)
+          - **Installer (\`${WIN_SETUP_NAME}\`):** Per-user NSIS installer (no administrator privileges required; downloads WebView2 Runtime automatically on Windows 10 if missing).
+          - **Portable (\`${WIN_PORTABLE_NAME}\`):** Standalone \`kyaru.exe\` archive — extract and run without installing.
+          - Unsigned pre-release builds may trigger a Windows SmartScreen warning on first launch (**More info → Run anyway**).
+          - Optional tools for full Watch functionality (YouTube import & subtitle audio/screenshot mining):
+            \`\`\`powershell
+            winget install Gyan.FFmpeg yt-dlp.yt-dlp
+            \`\`\`
 
           ### Arch Linux (\`${ARCH_PKG_NAME}\` — x86_64)
           - Install with pacman:
@@ -742,13 +856,15 @@ jobs:
           \`\`\`
           EOF
 
-          RELEASE_TITLE="Kyaru ${TAG_NAME} (Arch Package + Android APK + Linux AppImage)"
+          RELEASE_TITLE="Kyaru ${TAG_NAME} (Arch Package + Android APK + Linux AppImage + Windows)"
           if gh release view "${TAG_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" \
               --repo "${GITHUB_REPOSITORY}" \
               "${ARCH_PKG_FILE}" \
               "${APK_FILE}" \
               "${APPIMAGE_FILE}" \
+              "${WIN_SETUP_FILE}" \
+              "${WIN_PORTABLE_FILE}" \
               release-artifacts/SHA256SUMS.txt \
               --clobber
             EDIT_ARGS=(--repo "${GITHUB_REPOSITORY}" --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}")
@@ -772,6 +888,8 @@ jobs:
               "${ARCH_PKG_FILE}" \
               "${APK_FILE}" \
               "${APPIMAGE_FILE}" \
+              "${WIN_SETUP_FILE}" \
+              "${WIN_PORTABLE_FILE}" \
               release-artifacts/SHA256SUMS.txt \
               "${CREATE_ARGS[@]}"
           fi

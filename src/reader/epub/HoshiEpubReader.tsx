@@ -125,9 +125,9 @@ function fontFamilyCss(family: EpubReaderPreferences["fontFamily"]): string {
     case "mincho":
       return '"Shippori Mincho", "Yu Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", serif';
     case "gothic":
-      return '"Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans CJK JP", sans-serif';
+      return '"Hiragino Kaku Gothic ProN", "Yu Gothic Medium", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", sans-serif';
     default:
-      return "system-ui, -apple-system, sans-serif";
+      return '"Yu Gothic Medium", "Meiryo", system-ui, -apple-system, sans-serif';
   }
 }
 
@@ -1801,6 +1801,7 @@ export function HoshiEpubReader({
       {/* Main Full-Bleed Reading Stage */}
       <div
         ref={viewportRef}
+        lang="ja"
         onMouseUp={handleViewportMouseUp}
         onMouseMove={handleViewportMouseMove}
         onKeyUp={handleViewportMouseUp}

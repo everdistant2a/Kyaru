@@ -566,10 +566,10 @@ fn is_path_inside_dir(path: &Path, maybe_dir: Option<&Path>) -> bool {
     let Some(dir) = maybe_dir else {
         return false;
     };
-    let Ok(canon_dir) = std::fs::canonicalize(dir) else {
+    let Ok(canon_dir) = crate::fs_utils::canonicalize_clean(dir) else {
         return false;
     };
-    let Ok(canon_path) = std::fs::canonicalize(path) else {
+    let Ok(canon_path) = crate::fs_utils::canonicalize_clean(path) else {
         return false;
     };
     canon_path.starts_with(&canon_dir)
@@ -886,7 +886,7 @@ fn parse_standalone_mokuro(
     strip_options: &EpubStripOptions,
     capture_cover: bool,
 ) -> Result<ParsedMangaWithCover, DbError> {
-    let canonical_mokuro = std::fs::canonicalize(mokuro_path).map_err(|e| {
+    let canonical_mokuro = crate::fs_utils::canonicalize_clean(mokuro_path).map_err(|e| {
         DbError::Validation(format!(
             "Cannot access Mokuro file '{}': {e}",
             mokuro_path.display()
@@ -913,7 +913,7 @@ fn parse_standalone_mokuro(
     } else {
         parent.to_path_buf()
     };
-    let canon_root = std::fs::canonicalize(&allowed_root_candidate)?;
+    let canon_root = crate::fs_utils::canonicalize_clean(&allowed_root_candidate)?;
 
     let mut pages = Vec::with_capacity(raw_mokuro.pages.len());
     let mut page_descriptors = Vec::with_capacity(raw_mokuro.pages.len());
@@ -930,7 +930,7 @@ fn parse_standalone_mokuro(
         })?;
 
         let joined = canon_root.join(&norm_rel);
-        let canon_img = std::fs::canonicalize(&joined).map_err(|e| {
+        let canon_img = crate::fs_utils::canonicalize_clean(&joined).map_err(|e| {
             DbError::NotFound(format!(
                 "Mokuro page image '{}' not found under '{}': {e}",
                 norm_rel,

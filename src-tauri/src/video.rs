@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command as StdCommand;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -58,7 +57,13 @@ const YTDLP_DOWNLOAD_TIMEOUT_SECS: u64 = 900;
 async fn run_ytdlp(args: Vec<String>, timeout_secs: u64) -> Result<std::process::Output, DbError> {
     let join = tokio::time::timeout(
         Duration::from_secs(timeout_secs),
-        tokio::task::spawn_blocking(move || StdCommand::new("yt-dlp").args(args).output()),
+        tokio::task::spawn_blocking(move || {
+            crate::fs_utils::silent_std_command("yt-dlp")
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
+                .args(args)
+                .output()
+        }),
     )
     .await
     .map_err(|_| DbError::Validation("yt-dlp timed out".into()))?
@@ -618,7 +623,7 @@ fn store_managed_subtitle_bytes(
             .dir()
             .join(format!(".tmp-sub-{}-{}.{ext}", sha_hex, Uuid::new_v4()));
         std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &target)?;
+        crate::fs_utils::rename_with_retry(&tmp, &target)?;
     }
     Ok((format!("{MANAGED_URI_PREFIX}{sha_hex}.{ext}"), ext))
 }
@@ -1496,7 +1501,9 @@ fn dir_identity_from_path(path: &Path) -> Option<DirIdentity> {
             return Some(DirIdentity::DevIno(meta.dev(), meta.ino()));
         }
     }
-    std::fs::canonicalize(path).ok().map(DirIdentity::Path)
+    crate::fs_utils::canonicalize_clean(path)
+        .ok()
+        .map(DirIdentity::Path)
 }
 
 fn dir_identity_from_entry(entry: &walkdir::DirEntry) -> Option<DirIdentity> {
@@ -1973,7 +1980,7 @@ fn scan_video_folder_fs_with_limit(
             raw_root.display()
         )));
     }
-    let root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
+    let root = crate::fs_utils::canonicalize_clean(&raw_root).unwrap_or(raw_root);
     let root_str = root.to_string_lossy().to_string();
     let root_name = root
         .file_name()
@@ -2082,7 +2089,7 @@ fn scan_video_folder_fs_with_limit(
 
         if is_video {
             let file_size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let canonical_abs_path = std::fs::canonicalize(path)
+            let canonical_abs_path = crate::fs_utils::canonicalize_clean(path)
                 .ok()
                 .map(|p| p.to_string_lossy().to_string())
                 .filter(|c| c != &abs_path);
@@ -2176,12 +2183,14 @@ pub async fn scan_local_video_folder(
                     continue;
                 }
                 unit_map
-                    .entry(trimmed.to_string())
+                    .entry(crate::fs_utils::normalize_path_key_for_eq(trimmed))
                     .or_insert_with(|| uid.clone());
                 if is_local_filesystem_uri(trimmed) {
-                    if let Ok(canon) = std::fs::canonicalize(trimmed) {
+                    if let Ok(canon) = crate::fs_utils::canonicalize_clean(Path::new(trimmed)) {
                         unit_map
-                            .entry(canon.to_string_lossy().to_string())
+                            .entry(crate::fs_utils::normalize_path_key_for_eq(
+                                &canon.to_string_lossy(),
+                            ))
                             .or_insert(uid);
                     }
                 }
@@ -2359,11 +2368,12 @@ pub async fn scan_local_video_folder(
                 None => (None, None),
             };
             let already_imported_unit_uid = imported_unit_by_uri
-                .get(&v.abs_path)
+                .get(&crate::fs_utils::normalize_path_key_for_eq(&v.abs_path))
                 .or_else(|| {
-                    v.canonical_abs_path
-                        .as_ref()
-                        .and_then(|canon| imported_unit_by_uri.get(canon))
+                    v.canonical_abs_path.as_ref().and_then(|canon| {
+                        imported_unit_by_uri
+                            .get(&crate::fs_utils::normalize_path_key_for_eq(canon))
+                    })
                 })
                 .cloned();
             episodes.push(ScannedVideoEpisode {
@@ -2489,7 +2499,8 @@ fn prepare_scanned_shows_fs(
                         .unwrap_or(&raw_trimmed)
                 )));
             }
-            let canonical_video_path = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+            let canonical_video_path =
+                crate::fs_utils::canonicalize_clean(&raw_path).unwrap_or(raw_path);
             let canonical_video_str = canonical_video_path.to_string_lossy().to_string();
 
             let number_label = {
@@ -2680,11 +2691,18 @@ pub async fn import_scanned_video_shows(
                 if let Some(uri) = u.media_asset_uri.as_deref() {
                     let trimmed = uri.trim();
                     if !trimmed.is_empty() {
-                        existing_by_uri.insert(trimmed.to_string(), u.clone());
+                        existing_by_uri.insert(
+                            crate::fs_utils::normalize_path_key_for_eq(trimmed),
+                            u.clone(),
+                        );
                         if is_local_filesystem_uri(trimmed) {
-                            if let Ok(canon) = std::fs::canonicalize(trimmed) {
+                            if let Ok(canon) =
+                                crate::fs_utils::canonicalize_clean(Path::new(trimmed))
+                            {
                                 existing_by_uri
-                                    .entry(canon.to_string_lossy().to_string())
+                                    .entry(crate::fs_utils::normalize_path_key_for_eq(
+                                        &canon.to_string_lossy(),
+                                    ))
                                     .or_insert_with(|| u.clone());
                             }
                         }
@@ -2699,8 +2717,14 @@ pub async fn import_scanned_video_shows(
 
             for ep in show.episodes {
                 let existing_match = existing_by_uri
-                    .get(&ep.canonical_video_str)
-                    .or_else(|| existing_by_uri.get(&ep.raw_video_str))
+                    .get(&crate::fs_utils::normalize_path_key_for_eq(
+                        &ep.canonical_video_str,
+                    ))
+                    .or_else(|| {
+                        existing_by_uri.get(&crate::fs_utils::normalize_path_key_for_eq(
+                            &ep.raw_video_str,
+                        ))
+                    })
                     .cloned();
 
                 let unit = if let Some(existing) = existing_match {

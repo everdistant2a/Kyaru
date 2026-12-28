@@ -13,7 +13,6 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -324,7 +323,7 @@ fn strip_top_level_dir(rel: &str) -> Option<&str> {
 }
 
 fn write_confined_file(base_dir: &Path, rel_path: &str, bytes: &[u8]) -> Result<PathBuf, DbError> {
-    let canonical_base = std::fs::canonicalize(base_dir)
+    let canonical_base = crate::fs_utils::canonicalize_clean(base_dir)
         .map_err(|e| DbError::Validation(format!("Failed to resolve plugin directory: {e}")))?;
     let mut target = canonical_base.clone();
     for seg in rel_path.split('/') {
@@ -343,7 +342,7 @@ fn write_confined_file(base_dir: &Path, rel_path: &str, bytes: &[u8]) -> Result<
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| DbError::Validation(format!("Failed to create plugin subdir: {e}")))?;
-        let canonical_parent = std::fs::canonicalize(parent).map_err(|e| {
+        let canonical_parent = crate::fs_utils::canonicalize_clean(parent).map_err(|e| {
             DbError::Validation(format!("Failed to verify plugin parent dir: {e}"))
         })?;
         if !canonical_parent.starts_with(&canonical_base) {
@@ -449,7 +448,9 @@ pub async fn set_plugin_enabled(
 
 fn probe_tool(candidates: &[&str], display_name: &str) -> MpvHostToolStatus {
     for bin in candidates {
-        let output = Command::new(bin).arg("--version").output();
+        let output = crate::fs_utils::silent_std_command(bin)
+            .arg("--version")
+            .output();
         if let Ok(out) = output {
             if out.status.success() {
                 let first_line = String::from_utf8_lossy(&out.stdout)
@@ -474,9 +475,17 @@ fn probe_tool(candidates: &[&str], display_name: &str) -> MpvHostToolStatus {
 }
 
 pub fn probe_host_tools() -> Vec<MpvHostToolStatus> {
+    // On Windows, avoid probing `python3` first because Windows ships a
+    // Microsoft Store execution alias `python3.exe` that can pop up Store UI
+    // or fail with a stub error instead of resolving a real Python install.
+    #[cfg(target_os = "windows")]
+    const PYTHON_CANDIDATES: &[&str] = &["python", "py"];
+    #[cfg(not(target_os = "windows"))]
+    const PYTHON_CANDIDATES: &[&str] = &["python3", "python"];
+
     vec![
         probe_tool(&["ffmpeg"], "ffmpeg"),
-        probe_tool(&["python3", "python"], "python3"),
+        probe_tool(PYTHON_CANDIDATES, "python3"),
     ]
 }
 
@@ -858,7 +867,7 @@ pub async fn uninstall_plugin(
 ) -> Result<MpvPluginsOverview, DbError> {
     let id = validate_plugin_id(plugin_id)?;
     let (_, scripts_dir, _) = ensure_mpv_dirs(app_data_dir)?;
-    let canonical_scripts = std::fs::canonicalize(&scripts_dir)
+    let canonical_scripts = crate::fs_utils::canonicalize_clean(&scripts_dir)
         .map_err(|e| DbError::Validation(format!("Failed to resolve scripts dir: {e}")))?;
 
     if let Some(spec) = find_curated(&id) {
@@ -930,7 +939,7 @@ pub async fn uninstall_plugin(
 pub fn read_script_opt(app_data_dir: &Path, name: &str) -> Result<MpvScriptOptFile, DbError> {
     let clean_name = validate_script_opt_name(name)?;
     let (_, _, opts_dir) = ensure_mpv_dirs(app_data_dir)?;
-    let canonical_opts = std::fs::canonicalize(&opts_dir)
+    let canonical_opts = crate::fs_utils::canonicalize_clean(&opts_dir)
         .map_err(|e| DbError::Validation(format!("Failed to resolve script-opts dir: {e}")))?;
     let target = canonical_opts.join(format!("{clean_name}.conf"));
     if !target.starts_with(&canonical_opts) {
@@ -974,7 +983,7 @@ pub fn save_script_opt(
         ));
     }
     let (_, _, opts_dir) = ensure_mpv_dirs(app_data_dir)?;
-    let canonical_opts = std::fs::canonicalize(&opts_dir)
+    let canonical_opts = crate::fs_utils::canonicalize_clean(&opts_dir)
         .map_err(|e| DbError::Validation(format!("Failed to resolve script-opts dir: {e}")))?;
     let target = canonical_opts.join(format!("{clean_name}.conf"));
     if !target.starts_with(&canonical_opts) {

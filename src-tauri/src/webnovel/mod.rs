@@ -863,7 +863,7 @@ impl WebnovelController {
                     .join("chapters")
                     .join(format!(".tmp-{:05}-{}.json", entry.number, Uuid::new_v4()));
                 if std::fs::write(&tmp, json_str).is_ok() {
-                    let _ = std::fs::rename(&tmp, &ch_cache_path);
+                    let _ = crate::fs_utils::rename_with_retry(&tmp, &ch_cache_path);
                 }
             }
 

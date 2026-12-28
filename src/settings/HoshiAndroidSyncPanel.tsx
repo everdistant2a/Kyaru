@@ -20,6 +20,7 @@ import type {
   HoshiAndroidTargetKind,
   HoshiSyncDirection,
 } from "../services/types";
+import { examplePath } from "../utils/path";
 
 interface HoshiAndroidSyncPanelProps {
   services: AppServices;
@@ -409,7 +410,10 @@ export function HoshiAndroidSyncPanel({
                 type="text"
                 value={folderDraft}
                 onChange={(e) => setFolderDraft(e.target.value)}
-                placeholder="/home/user/Sync/Hoshi Reader"
+                placeholder={examplePath({
+                  unix: "/home/user/Sync/Hoshi Reader",
+                  windows: "C:\\Users\\you\\Sync\\Hoshi Reader",
+                })}
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
               />
             </label>

@@ -252,25 +252,49 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), DbError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| DbError::Validation(format!("serialize: {e}")))?;
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    let tmp = tempfile::Builder::new()
+        .prefix(".kyaru-json-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    let tmp_path = tmp.into_temp_path();
+    std::fs::write(&tmp_path, bytes)?;
+    crate::fs_utils::rename_with_retry(&tmp_path, path)?;
     Ok(())
 }
 
-/// Joins a torrent-relative path onto `root`, rejecting traversal components.
+fn sanitize_path_component(seg: &std::ffi::OsStr) -> Option<String> {
+    let raw = seg.to_string_lossy();
+    let replaced: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = replaced.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Joins a torrent-relative path onto `root`, rejecting traversal components
+/// and sanitizing Windows-illegal filename characters and trailing dots/spaces.
 pub fn safe_join(root: &Path, rel: &Path) -> Option<PathBuf> {
     let mut out = root.to_path_buf();
     let mut any = false;
     for c in rel.components() {
         match c {
             Component::Normal(seg) => {
-                out.push(seg);
+                let clean = sanitize_path_component(seg)?;
+                out.push(clean);
                 any = true;
             }
             Component::CurDir => {}
@@ -419,7 +443,7 @@ impl TorrentController {
         let settings = self.settings();
         let download_dir = self.download_dir();
         std::fs::create_dir_all(&download_dir)?;
-        let download_dir = std::fs::canonicalize(&download_dir)?;
+        let download_dir = crate::fs_utils::canonicalize_clean(&download_dir)?;
         let session_dir = self.inner.root.join("session");
         std::fs::create_dir_all(&session_dir)?;
 
@@ -979,7 +1003,7 @@ impl TorrentController {
                 .filter(|f| f.kind == TorrentFileKind::Video)
                 .filter_map(|f| {
                     f.unit_uid.clone().map(|u| {
-                        let canon = std::fs::canonicalize(&f.abs_path)
+                        let canon = crate::fs_utils::canonicalize_clean(Path::new(&f.abs_path))
                             .ok()
                             .map(|c| c.to_string_lossy().to_string());
                         (u, f.abs_path.clone(), canon)
@@ -1165,11 +1189,14 @@ impl TorrentController {
     /// If `path` is a still-incomplete file of an active job, returns
     /// `(info_hash, file_index, total_len)`.
     pub fn incomplete_stream_target(&self, path: &Path) -> Option<(String, usize, u64)> {
-        let path_str = path.to_string_lossy();
+        let target_key = crate::fs_utils::normalize_path_key_for_eq(&path.to_string_lossy());
         let jobs = self.inner.jobs.lock().ok()?;
         for job in jobs.iter() {
             for f in &job.files {
-                if f.kind == TorrentFileKind::Video && !f.finalized && f.abs_path == path_str {
+                if f.kind == TorrentFileKind::Video
+                    && !f.finalized
+                    && crate::fs_utils::normalize_path_key_for_eq(&f.abs_path) == target_key
+                {
                     return Some((job.info_hash.clone(), f.file_index, f.size));
                 }
             }
@@ -1236,7 +1263,9 @@ pub trait AsyncReadSeek: tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin + S
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin + Send + 'static> AsyncReadSeek for T {}
 
 fn uri_matches_deleted_path(uri: &str, abs: &str, canonical_abs: Option<&str>) -> bool {
-    uri == abs || canonical_abs.is_some_and(|c| c == uri)
+    let uri_key = crate::fs_utils::normalize_path_key_for_eq(uri);
+    uri_key == crate::fs_utils::normalize_path_key_for_eq(abs)
+        || canonical_abs.is_some_and(|c| crate::fs_utils::normalize_path_key_for_eq(c) == uri_key)
 }
 
 fn build_inspect_result(
@@ -1362,9 +1391,16 @@ mod tests {
             safe_join(root, Path::new("Show/Ep01.mkv")),
             Some(PathBuf::from("/data/torrents/Show/Ep01.mkv"))
         );
+        assert_eq!(
+            safe_join(root, Path::new(r#"Show: S1?/Ep01 <1080p>|"raw"*.mkv . "#)),
+            Some(PathBuf::from(
+                "/data/torrents/Show_ S1_/Ep01 _1080p___raw__.mkv"
+            ))
+        );
         assert_eq!(safe_join(root, Path::new("../etc/passwd")), None);
         assert_eq!(safe_join(root, Path::new("/etc/passwd")), None);
         assert_eq!(safe_join(root, Path::new("")), None);
+        assert_eq!(safe_join(root, Path::new("Show/...")), None);
     }
 
     #[test]
@@ -1405,6 +1441,11 @@ mod tests {
         assert!(uri_matches_deleted_path(
             "/data/torrents/Ep01.mkv",
             "/data/torrents/Ep01.mkv",
+            None
+        ));
+        assert!(uri_matches_deleted_path(
+            r"\\?\C:\Torrents\Ep01.mkv",
+            r"C:/Torrents/Ep01.mkv",
             None
         ));
         assert!(uri_matches_deleted_path(

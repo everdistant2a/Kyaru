@@ -172,6 +172,7 @@ export function MokuroPageCanvas({
 
       {canRenderOcr && (
         <div
+          lang="ja"
           className="pointer-events-none absolute inset-0 overflow-hidden"
           aria-label={`Mokuro OCR layer for page ${page.pageNumber}`}
         >

@@ -636,12 +636,21 @@ impl DbHandle {
             )?;
 
             conn.flush_prepared_statement_cache();
-            {
+            let _ = conn.execute_batch("PRAGMA mmap_size = 0;");
+            let backup_res = (|| -> Result<(), rusqlite::Error> {
                 let backup = rusqlite::backup::Backup::new(&staged_conn, conn)?;
                 backup.run_to_completion(256, std::time::Duration::from_millis(0), None)?;
+                Ok(())
+            })();
+            if let Err(err) = backup_res {
+                let _ = conn.execute_batch("PRAGMA mmap_size = 268435456;");
+                return Err(err.into());
             }
             conn.flush_prepared_statement_cache();
-            conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            let checkpoint_res =
+                conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA wal_checkpoint(TRUNCATE);");
+            let _ = conn.execute_batch("PRAGMA mmap_size = 268435456;");
+            checkpoint_res?;
             let _ = ensure_performance_indexes(conn);
             let _ = conn.execute_batch("PRAGMA optimize;");
 

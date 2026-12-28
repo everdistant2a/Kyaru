@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::process::{Child, ChildStdout};
 use tokio::sync::oneshot;
 
 use crate::db::library::get_unit_by_uid;
@@ -387,7 +387,7 @@ pub async fn serve_host_video_stream(
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
         let args = build_ffmpeg_stream_args(&path, mode, quality, start_seconds);
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = crate::fs_utils::silent_tokio_command("ffmpeg");
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

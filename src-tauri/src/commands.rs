@@ -1928,11 +1928,13 @@ pub async fn pick_local_folder(
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        let _ = app;
-        let handle = rfd::AsyncFileDialog::new()
-            .set_title(&dialog_title)
-            .pick_folder()
-            .await;
+        use tauri::Manager;
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(&dialog_title);
+        let main_window = app.get_webview_window("main");
+        if let Some(ref win) = main_window {
+            dialog = dialog.set_parent(win);
+        }
+        let handle = dialog.pick_folder().await;
         Ok(handle.map(|h| h.path().to_string_lossy().to_string()))
     }
 
@@ -2067,8 +2069,12 @@ pub async fn pick_local_file(
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        let _ = app;
+        use tauri::Manager;
         let mut dialog = rfd::AsyncFileDialog::new().set_title(&dialog_title);
+        let main_window = app.get_webview_window("main");
+        if let Some(ref win) = main_window {
+            dialog = dialog.set_parent(win);
+        }
         for f in &filters {
             let ext_refs: Vec<&str> = f
                 .extensions
@@ -2621,12 +2627,14 @@ pub async fn install_embedded_hachidori_cmd(
     db: State<'_, DbHandle>,
     hachidori: State<'_, crate::hachidori::HachidoriHostController>,
 ) -> Result<crate::hachidori::EmbeddedHachidoriStatus, DbError> {
-    crate::hachidori::install_from_official_release(hachidori.root_dir()).await?;
+    hachidori.stop().await;
+    let res = crate::hachidori::install_from_official_release(hachidori.root_dir()).await;
     let port = db
         .read(crate::dictionary::DictionaryConfig::load)
         .await?
         .embedded_port;
     hachidori.start_or_restart(port).await;
+    res?;
     Ok(hachidori.status(port, false))
 }
 
@@ -2638,12 +2646,14 @@ pub async fn import_embedded_hachidori_zip_cmd(
     bytes: Vec<u8>,
 ) -> Result<crate::hachidori::EmbeddedHachidoriStatus, DbError> {
     let _ = file_name;
-    crate::hachidori::install_from_zip_bytes(hachidori.root_dir(), &bytes).await?;
+    hachidori.stop().await;
+    let res = crate::hachidori::install_from_zip_bytes(hachidori.root_dir(), &bytes).await;
     let port = db
         .read(crate::dictionary::DictionaryConfig::load)
         .await?
         .embedded_port;
     hachidori.start_or_restart(port).await;
+    res?;
     Ok(hachidori.status(port, false))
 }
 

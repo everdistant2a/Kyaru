@@ -15,6 +15,7 @@ import type {
   MediaCategory,
   WorkSummary,
 } from "../services/types";
+import { examplePath } from "../utils/path";
 
 interface GsmImportModalProps {
   services: AppServices;
@@ -279,7 +280,10 @@ export function GsmImportModal({
                           setDbBase64(null);
                           setFileName(null);
                         }}
-                        placeholder="/home/user/.config/GameSentenceMiner/gsm.db"
+                        placeholder={examplePath({
+                          unix: "/home/user/.config/GameSentenceMiner/gsm.db",
+                          windows: "%APPDATA%\\GameSentenceMiner\\gsm.db",
+                        })}
                         className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)]"
                       />
                     </div>

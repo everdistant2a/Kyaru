@@ -417,6 +417,7 @@ export function DictionaryPopup({
             return (
               <article
                 key={`${entry.headword}-${entry.reading}-${idx}`}
+                lang="ja"
                 className="space-y-2 rounded-xl border border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] p-3"
               >
                 <div className="flex items-start justify-between gap-2">

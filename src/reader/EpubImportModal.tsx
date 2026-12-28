@@ -31,6 +31,7 @@ import {
 } from "./epub/bookshelfGrouping";
 import { MokuroCatalogPanel } from "./MokuroCatalogPanel";
 import { WebnovelImportPanel } from "./WebnovelImportPanel";
+import { getBaseName } from "../utils/path";
 
 export interface EpubImportModalProps {
   services: AppServices;
@@ -50,6 +51,7 @@ interface QueuedImportItem {
   file?: File;
   localPath?: string;
   pairedMokuroFile?: File | null;
+  pairedMokuroLocalPath?: string | null;
   epubPreview?: EpubImportPreview;
   mangaPreview?: MangaImportPreview;
   workUid: string;
@@ -495,14 +497,22 @@ export function EpubImportModal({
       file?: File,
       localPath?: string,
       pairedMokuroFile?: File | null,
+      pairedMokuroLocalPath?: string | null,
     ) => {
       const id = `manga:${sourceKind}:${preview.sha256}:${file?.name ?? localPath ?? preview.fileName}`;
       const matched = matchPreviewToExistingReadingWork(preview);
       setItems((prev) => {
         if (prev.some((p) => p.id === id)) {
-          if (!pairedMokuroFile) return prev;
+          if (!pairedMokuroFile && !pairedMokuroLocalPath) return prev;
           return prev.map((p) =>
-            p.id === id ? { ...p, pairedMokuroFile } : p,
+            p.id === id
+              ? {
+                  ...p,
+                  pairedMokuroFile: pairedMokuroFile ?? p.pairedMokuroFile,
+                  pairedMokuroLocalPath:
+                    pairedMokuroLocalPath ?? p.pairedMokuroLocalPath,
+                }
+              : p,
           );
         }
         return [
@@ -514,6 +524,7 @@ export function EpubImportModal({
             file,
             localPath,
             pairedMokuroFile: pairedMokuroFile ?? null,
+            pairedMokuroLocalPath: pairedMokuroLocalPath ?? null,
             mangaPreview: preview,
             workUid: matched?.uid ?? "",
             workTitle: matched?.title ?? preview.suggestedWorkTitle,
@@ -624,6 +635,144 @@ export function EpubImportModal({
     },
     [enqueueEpubPreview, enqueueMangaPreview, isMangaMode, items, services],
   );
+
+  const handleInspectLocalPaths = useCallback(
+    async (rawPaths: string[]) => {
+      const paths = rawPaths.map((p) => p.trim()).filter(Boolean);
+      if (paths.length === 0) return;
+
+      const epubPaths = isMangaMode ? [] : paths.filter((p) => isEpubName(p));
+      const archivePaths = isMangaMode
+        ? paths.filter((p) => isMangaArchiveName(p))
+        : [];
+      const mokuroPaths = isMangaMode
+        ? paths.filter((p) => isMokuroName(p))
+        : [];
+
+      if (
+        epubPaths.length === 0 &&
+        archivePaths.length === 0 &&
+        mokuroPaths.length === 0
+      ) {
+        setGlobalError(
+          isMangaMode
+            ? "Select .cbz, .zip, or .mokuro files."
+            : "Select one or more .epub files.",
+        );
+        return;
+      }
+
+      if (isMangaMode) {
+        setMangaSourceTab("local");
+      } else {
+        setNovelSourceTab("local");
+      }
+
+      const mokuroByStem = new Map<string, string>();
+      for (const m of mokuroPaths) {
+        mokuroByStem.set(fileStemLower(m), m);
+      }
+      const consumedMokuroStems = new Set<string>();
+
+      setInspecting(true);
+      setGlobalError(null);
+      try {
+        for (const localPath of epubPaths) {
+          try {
+            const preview = await services.inspectLocalEpubPath(localPath);
+            enqueueEpubPreview("local", preview, undefined, localPath);
+          } catch (err) {
+            setGlobalError(err instanceof Error ? err.message : String(err));
+          }
+        }
+
+        for (const localPath of archivePaths) {
+          const stem = fileStemLower(localPath);
+          const pairedLocal = mokuroByStem.get(stem) ?? null;
+          if (pairedLocal) consumedMokuroStems.add(stem);
+          try {
+            const preview = await services.inspectLocalMangaPath(localPath);
+            enqueueMangaPreview(
+              "local",
+              preview,
+              undefined,
+              localPath,
+              null,
+              pairedLocal,
+            );
+          } catch (err) {
+            setGlobalError(err instanceof Error ? err.message : String(err));
+          }
+        }
+
+        for (const mokuroPath of mokuroPaths) {
+          const stem = fileStemLower(mokuroPath);
+          if (consumedMokuroStems.has(stem)) continue;
+
+          const existingArchive = items.find(
+            (item) =>
+              item.kind === "manga" &&
+              isMangaArchiveName(item.file?.name ?? item.localPath ?? "") &&
+              fileStemLower(item.file?.name ?? item.localPath ?? "") === stem,
+          );
+          if (existingArchive) {
+            setItems((prev) =>
+              prev.map((p) =>
+                p.id === existingArchive.id
+                  ? { ...p, pairedMokuroLocalPath: mokuroPath }
+                  : p,
+              ),
+            );
+            continue;
+          }
+
+          try {
+            const preview = await services.inspectLocalMangaPath(mokuroPath);
+            enqueueMangaPreview(
+              "local",
+              preview,
+              undefined,
+              mokuroPath,
+              null,
+              null,
+            );
+          } catch (err) {
+            setGlobalError(err instanceof Error ? err.message : String(err));
+          }
+        }
+      } finally {
+        setInspecting(false);
+      }
+    },
+    [enqueueEpubPreview, enqueueMangaPreview, isMangaMode, items, services],
+  );
+
+  const handleInspectLocalPathsRef = useRef(handleInspectLocalPaths);
+  handleInspectLocalPathsRef.current = handleInspectLocalPaths;
+
+  useEffect(() => {
+    if (typeof services.subscribeFileDrop !== "function") return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    services
+      .subscribeFileDrop((paths) => {
+        if (!active || !paths.length) return;
+        setIsDragging(false);
+        void handleInspectLocalPathsRef.current(paths);
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [services]);
 
   const updateItem = useCallback(
     (id: string, patch: Partial<QueuedImportItem>) => {
@@ -941,6 +1090,12 @@ export function EpubImportModal({
               const attachedManifest = await services.attachUnitUploadedMokuro(
                 res.unit.uid,
                 item.pairedMokuroFile,
+              );
+              finalRes = { ...res, manifest: attachedManifest };
+            } else if (item.pairedMokuroLocalPath) {
+              const attachedManifest = await services.attachUnitLocalMokuro(
+                res.unit.uid,
+                item.pairedMokuroLocalPath,
               );
               finalRes = { ...res, manifest: attachedManifest };
             }
@@ -1563,7 +1718,9 @@ export function EpubImportModal({
                 const hasMokuro =
                   isManga &&
                   Boolean(
-                    item.mangaPreview?.hasMokuro || item.pairedMokuroFile,
+                    item.mangaPreview?.hasMokuro ||
+                      item.pairedMokuroFile ||
+                      item.pairedMokuroLocalPath,
                   );
                 const isItemGrouped =
                   isGrouped && (isMangaMode ? isManga : !isManga);
@@ -1652,9 +1809,15 @@ export function EpubImportModal({
                                   {item.epubPreview.direction.toUpperCase()}
                                 </span>
                               ) : null}
-                              {item.pairedMokuroFile && (
+                              {(item.pairedMokuroFile ||
+                                item.pairedMokuroLocalPath) && (
                                 <span>
-                                  Paired: {item.pairedMokuroFile.name}
+                                  Paired:{" "}
+                                  {item.pairedMokuroFile
+                                    ? item.pairedMokuroFile.name
+                                    : getBaseName(
+                                        item.pairedMokuroLocalPath ?? "",
+                                      )}
                                 </span>
                               )}
                               {item.epubPreview?.author && (

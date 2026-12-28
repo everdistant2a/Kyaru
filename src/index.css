@@ -54,7 +54,7 @@
   --warning: var(--m3-warning);
 
   color-scheme: dark;
-  font-family: "Inter", "Noto Sans JP", "Hiragino Sans", system-ui, -apple-system, sans-serif;
+  font-family: "Inter", "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "BIZ UDPGothic", system-ui, -apple-system, sans-serif;
 }
 
 [data-theme="kyaru-light"] {
@@ -126,6 +126,7 @@ html[data-native-video-active="true"] #root,
 html[data-native-video-active="true"] [data-native-video-cutout="true"] {
   background: transparent !important;
   background-color: transparent !important;
+  transition: none !important;
 }
 
 /* Safe-area mobile layout helpers (defense-in-depth for Android/iOS/PWA viewports) */
@@ -289,4 +290,8 @@ html[data-native-video-active="true"] [data-native-video-cutout="true"] {
 
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--m3-on-surface-variant) 48%, transparent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }

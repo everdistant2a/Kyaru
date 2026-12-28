@@ -309,7 +309,7 @@ pub fn save_stored_auth(path: &Path, auth: &StoredGoogleDriveAuth) -> Result<(),
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, path)?;
+    crate::fs_utils::rename_with_retry(&tmp, path)?;
     Ok(())
 }
 
@@ -2286,7 +2286,15 @@ impl SyncTransport for GoogleDriveTransport {
                             )));
                         }
                     }
-                    tokio::fs::rename(&tmp_path, dest_path).await?;
+                    let tmp_for_rename = tmp_path.clone();
+                    let dst_for_rename = dest_path.to_path_buf();
+                    tokio::task::spawn_blocking(move || {
+                        crate::fs_utils::rename_with_retry(&tmp_for_rename, &dst_for_rename)
+                    })
+                    .await
+                    .map_err(|e| {
+                        SyncError::Transport(format!("Google Drive rename task failed: {e}"))
+                    })??;
                     Ok(bytes_downloaded)
                 }
                 Err(e) => {

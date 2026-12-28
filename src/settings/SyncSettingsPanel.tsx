@@ -19,6 +19,7 @@ import type {
   SyncTransportKind,
 } from "../services/types";
 import { HoshiAndroidSyncPanel } from "./HoshiAndroidSyncPanel";
+import { examplePath } from "../utils/path";
 
 interface SyncSettingsPanelProps {
   services: AppServices;
@@ -774,7 +775,10 @@ export function SyncSettingsPanel({
                       void commitFolderPath(folderPathDraft);
                     }
                   }}
-                  placeholder="/path/to/syncthing/kyaru-sync"
+                  placeholder={examplePath({
+                    unix: "/path/to/syncthing/kyaru-sync",
+                    windows: "C:\\Users\\you\\Syncthing\\kyaru-sync",
+                  })}
                   className="h-9 min-w-[220px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
                 />
               </div>

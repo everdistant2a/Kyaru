@@ -370,7 +370,7 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), SyncError> {
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, path)?;
+    crate::fs_utils::rename_with_retry(&tmp, path)?;
     Ok(())
 }
 
@@ -413,8 +413,8 @@ fn shared_sync_coord(app_data_dir: &Path) -> Arc<SharedSyncCoord> {
     use std::sync::{Mutex as StdMutex, OnceLock};
 
     static COORDS: OnceLock<StdMutex<HashMap<PathBuf, Arc<SharedSyncCoord>>>> = OnceLock::new();
-    let canonical =
-        std::fs::canonicalize(app_data_dir).unwrap_or_else(|_| app_data_dir.to_path_buf());
+    let canonical = crate::fs_utils::canonicalize_clean(app_data_dir)
+        .unwrap_or_else(|_| app_data_dir.to_path_buf());
     let map_lock = COORDS.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut map = map_lock.lock().unwrap_or_else(|e| e.into_inner());
     map.entry(canonical)

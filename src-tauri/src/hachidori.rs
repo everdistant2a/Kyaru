@@ -306,11 +306,11 @@ pub fn unpack_hachidori_zip(zip_path: &Path, hachidori_root: &Path) -> Result<St
 
     let had_existing = ext_dir.exists();
     if had_existing {
-        std::fs::rename(&ext_dir, &backup_dir)?;
+        crate::fs_utils::rename_with_retry(&ext_dir, &backup_dir)?;
     }
-    if let Err(err) = std::fs::rename(&staging_path, &ext_dir) {
+    if let Err(err) = crate::fs_utils::rename_with_retry(&staging_path, &ext_dir) {
         if had_existing {
-            let _ = std::fs::rename(&backup_dir, &ext_dir);
+            let _ = crate::fs_utils::rename_with_retry(&backup_dir, &ext_dir);
         }
         let _ = std::fs::remove_dir_all(&staging_path);
         return Err(DbError::Io(err));
@@ -326,13 +326,14 @@ pub fn unpack_hachidori_zip(zip_path: &Path, hachidori_root: &Path) -> Result<St
 /// HTTPS, verifies its SHA-256 digest, and unpacks it atomically.
 pub async fn install_from_official_release(hachidori_root: &Path) -> Result<String, DbError> {
     std::fs::create_dir_all(hachidori_root)?;
-    let tmp = tempfile::Builder::new()
+    let tmp_path = tempfile::Builder::new()
         .prefix("hachidori-dl-")
         .suffix(".zip")
-        .tempfile_in(hachidori_root)?;
+        .tempfile_in(hachidori_root)?
+        .into_temp_path();
     let dl = remote_fetch::fetch_public_to_file(
         HACHIDORI_RELEASE_URL,
-        tmp.path(),
+        &tmp_path,
         None,
         MAX_HACHIDORI_ZIP_BYTES,
     )
@@ -347,10 +348,13 @@ pub async fn install_from_official_release(hachidori_root: &Path) -> Result<Stri
     }
 
     let root = hachidori_root.to_path_buf();
-    let zip_path = tmp.path().to_path_buf();
-    let version = tokio::task::spawn_blocking(move || unpack_hachidori_zip(&zip_path, &root))
-        .await
-        .map_err(|e| DbError::Validation(format!("Hachidori unpack task failed: {e}")))??;
+    let version = tokio::task::spawn_blocking(move || {
+        let res = unpack_hachidori_zip(&tmp_path, &root);
+        drop(tmp_path);
+        res
+    })
+    .await
+    .map_err(|e| DbError::Validation(format!("Hachidori unpack task failed: {e}")))??;
     Ok(version)
 }
 
@@ -374,12 +378,16 @@ pub async fn install_from_zip_bytes(
         .tempfile_in(hachidori_root)?;
     tmp.write_all(bytes)?;
     tmp.flush()?;
+    let tmp_path = tmp.into_temp_path();
 
     let root = hachidori_root.to_path_buf();
-    let zip_path = tmp.path().to_path_buf();
-    tokio::task::spawn_blocking(move || unpack_hachidori_zip(&zip_path, &root))
-        .await
-        .map_err(|e| DbError::Validation(format!("Hachidori unpack task failed: {e}")))?
+    tokio::task::spawn_blocking(move || {
+        let res = unpack_hachidori_zip(&tmp_path, &root);
+        drop(tmp_path);
+        res
+    })
+    .await
+    .map_err(|e| DbError::Validation(format!("Hachidori unpack task failed: {e}")))?
 }
 
 pub fn uninstall_extension(hachidori_root: &Path) -> Result<(), DbError> {
@@ -874,7 +882,7 @@ async fn static_ext_handler(
         Ok(r) if !r.as_os_str().is_empty() => r,
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let canon_root = match std::fs::canonicalize(&state.ext_dir) {
+    let canon_root = match crate::fs_utils::canonicalize_clean(&state.ext_dir) {
         Ok(r) => r,
         Err(_) => {
             return (
@@ -885,7 +893,7 @@ async fn static_ext_handler(
         }
     };
     let full = canon_root.join(&rel);
-    let canon_file = match std::fs::canonicalize(&full) {
+    let canon_file = match crate::fs_utils::canonicalize_clean(&full) {
         Ok(f) if f.starts_with(&canon_root) && f.is_file() => f,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

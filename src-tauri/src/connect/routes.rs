@@ -111,6 +111,15 @@ pub fn is_virtual_bridge_interface_name(name: &str) -> bool {
         || lower.starts_with("kube")
         || lower.starts_with("waydroid")
         || lower.starts_with("anbox")
+        // Windows virtual / tunnel / loopback adapter names
+        || lower.contains("vmware")
+        || lower.contains("virtualbox")
+        || lower.contains("hyper-v")
+        || lower.contains("vethernet")
+        || lower.starts_with("local area connection*")
+        || lower.contains("teredo")
+        || lower.contains("zerotier")
+        || lower.contains("loopback pseudo-interface")
 }
 
 pub fn format_https_host_url(ip: IpAddr, port: u16) -> String {
@@ -426,5 +435,37 @@ impl RouteRacer {
                 candidates.len()
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_virtual_bridge_interface_name;
+
+    #[test]
+    fn recognizes_windows_virtual_adapters() {
+        for name in [
+            "vEthernet (WSL)",
+            "vEthernet (Default Switch)",
+            "VMware Network Adapter VMnet8",
+            "VirtualBox Host-Only Network",
+            "Hyper-V Virtual Ethernet Adapter #2",
+            "Local Area Connection* 10",
+            "Teredo Tunneling Pseudo-Interface",
+            "ZeroTier One [8056c2e21c000001]",
+            "Loopback Pseudo-Interface 1",
+        ] {
+            assert!(
+                is_virtual_bridge_interface_name(name),
+                "expected '{name}' to be classified as a virtual adapter"
+            );
+        }
+
+        for name in ["Ethernet", "Ethernet 2", "Wi-Fi", "enp3s0", "wlan0"] {
+            assert!(
+                !is_virtual_bridge_interface_name(name),
+                "expected '{name}' to be treated as a real interface"
+            );
+        }
     }
 }

@@ -1123,7 +1123,7 @@ export function ReaderShell({
                           }}
                           onError={() =>
                             setMediaLoadError(
-                              "Browser HTML5 video could not decode this container/codec (e.g., MKV/HEVC). Embedded libmpv arrives in Milestone 10; range streaming & playback resume remain ready.",
+                              "HTML5 video playback could not decode this container or codec (e.g., MKV, HEVC, or AC-3). Try an MP4/WebM file, or open this video in the Watch tab with libmpv enabled.",
                             )
                           }
                         />

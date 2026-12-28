@@ -67,6 +67,7 @@ pub fn bind_dual_stack_listener(
     let dual_stack_attempt = || -> Result<(TcpListener, SocketAddr), String> {
         let sock = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))
             .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
         let _ = sock.set_reuse_address(true);
         sock.set_only_v6(false).map_err(|e| e.to_string())?;
         let bind_sa = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
@@ -85,6 +86,7 @@ pub fn bind_dual_stack_listener(
 
     let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))
         .map_err(|e| format!("Failed creating IPv4 socket: {e}"))?;
+    #[cfg(unix)]
     let _ = sock.set_reuse_address(true);
     let bind_sa = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     sock.bind(&bind_sa.into())

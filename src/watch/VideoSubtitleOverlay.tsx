@@ -275,6 +275,7 @@ export function VideoSubtitleOverlay({
     return (
       <div
         ref={overlayRef}
+        lang="ja"
         data-testid="video-subtitle-primary"
         data-subtitle-overlay="true"
         data-obscure-mode={prefs.primaryObscure}

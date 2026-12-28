@@ -83,7 +83,7 @@ impl CoverStore {
                 .dir
                 .join(format!(".tmp-{}-{}.{ext}", sha_hex, Uuid::new_v4()));
             std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, &target)?;
+            crate::fs_utils::rename_with_retry(&tmp, &target)?;
         }
 
         Ok(sha_hex)

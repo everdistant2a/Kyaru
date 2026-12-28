@@ -421,7 +421,7 @@ impl MediaAssetStore {
                 .dir
                 .join(format!(".tmp-{}-{}.{ext}", sha_hex, Uuid::new_v4()));
             std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, &target)?;
+            crate::fs_utils::rename_with_retry(&tmp, &target)?;
         }
 
         Ok((
@@ -481,7 +481,7 @@ impl MediaAssetStore {
         if target.exists() {
             let _ = std::fs::remove_file(temp_path);
         } else {
-            std::fs::rename(temp_path, &target)?;
+            crate::fs_utils::rename_with_retry(temp_path, &target)?;
         }
 
         Ok((
@@ -618,13 +618,24 @@ pub fn parse_managed_uri(uri: &str) -> Option<(String, String)> {
 pub fn infer_asset_kind_and_mime(
     name_or_path_or_url: &str,
 ) -> Option<(MediaAssetKind, &'static str, &'static str)> {
-    let cleaned = name_or_path_or_url
-        .split('?')
-        .next()
-        .unwrap_or(name_or_path_or_url)
-        .split('#')
-        .next()
-        .unwrap_or(name_or_path_or_url);
+    let trimmed_start = name_or_path_or_url.trim_start();
+    let is_http_url = trimmed_start
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed_start
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    let cleaned = if is_http_url {
+        name_or_path_or_url
+            .split('?')
+            .next()
+            .unwrap_or(name_or_path_or_url)
+            .split('#')
+            .next()
+            .unwrap_or(name_or_path_or_url)
+    } else {
+        name_or_path_or_url
+    };
     let ext = Path::new(cleaned)
         .extension()
         .and_then(|e| e.to_str())
@@ -938,7 +949,7 @@ pub fn validate_local_media_file(raw_path: &str) -> Result<(PathBuf, u64), DbErr
         ));
     }
     let path = Path::new(trimmed);
-    let canonical = std::fs::canonicalize(path).map_err(|e| {
+    let canonical = crate::fs_utils::canonicalize_clean(path).map_err(|e| {
         DbError::Validation(format!(
             "Cannot access media file '{}': {e}",
             path.display()
@@ -1810,7 +1821,7 @@ pub async fn relink_work_assets_in_folder(
     let need_hashes = targets.iter().any(|t| t.unit.media_asset_sha256.is_some());
     let (canonical_folder, mut candidates) = tokio::task::spawn_blocking(move || {
         let folder = PathBuf::from(&trimmed_folder);
-        let canonical = std::fs::canonicalize(&folder).map_err(|e| {
+        let canonical = crate::fs_utils::canonicalize_clean(&folder).map_err(|e| {
             DbError::Validation(format!("Cannot access folder '{}': {e}", folder.display()))
         })?;
         if !canonical.is_dir() {
@@ -1824,7 +1835,7 @@ pub async fn relink_work_assets_in_folder(
         collect_candidate_files_recursive(&canonical, 0, &mut paths)?;
         let mut out = Vec::with_capacity(paths.len());
         for p in paths {
-            let canon = std::fs::canonicalize(&p)?;
+            let canon = crate::fs_utils::canonicalize_clean(&p)?;
             let meta = std::fs::metadata(&canon)?;
             let file_name = canon
                 .file_name()
@@ -4547,6 +4558,26 @@ mod tests {
         assert_eq!(
             item.units[1].cover_blob_sha256.as_deref(),
             Some("2".repeat(64).as_str())
+        );
+    }
+
+    #[test]
+    fn infer_asset_kind_and_mime_handles_windows_verbatim_and_drive_paths() {
+        assert_eq!(
+            infer_asset_kind_and_mime(r"\\?\C:\Anime\ep01.mkv"),
+            Some((MediaAssetKind::Video, "mkv", "video/x-matroska"))
+        );
+        assert_eq!(
+            infer_asset_kind_and_mime(r"C:\Books\vol1.epub"),
+            Some((MediaAssetKind::Epub, "epub", "application/epub+zip"))
+        );
+        assert_eq!(
+            infer_asset_kind_and_mime(r"\\?\UNC\server\share\manga.cbz"),
+            Some((MediaAssetKind::Manga, "cbz", "application/vnd.comicbook+zip"))
+        );
+        assert_eq!(
+            infer_asset_kind_and_mime("https://cdn.example.com/media/ep01.mp4?token=abc#t=10"),
+            Some((MediaAssetKind::Video, "mp4", "video/mp4"))
         );
     }
 }

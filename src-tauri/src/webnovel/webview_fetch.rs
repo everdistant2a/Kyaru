@@ -187,7 +187,8 @@ mod desktop_impl {
                 .allow_headers([
                     header::CONTENT_TYPE,
                     HeaderName::from_static(BRIDGE_TOKEN_HEADER),
-                ]);
+                ])
+                .allow_private_network(true);
 
             let router = Router::new()
                 .route("/ready", post(bridge_ready))

@@ -209,7 +209,8 @@ pub fn extract_mkv_subtitle_path(
     track_selector: usize,
 ) -> Result<ExtractedMkvSubtitle, DbError> {
     let meta = std::fs::metadata(path)?;
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical =
+        crate::fs_utils::canonicalize_clean(path).unwrap_or_else(|_| path.to_path_buf());
     let mtime_ms = meta
         .modified()
         .ok()

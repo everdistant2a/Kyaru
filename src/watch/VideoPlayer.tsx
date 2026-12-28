@@ -533,6 +533,7 @@ export function VideoPlayer({
 
   const {
     backend,
+    capabilities,
     loading: loadingStream,
     error: streamError,
     streamUrl,
@@ -576,6 +577,14 @@ export function VideoPlayer({
     captureFrame,
     html5Handlers,
   } = engine;
+
+  const [html5PlaybackError, setHtml5PlaybackError] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    setHtml5PlaybackError(null);
+  }, [unit.uid, streamUrl, backend]);
 
   isPlayingRef.current = isPlaying;
   eofReachedRef.current = eofReached;
@@ -2190,7 +2199,12 @@ export function VideoPlayer({
       } else if (e.key === "]" && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleStepSpeed(0.1);
-      } else if (lower === "f" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      } else if (
+        (lower === "f" || e.key === "F11") &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey
+      ) {
         e.preventDefault();
         void toggleFullscreen();
       } else if (e.key === "Escape" && lookupContext) {
@@ -2602,6 +2616,13 @@ export function VideoPlayer({
               )}
               <span
                 data-testid="video-backend-badge"
+                title={
+                  backend === "libmpv"
+                    ? "Native libmpv GPU renderer active"
+                    : capabilities?.fallbackReason
+                      ? `HTML5 fallback active: ${capabilities.fallbackReason}`
+                      : "HTML5 video renderer active"
+                }
                 className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2 py-0.5 font-mono text-[10px]"
               >
                 {backend === "libmpv" ? "libmpv" : "HTML5"}
@@ -3616,15 +3637,30 @@ export function VideoPlayer({
                     src={streamUrl}
                     crossOrigin="anonymous"
                     playsInline
-                    onLoadedMetadata={(e) =>
-                      html5Handlers.onLoadedMetadata(e.currentTarget)
-                    }
-                    onPlay={() => html5Handlers.onPlay()}
+                    onLoadedMetadata={(e) => {
+                      setHtml5PlaybackError(null);
+                      html5Handlers.onLoadedMetadata(e.currentTarget);
+                    }}
+                    onPlay={() => {
+                      setHtml5PlaybackError(null);
+                      html5Handlers.onPlay();
+                    }}
                     onPause={(e) => html5Handlers.onPause(e.currentTarget)}
                     onTimeUpdate={(e) =>
                       html5Handlers.onTimeUpdate(e.currentTarget)
                     }
                     onEnded={() => html5Handlers.onEnded()}
+                    onError={(e) => {
+                      const code = e.currentTarget.error?.code;
+                      const base =
+                        code === 4
+                          ? "HTML5 video cannot decode this container or codec (e.g., MKV, HEVC/H.265, or AC-3 audio)."
+                          : "HTML5 video playback failed. This container or codec (e.g., MKV, HEVC, or AC-3) may not be supported by the browser/WebView.";
+                      const fallbackDetail = capabilities?.fallbackReason
+                        ? ` Native libmpv is inactive: ${capabilities.fallbackReason}.`
+                        : "";
+                      setHtml5PlaybackError(`${base}${fallbackDetail}`);
+                    }}
                     onClick={handleStageMouseClick}
                     style={{
                       filter:
@@ -3641,6 +3677,30 @@ export function VideoPlayer({
                     No video stream bound for this episode.
                   </div>
                 ) : null}
+
+                {backend !== "libmpv" && html5PlaybackError && (
+                  <div
+                    role="alert"
+                    data-testid="video-html5-error-banner"
+                    className="absolute inset-x-4 top-4 z-30 mx-auto flex max-w-lg items-start gap-2.5 rounded-2xl border border-rose-500/45 bg-black/85 px-4 py-3 text-xs text-rose-200 shadow-xl backdrop-blur-md"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span className="flex-1 leading-relaxed">
+                      {html5PlaybackError}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHtml5PlaybackError(null);
+                      }}
+                      aria-label="Dismiss playback error"
+                      className="rounded-full p-1 text-rose-200/80 transition hover:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Calm minimal Audio-Only Stage */}
                 {audioOnlyActive && (
