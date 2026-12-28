@@ -662,7 +662,6 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TARGET_DIR: C:\t
-      LINDERA_BUILD_DICTIONARY_CACHE_DIR: ${{ runner.temp }}\lindera-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -707,6 +706,8 @@ jobs:
 
       - name: Verify Rust and TypeScript on Windows
         shell: pwsh
+        env:
+          LINDERA_BUILD_DICTIONARY_CACHE_DIR: ${{ runner.temp }}\lindera-cache
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -717,6 +718,7 @@ jobs:
       - name: Build Windows NSIS installer and Portable ZIP
         shell: pwsh
         env:
+          LINDERA_BUILD_DICTIONARY_CACHE_DIR: ${{ runner.temp }}\lindera-cache
           KYARU_GOOGLE_CLIENT_ID: ${{ secrets.KYARU_GOOGLE_CLIENT_ID }}
           KYARU_GOOGLE_CLIENT_SECRET: ${{ secrets.KYARU_GOOGLE_CLIENT_SECRET }}
           HOSHI_GOOGLE_CLIENT_ID: ${{ secrets.HOSHI_GOOGLE_CLIENT_ID }}
