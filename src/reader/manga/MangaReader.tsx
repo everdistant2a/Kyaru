@@ -1052,6 +1052,46 @@ export function MangaReader({
                     workUid,
                     unitUid: unit.uid,
                     sourceTitle: manifest?.title || unit.title,
+                    mediaKind: "manga",
+                    captureScreenshot: async () => {
+                      const pageUrl = manifest?.pages[currentPageIndex]?.imageUrl;
+                      if (!pageUrl) return null;
+                      try {
+                        const resp = await fetch(pageUrl);
+                        if (!resp.ok) return null;
+                        const blob = await resp.blob();
+                        if (
+                          typeof createImageBitmap === "function" &&
+                          typeof document !== "undefined"
+                        ) {
+                          const bmp = await createImageBitmap(blob);
+                          const maxDim = 1080;
+                          const scale = Math.min(
+                            1,
+                            maxDim / Math.max(bmp.width, bmp.height, 1),
+                          );
+                          const canvas = document.createElement("canvas");
+                          canvas.width = Math.max(1, Math.round(bmp.width * scale));
+                          canvas.height = Math.max(1, Math.round(bmp.height * scale));
+                          const ctx = canvas.getContext("2d");
+                          if (ctx) {
+                            ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+                            bmp.close();
+                            return canvas.toDataURL("image/webp", 0.85);
+                          }
+                          bmp.close();
+                        }
+                        return await new Promise<string | null>((resolve) => {
+                          const reader = new FileReader();
+                          reader.onload = () =>
+                            resolve(typeof reader.result === "string" ? reader.result : null);
+                          reader.onerror = () => resolve(null);
+                          reader.readAsDataURL(blob);
+                        });
+                      } catch {
+                        return null;
+                      }
+                    },
                   }}
                   onClose={dismissLookup}
                 />

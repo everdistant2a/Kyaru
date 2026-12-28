@@ -432,6 +432,7 @@ pub fn build_router_with_connect(
             .route("/api/v1/covers/preview", post(preview_cover))
             .route("/api/v1/nlp/backfill", post(run_nlp_backfill_handler))
             .route("/api/v1/anki/sync", post(sync_anki_mirror_handler))
+            .route("/api/v1/anki/inspect", post(inspect_anki_connect_handler))
             .route("/api/v1/sentences/cleanup/preview", post(preview_sentence_cleanup_handler))
             .route("/api/v1/sentences/bulk", post(bulk_modify_sentences_handler))
             .route("/api/v1/sentences/export", post(export_sentences_handler))
@@ -1640,6 +1641,7 @@ const SAFE_ANKI_ACTIONS: &[&str] = &[
     "canAddNotes",
     "canAddNotesWithErrorDetail",
     "addNote",
+    "addTags",
     "storeMediaFile",
     "updateNoteFields",
     "guiBrowse",
@@ -1647,11 +1649,15 @@ const SAFE_ANKI_ACTIONS: &[&str] = &[
 
 async fn anki_proxy(
     State(state): State<AppState>,
-    Json(body): Json<serde_json::Value>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
-    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     if state.scope == ApiScope::Automation
-        && !SAFE_ANKI_ACTIONS.contains(&action)
+        && !SAFE_ANKI_ACTIONS.contains(&action.as_str())
         && !crate::hachidori::is_safe_anki_action_payload(&body)
     {
         return Ok((
@@ -1664,6 +1670,12 @@ async fn anki_proxy(
     }
     let anki_cfg = state.db.read(crate::anki::AnkiSyncConfig::load).await?;
     let endpoint = crate::anki::validate_anki_endpoint(&anki_cfg.endpoint)?;
+    if !anki_cfg.api_key.trim().is_empty() {
+        if let Some(obj) = body.as_object_mut() {
+            obj.entry("key".to_string())
+                .or_insert_with(|| serde_json::Value::String(anki_cfg.api_key.trim().to_string()));
+        }
+    }
     let payload_str = serde_json::to_string(&body)
         .map_err(|e| DbError::Validation(format!("Invalid JSON payload: {e}")))?;
     let resp = state
@@ -1925,6 +1937,15 @@ async fn sync_anki_mirror_handler(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, ApiError> {
     let res = crate::anki::sync_anki_mirror(&state.db, &state.http_client).await?;
+    Ok(Json(res))
+}
+
+async fn inspect_anki_connect_handler(
+    State(state): State<AppState>,
+    body: Option<Json<crate::anki::AnkiConnectInspectInput>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let input = body.map(|Json(v)| v);
+    let res = crate::anki::inspect_anki_connect(&state.db, &state.http_client, input).await?;
     Ok(Json(res))
 }
 

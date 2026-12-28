@@ -144,6 +144,7 @@ export function createAutoWebServices(options?: {
     getAnkiConfig: () => resolveBackend().then((s) => s.getAnkiConfig()),
     updateAnkiConfig: (input) => resolveBackend().then((s) => s.updateAnkiConfig(input)),
     syncAnkiMirror: () => resolveBackend().then((s) => s.syncAnkiMirror()),
+    inspectAnkiConnect: (input) => resolveBackend().then((s) => s.inspectAnkiConnect(input)),
     listGoals: () => resolveBackend().then((s) => s.listGoals()),
     createGoal: (input) => resolveBackend().then((s) => s.createGoal(input)),
     updateGoal: (uid, input) => resolveBackend().then((s) => s.updateGoal(uid, input)),

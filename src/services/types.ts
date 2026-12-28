@@ -644,6 +644,7 @@ export interface AppServices {
   getAnkiConfig(): Promise<AnkiSyncConfig>;
   updateAnkiConfig(input: AnkiSyncConfig): Promise<AnkiSyncConfig>;
   syncAnkiMirror(): Promise<AnkiSyncResult>;
+  inspectAnkiConnect(input?: AnkiConnectInspectInput): Promise<AnkiConnectInspectResult>;
   listGoals(): Promise<GoalWithProgress[]>;
   createGoal(input: GoalInput): Promise<GoalWithProgress[]>;
   updateGoal(uid: string, input: GoalInput): Promise<GoalWithProgress[]>;
@@ -1640,6 +1641,7 @@ export interface NlpBackfillResult {
 export interface AnkiSyncConfig {
   enabled: boolean;
   endpoint: string;
+  apiKey?: string;
   deckFilter: string;
   wordFields: string[];
   sentenceFields: string[];
@@ -1652,6 +1654,19 @@ export interface AnkiSyncResult {
   reviewsSynced: number;
   wordsLinked: number;
   syncedAtMs: number;
+}
+
+export interface AnkiConnectInspectInput {
+  endpoint?: string | null;
+  apiKey?: string | null;
+}
+
+export interface AnkiConnectInspectResult {
+  connected: boolean;
+  version: number;
+  decks: string[];
+  models: string[];
+  modelFields: Record<string, string[]>;
 }
 
 export type GoalMetricType =
@@ -2471,6 +2486,7 @@ export interface DictionaryMineInput {
   sentenceField?: string | null;
   deckName?: string | null;
   modelName?: string | null;
+  mediaKind?: MiningMediaKind | null;
 }
 
 export interface DictionaryMineResult {
@@ -2995,6 +3011,30 @@ export interface AnnotateSubtitleCuesResponse {
 
 export type CueAudioFormat = "mp3" | "opus";
 export type ScreenshotMode = "webp" | "animated_avif";
+export type MiningMediaKind = "novel" | "manga" | "video";
+export type MediaScreenshotMode = "off" | "webp" | "animated_avif" | "cover";
+export type FieldWritePolicy = "skip_if_filled" | "overwrite" | "append";
+
+export interface MiningFieldPolicy {
+  enabled: boolean;
+  mode: FieldWritePolicy;
+}
+
+export interface MediaMiningOverride {
+  deckName?: string | null;
+  modelName?: string | null;
+  screenshotMode?: MediaScreenshotMode | null;
+  audioEnabled?: boolean | null;
+  audioFormat?: CueAudioFormat | null;
+  picturePolicy?: MiningFieldPolicy | null;
+  sentenceAudioPolicy?: MiningFieldPolicy | null;
+  sentencePolicy?: MiningFieldPolicy | null;
+  sourcePolicy?: MiningFieldPolicy | null;
+  previousSentencePolicy?: MiningFieldPolicy | null;
+  addWorkTag?: boolean | null;
+  extraTags?: string[] | null;
+  openInAnkiBrowserAfterMine?: boolean | null;
+}
 
 export interface WatchMiningSettings {
   audioPadStartMs: number;
@@ -3007,6 +3047,20 @@ export interface WatchMiningSettings {
   pictureField: string | null;
   sentenceAudioField: string | null;
   sentenceField: string | null;
+  sourceField?: string | null;
+  previousSentenceField?: string | null;
+  previousPictureField?: string | null;
+  picturePolicy?: MiningFieldPolicy;
+  sentenceAudioPolicy?: MiningFieldPolicy;
+  sentencePolicy?: MiningFieldPolicy;
+  sourcePolicy?: MiningFieldPolicy;
+  previousSentencePolicy?: MiningFieldPolicy;
+  previousPicturePolicy?: MiningFieldPolicy;
+  addWorkTag?: boolean;
+  parentTag?: string;
+  customTags?: string[];
+  openInAnkiBrowserAfterMine?: boolean;
+  mediaProfiles?: Partial<Record<MiningMediaKind, MediaMiningOverride>>;
   updateLastCardOverwrite: boolean;
 }
 
@@ -3030,6 +3084,11 @@ export interface UpdateLastAnkiCardInput {
   pictureField?: string | null;
   sentenceAudioField?: string | null;
   sentenceField?: string | null;
+  sourceField?: string | null;
+  previousSentence?: string | null;
+  previousScreenshotDataUrl?: string | null;
+  previousScreenshotFilename?: string | null;
+  mediaKind?: MiningMediaKind | null;
 }
 
 export interface UpdateLastAnkiCardResult {

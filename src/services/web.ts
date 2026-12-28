@@ -413,6 +413,12 @@ export function createWebServices(baseUrl = ""): AppServices {
     syncAnkiMirror() {
       return requestJson(api("/anki/sync"), { method: "POST" });
     },
+    inspectAnkiConnect(input) {
+      return requestJson(api("/anki/inspect"), {
+        method: "POST",
+        body: JSON.stringify(input ?? {}),
+      });
+    },
     listGoals() {
       return requestJson(api("/goals"));
     },

@@ -17,6 +17,8 @@ const ANKI_CONFIG_KEY: &str = "anki_sync_config";
 pub struct AnkiSyncConfig {
     pub enabled: bool,
     pub endpoint: String,
+    #[serde(default)]
+    pub api_key: String,
     pub deck_filter: String,
     pub word_fields: Vec<String>,
     pub sentence_fields: Vec<String>,
@@ -29,6 +31,7 @@ impl Default for AnkiSyncConfig {
         Self {
             enabled: false,
             endpoint: "http://127.0.0.1:8765".to_string(),
+            api_key: String::new(),
             deck_filter: String::new(),
             word_fields: vec![
                 "Word".to_string(),
@@ -110,6 +113,7 @@ impl AnkiSyncConfig {
     pub fn save(&self, conn: &Connection, device_id: &str) -> Result<(), DbError> {
         let mut normalized = self.clone();
         normalized.endpoint = validate_anki_endpoint(&self.endpoint)?;
+        normalized.api_key = self.api_key.trim().to_string();
         let json_str = serde_json::to_string(&normalized)
             .map_err(|e| DbError::Validation(format!("Failed to serialize anki_sync_config: {e}")))?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -368,17 +372,42 @@ pub fn apply_anki_mirror_batch_conn(
     })
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiConnectInspectInput {
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiConnectInspectResult {
+    pub connected: bool,
+    pub version: i64,
+    pub decks: Vec<String>,
+    pub models: Vec<String>,
+    pub model_fields: BTreeMap<String, Vec<String>>,
+}
+
 async fn anki_rpc(
     client: &reqwest::Client,
     endpoint: &str,
+    api_key: Option<&str>,
     action: &str,
     params_val: Value,
 ) -> Result<Value, DbError> {
-    let payload = json!({
+    let mut payload = json!({
         "action": action,
         "version": 6,
         "params": params_val,
     });
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("key".to_string(), Value::String(key.to_string()));
+        }
+    }
     let body_str = serde_json::to_string(&payload)
         .map_err(|e| DbError::Validation(format!("Failed to serialize AnkiConnect payload: {e}")))?;
     let resp = client
@@ -404,19 +433,100 @@ async fn anki_rpc(
     Ok(val.get("result").cloned().unwrap_or(Value::Null))
 }
 
+/// Tests AnkiConnect connectivity and fetches available decks, note types, and per-model fields.
+pub async fn inspect_anki_connect(
+    db: &DbHandle,
+    client: &reqwest::Client,
+    input: Option<AnkiConnectInspectInput>,
+) -> Result<AnkiConnectInspectResult, DbError> {
+    let saved = db.read(AnkiSyncConfig::load).await?;
+    let raw_endpoint = input
+        .as_ref()
+        .and_then(|i| i.endpoint.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&saved.endpoint);
+    let endpoint = validate_anki_endpoint(raw_endpoint)?;
+    let api_key = input
+        .as_ref()
+        .and_then(|i| i.api_key.as_deref())
+        .map(str::trim)
+        .unwrap_or_else(|| saved.api_key.trim());
+    let api_key_opt = (!api_key.is_empty()).then_some(api_key);
+
+    let version = anki_rpc(client, &endpoint, api_key_opt, "version", json!({}))
+        .await?
+        .as_i64()
+        .unwrap_or(6);
+
+    let mut decks: Vec<String> = anki_rpc(client, &endpoint, api_key_opt, "deckNames", json!({}))
+        .await?
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    decks.sort();
+
+    let mut models: Vec<String> = anki_rpc(client, &endpoint, api_key_opt, "modelNames", json!({}))
+        .await?
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    models.sort();
+
+    let mut model_fields = BTreeMap::new();
+    for model_name in models.iter().take(48) {
+        if let Ok(fields_val) = anki_rpc(
+            client,
+            &endpoint,
+            api_key_opt,
+            "modelFieldNames",
+            json!({ "modelName": model_name }),
+        )
+        .await
+        {
+            let fields: Vec<String> = fields_val
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            model_fields.insert(model_name.clone(), fields);
+        }
+    }
+
+    Ok(AnkiConnectInspectResult {
+        connected: true,
+        version,
+        decks,
+        models,
+        model_fields,
+    })
+}
+
 pub async fn sync_anki_mirror(
     db: &DbHandle,
     client: &reqwest::Client,
 ) -> Result<AnkiSyncResult, DbError> {
     let mut cfg = db.read(AnkiSyncConfig::load).await?;
     cfg.endpoint = validate_anki_endpoint(&cfg.endpoint)?;
+    let api_key = (!cfg.api_key.trim().is_empty()).then_some(cfg.api_key.trim());
     let query = if cfg.deck_filter.trim().is_empty() {
         "deck:*".to_string()
     } else {
         format!("deck:\"{}\"", cfg.deck_filter.trim())
     };
 
-    let note_ids_val = anki_rpc(client, &cfg.endpoint, "findNotes", json!({ "query": query })).await?;
+    let note_ids_val = anki_rpc(client, &cfg.endpoint, api_key, "findNotes", json!({ "query": query })).await?;
     let note_ids: Vec<i64> = note_ids_val
         .as_array()
         .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
@@ -424,7 +534,7 @@ pub async fn sync_anki_mirror(
 
     let mut notes = Vec::with_capacity(note_ids.len());
     for chunk in note_ids.chunks(500) {
-        let info = anki_rpc(client, &cfg.endpoint, "notesInfo", json!({ "notes": chunk })).await?;
+        let info = anki_rpc(client, &cfg.endpoint, api_key, "notesInfo", json!({ "notes": chunk })).await?;
         if let Some(arr) = info.as_array() {
             for item in arr {
                 let Some(note_id) = item.get("noteId").and_then(|v| v.as_i64()) else {
@@ -464,7 +574,7 @@ pub async fn sync_anki_mirror(
         }
     }
 
-    let card_ids_val = anki_rpc(client, &cfg.endpoint, "findCards", json!({ "query": query })).await?;
+    let card_ids_val = anki_rpc(client, &cfg.endpoint, api_key, "findCards", json!({ "query": query })).await?;
     let card_ids: Vec<i64> = card_ids_val
         .as_array()
         .map(|arr| arr.iter().filter_map(|v| v.as_i64()).collect())
@@ -473,7 +583,7 @@ pub async fn sync_anki_mirror(
     let mut cards = Vec::with_capacity(card_ids.len());
     let mut card_to_note = std::collections::HashMap::with_capacity(card_ids.len());
     for chunk in card_ids.chunks(500) {
-        let info = anki_rpc(client, &cfg.endpoint, "cardsInfo", json!({ "cards": chunk })).await?;
+        let info = anki_rpc(client, &cfg.endpoint, api_key, "cardsInfo", json!({ "cards": chunk })).await?;
         if let Some(arr) = info.as_array() {
             for item in arr {
                 let Some(card_id) = item.get("cardId").and_then(|v| v.as_i64()) else {
@@ -507,6 +617,7 @@ pub async fn sync_anki_mirror(
         let rev_res = anki_rpc(
             client,
             &cfg.endpoint,
+            api_key,
             "getReviewsOfCards",
             json!({ "cards": chunk }),
         )

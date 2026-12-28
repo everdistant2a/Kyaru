@@ -610,6 +610,19 @@ pub async fn sync_anki_mirror_cmd(
 }
 
 #[tauri::command]
+pub async fn inspect_anki_connect_cmd(
+    db: State<'_, DbHandle>,
+    input: Option<crate::anki::AnkiConnectInspectInput>,
+) -> Result<crate::anki::AnkiConnectInspectResult, DbError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default();
+    crate::anki::inspect_anki_connect(db.inner(), &client, input).await
+}
+
+#[tauri::command]
 pub async fn list_goals_cmd(
     db: State<'_, DbHandle>,
 ) -> Result<Vec<crate::goals::GoalWithProgress>, DbError> {

@@ -1993,6 +1993,7 @@ export function HoshiEpubReader({
                     workUid,
                     unitUid: unit.uid,
                     sourceTitle: manifest?.title || unit.title,
+                    mediaKind: "novel",
                   }}
                   onClose={dismissLookup}
                 />

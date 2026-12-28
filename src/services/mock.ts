@@ -4028,6 +4028,43 @@ export function createMockServices(): AppServices {
       };
     },
 
+    async inspectAnkiConnect() {
+      return {
+        connected: true,
+        version: 6,
+        decks: ["Default", "Japanese::Mining", "Japanese::Reading"],
+        models: ["Lapis", "Senren", "Basic"],
+        modelFields: {
+          Lapis: [
+            "Expression",
+            "ExpressionFurigana",
+            "ExpressionReading",
+            "ExpressionAudio",
+            "SelectionText",
+            "MainDefinition",
+            "Sentence",
+            "SentenceFurigana",
+            "SentenceAudio",
+            "Picture",
+            "Glossary",
+            "MiscInfo",
+            "PreviousSentence",
+          ],
+          Senren: [
+            "word",
+            "reading",
+            "sentence",
+            "sentenceAudio",
+            "picture",
+            "glossary",
+            "miscInfo",
+            "previousSentence",
+          ],
+          Basic: ["Front", "Back"],
+        },
+      };
+    },
+
     async listGoals(): Promise<GoalWithProgress[]> {
       return computeGoalsWithProgress();
     },

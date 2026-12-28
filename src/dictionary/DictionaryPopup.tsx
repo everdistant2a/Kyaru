@@ -27,8 +27,11 @@ export interface DictionaryPopupContext {
   workUid?: string;
   unitUid?: string;
   sourceTitle?: string;
+  mediaKind?: "novel" | "manga" | "video";
   screenshotDataUrl?: string;
   screenshotFilename?: string;
+  /** Optional lazy screenshot capture (e.g. current manga page) invoked only on Mine. */
+  captureScreenshot?: () => Promise<string | null>;
   audioDataUrl?: string;
   audioFilename?: string;
   pictureField?: string;
@@ -292,6 +295,14 @@ export function DictionaryPopup({
       const pitchStr = entry.pitchAccents
         .map((p) => `${p.dictionary}: ${formatPitchBadge(p.positions)}`)
         .join(" / ");
+      let screenshotDataUrl = context.screenshotDataUrl || null;
+      if (!screenshotDataUrl && context.captureScreenshot) {
+        try {
+          screenshotDataUrl = await context.captureScreenshot();
+        } catch {
+          screenshotDataUrl = null;
+        }
+      }
       const mined = await services.mineDictionaryEntry({
         headword: entry.headword,
         reading: entry.reading || null,
@@ -301,13 +312,14 @@ export function DictionaryPopup({
         workUid: context.workUid || null,
         unitUid: context.unitUid || null,
         sourceTitle: context.sourceTitle || null,
-        screenshotDataUrl: context.screenshotDataUrl || null,
+        screenshotDataUrl,
         screenshotFilename: context.screenshotFilename || null,
         audioDataUrl: context.audioDataUrl || null,
         audioFilename: context.audioFilename || null,
         pictureField: context.pictureField || null,
         sentenceAudioField: context.sentenceAudioField || null,
         sentenceField: context.sentenceField || null,
+        mediaKind: context.mediaKind ?? null,
       });
       setMinedMap((prev) => ({ ...prev, [idx]: mined }));
     } catch (err) {

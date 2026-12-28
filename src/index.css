@@ -139,6 +139,53 @@
   color: #fecdd3 !important;
 }
 
+/* Light mode: ensure confirmation/success messages and badges have high contrast */
+[data-theme="kyaru-light"] .text-emerald-100,
+[data-theme="kyaru-light"] .text-emerald-200,
+[data-theme="kyaru-light"] .text-emerald-300,
+[data-theme="kyaru-light"] .text-emerald-400,
+[data-theme="kyaru-light"] [class*="text-emerald-100/"],
+[data-theme="kyaru-light"] [class*="text-emerald-200/"],
+[data-theme="kyaru-light"] [class*="text-emerald-300/"],
+[data-theme="kyaru-light"] [class*="text-emerald-400/"],
+[data-theme="kyaru-light"] .text-green-100,
+[data-theme="kyaru-light"] .text-green-200,
+[data-theme="kyaru-light"] .text-green-300,
+[data-theme="kyaru-light"] .text-green-400,
+[data-theme="kyaru-light"] [class*="text-green-100/"],
+[data-theme="kyaru-light"] [class*="text-green-200/"],
+[data-theme="kyaru-light"] [class*="text-green-300/"],
+[data-theme="kyaru-light"] [class*="text-green-400/"],
+[data-theme="kyaru-light"] .text-teal-100,
+[data-theme="kyaru-light"] .text-teal-200,
+[data-theme="kyaru-light"] .text-teal-300,
+[data-theme="kyaru-light"] .text-teal-400,
+[data-theme="kyaru-light"] .text-lime-100,
+[data-theme="kyaru-light"] .text-lime-200,
+[data-theme="kyaru-light"] .text-lime-300,
+[data-theme="kyaru-light"] .text-lime-400 {
+  color: color-mix(in srgb, var(--m3-success) 78%, #072214) !important;
+}
+
+/* Light mode: ensure info/status blue & cyan text has high contrast */
+[data-theme="kyaru-light"] .text-sky-100,
+[data-theme="kyaru-light"] .text-sky-200,
+[data-theme="kyaru-light"] .text-sky-300,
+[data-theme="kyaru-light"] .text-sky-400,
+[data-theme="kyaru-light"] [class*="text-sky-200/"],
+[data-theme="kyaru-light"] [class*="text-sky-300/"],
+[data-theme="kyaru-light"] [class*="text-sky-400/"],
+[data-theme="kyaru-light"] .text-cyan-100,
+[data-theme="kyaru-light"] .text-cyan-200,
+[data-theme="kyaru-light"] .text-cyan-300,
+[data-theme="kyaru-light"] .text-cyan-400,
+[data-theme="kyaru-light"] .text-blue-100,
+[data-theme="kyaru-light"] .text-blue-200,
+[data-theme="kyaru-light"] .text-blue-300,
+[data-theme="kyaru-light"] .text-blue-400 {
+  color: #0369a1 !important;
+}
+
 * {
   box-sizing: border-box;
 }

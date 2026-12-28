@@ -394,6 +394,9 @@ export function createDesktopServices(): AppServices {
     syncAnkiMirror() {
       return invoke("sync_anki_mirror_cmd");
     },
+    inspectAnkiConnect(input) {
+      return invoke("inspect_anki_connect_cmd", { input: input ?? null });
+    },
     listGoals() {
       return invoke("list_goals_cmd");
     },

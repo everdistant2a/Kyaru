@@ -924,6 +924,7 @@ pub fn run() {
             commands::get_anki_config_cmd,
             commands::update_anki_config_cmd,
             commands::sync_anki_mirror_cmd,
+            commands::inspect_anki_connect_cmd,
             commands::list_goals_cmd,
             commands::create_goal_cmd,
             commands::update_goal_cmd,

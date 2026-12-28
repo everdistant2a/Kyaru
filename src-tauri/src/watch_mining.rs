@@ -1,7 +1,7 @@
 //! Watch player subtitle intelligence, SubMiner-style cue timing, persistent
 //! mining/audio settings, and safe `ffmpeg` cue audio / Animated AVIF helpers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -370,6 +370,226 @@ pub enum ScreenshotMode {
     AnimatedAvif,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldWritePolicy {
+    #[default]
+    SkipIfFilled,
+    Overwrite,
+    Append,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MiningFieldPolicy {
+    pub enabled: bool,
+    pub mode: FieldWritePolicy,
+}
+
+impl Default for MiningFieldPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: FieldWritePolicy::SkipIfFilled,
+        }
+    }
+}
+
+fn default_disabled_policy() -> MiningFieldPolicy {
+    MiningFieldPolicy {
+        enabled: false,
+        mode: FieldWritePolicy::SkipIfFilled,
+    }
+}
+
+const KEY_MINING_EXT_JSON: &str = "watch_mining_anki_ext_v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MiningMediaKind {
+    Novel,
+    Manga,
+    Video,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaScreenshotMode {
+    Off,
+    Webp,
+    AnimatedAvif,
+    Cover,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaMiningOverride {
+    #[serde(default)]
+    pub deck_name: Option<String>,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub screenshot_mode: Option<MediaScreenshotMode>,
+    #[serde(default)]
+    pub audio_enabled: Option<bool>,
+    #[serde(default)]
+    pub audio_format: Option<CueAudioFormat>,
+    #[serde(default)]
+    pub picture_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    pub sentence_audio_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    pub sentence_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    pub source_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    pub previous_sentence_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    pub add_work_tag: Option<bool>,
+    #[serde(default)]
+    pub extra_tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub open_in_anki_browser_after_mine: Option<bool>,
+}
+
+impl MediaMiningOverride {
+    pub fn sanitized(mut self, kind: MiningMediaKind) -> Self {
+        self.deck_name = clean_opt_field(self.deck_name.as_deref());
+        self.model_name = clean_opt_field(self.model_name.as_deref());
+        self.screenshot_mode = self.screenshot_mode.map(|m| match (kind, m) {
+            (MiningMediaKind::Novel, MediaScreenshotMode::AnimatedAvif | MediaScreenshotMode::Webp) => {
+                MediaScreenshotMode::Cover
+            }
+            (MiningMediaKind::Manga, MediaScreenshotMode::AnimatedAvif | MediaScreenshotMode::Cover) => {
+                MediaScreenshotMode::Webp
+            }
+            (MiningMediaKind::Video, MediaScreenshotMode::Cover) => MediaScreenshotMode::Webp,
+            (_, mode) => mode,
+        });
+        if kind != MiningMediaKind::Video {
+            self.audio_enabled = Some(false);
+            self.audio_format = None;
+        }
+        if let Some(tags) = self.extra_tags.take() {
+            let mut seen = HashSet::new();
+            let cleaned: Vec<String> = tags
+                .into_iter()
+                .map(|t| sanitize_anki_tag(&t))
+                .filter(|t| !t.is_empty() && seen.insert(t.to_ascii_lowercase()))
+                .collect();
+            self.extra_tags = Some(cleaned);
+        }
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.deck_name.is_none()
+            && self.model_name.is_none()
+            && self.screenshot_mode.is_none()
+            && self.audio_enabled.is_none()
+            && self.audio_format.is_none()
+            && self.picture_policy.is_none()
+            && self.sentence_audio_policy.is_none()
+            && self.sentence_policy.is_none()
+            && self.source_policy.is_none()
+            && self.previous_sentence_policy.is_none()
+            && self.add_work_tag.is_none()
+            && self.extra_tags.as_ref().is_none_or(|v| v.is_empty())
+            && self.open_in_anki_browser_after_mine.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMiningSettings {
+    pub deck_name: Option<String>,
+    pub model_name: Option<String>,
+    pub screenshot_mode: MediaScreenshotMode,
+    pub audio_enabled: bool,
+    pub audio_format: CueAudioFormat,
+    pub picture_field: Option<String>,
+    pub sentence_audio_field: Option<String>,
+    pub sentence_field: Option<String>,
+    pub source_field: Option<String>,
+    pub previous_sentence_field: Option<String>,
+    pub picture_policy: MiningFieldPolicy,
+    pub sentence_audio_policy: MiningFieldPolicy,
+    pub sentence_policy: MiningFieldPolicy,
+    pub source_policy: MiningFieldPolicy,
+    pub previous_sentence_policy: MiningFieldPolicy,
+    pub add_work_tag: bool,
+    pub parent_tag: String,
+    pub custom_tags: Vec<String>,
+    pub open_in_anki_browser_after_mine: bool,
+}
+
+impl ResolvedMiningSettings {
+    pub fn build_tags(&self, source_title: Option<&str>) -> Vec<String> {
+        let mut tags = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_unique = |raw: String| {
+            let clean = sanitize_anki_tag(&raw);
+            if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                tags.push(clean);
+            }
+        };
+        let parent = self.parent_tag.trim().trim_end_matches(':');
+        for custom in &self.custom_tags {
+            let clean = sanitize_anki_tag(custom);
+            if clean.is_empty() {
+                continue;
+            }
+            if !parent.is_empty() && !clean.contains("::") {
+                push_unique(format!("{parent}::{clean}"));
+            } else {
+                push_unique(clean);
+            }
+        }
+        if self.add_work_tag {
+            if let Some(title) = source_title.map(sanitize_anki_tag).filter(|s| !s.is_empty()) {
+                if !parent.is_empty() {
+                    push_unique(format!("{parent}::{title}"));
+                } else {
+                    push_unique(title);
+                }
+            }
+        }
+        tags
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WatchMiningExtendedPersisted {
+    #[serde(default)]
+    source_field: Option<String>,
+    #[serde(default)]
+    previous_sentence_field: Option<String>,
+    #[serde(default)]
+    previous_picture_field: Option<String>,
+    #[serde(default)]
+    picture_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    sentence_audio_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    sentence_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    source_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    previous_sentence_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    previous_picture_policy: Option<MiningFieldPolicy>,
+    #[serde(default)]
+    add_work_tag: bool,
+    #[serde(default)]
+    parent_tag: String,
+    #[serde(default)]
+    custom_tags: Vec<String>,
+    #[serde(default)]
+    open_in_anki_browser_after_mine: bool,
+    #[serde(default)]
+    media_profiles: BTreeMap<MiningMediaKind, MediaMiningOverride>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchMiningSettings {
@@ -386,6 +606,35 @@ pub struct WatchMiningSettings {
     pub sentence_audio_field: Option<String>,
     #[serde(default)]
     pub sentence_field: Option<String>,
+    #[serde(default)]
+    pub source_field: Option<String>,
+    #[serde(default)]
+    pub previous_sentence_field: Option<String>,
+    #[serde(default)]
+    pub previous_picture_field: Option<String>,
+    #[serde(default)]
+    pub picture_policy: MiningFieldPolicy,
+    #[serde(default)]
+    pub sentence_audio_policy: MiningFieldPolicy,
+    #[serde(default)]
+    pub sentence_policy: MiningFieldPolicy,
+    #[serde(default)]
+    pub source_policy: MiningFieldPolicy,
+    #[serde(default = "default_disabled_policy")]
+    pub previous_sentence_policy: MiningFieldPolicy,
+    #[serde(default = "default_disabled_policy")]
+    pub previous_picture_policy: MiningFieldPolicy,
+    #[serde(default)]
+    pub add_work_tag: bool,
+    #[serde(default)]
+    pub parent_tag: String,
+    #[serde(default)]
+    pub custom_tags: Vec<String>,
+    #[serde(default)]
+    pub open_in_anki_browser_after_mine: bool,
+    #[serde(default)]
+    pub media_profiles: BTreeMap<MiningMediaKind, MediaMiningOverride>,
+    #[serde(default)]
     pub update_last_card_overwrite: bool,
 }
 
@@ -402,6 +651,20 @@ impl Default for WatchMiningSettings {
             picture_field: None,
             sentence_audio_field: None,
             sentence_field: None,
+            source_field: None,
+            previous_sentence_field: None,
+            previous_picture_field: None,
+            picture_policy: MiningFieldPolicy::default(),
+            sentence_audio_policy: MiningFieldPolicy::default(),
+            sentence_policy: MiningFieldPolicy::default(),
+            source_policy: MiningFieldPolicy::default(),
+            previous_sentence_policy: default_disabled_policy(),
+            previous_picture_policy: default_disabled_policy(),
+            add_work_tag: false,
+            parent_tag: String::new(),
+            custom_tags: Vec::new(),
+            open_in_anki_browser_after_mine: false,
+            media_profiles: BTreeMap::new(),
             update_last_card_overwrite: false,
         }
     }
@@ -411,6 +674,26 @@ fn clean_opt_field(val: Option<&str>) -> Option<String> {
     val.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+/// Sanitizes an arbitrary string into a valid Anki tag segment (no whitespace).
+pub fn sanitize_anki_tag(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_us && !out.is_empty() {
+                out.push('_');
+                prev_us = true;
+            }
+        } else if ch == '"' || ch == '\'' || ch == ',' {
+            continue;
+        } else {
+            out.push(ch);
+            prev_us = false;
+        }
+    }
+    out.trim_matches('_').to_string()
 }
 
 impl WatchMiningSettings {
@@ -423,7 +706,125 @@ impl WatchMiningSettings {
         self.picture_field = clean_opt_field(self.picture_field.as_deref());
         self.sentence_audio_field = clean_opt_field(self.sentence_audio_field.as_deref());
         self.sentence_field = clean_opt_field(self.sentence_field.as_deref());
+        self.source_field = clean_opt_field(self.source_field.as_deref());
+        self.previous_sentence_field = clean_opt_field(self.previous_sentence_field.as_deref());
+        self.previous_picture_field = clean_opt_field(self.previous_picture_field.as_deref());
+        self.parent_tag = sanitize_anki_tag(&self.parent_tag)
+            .trim_end_matches(':')
+            .to_string();
+        let mut seen = HashSet::new();
+        self.custom_tags = self
+            .custom_tags
+            .into_iter()
+            .map(|t| sanitize_anki_tag(&t))
+            .filter(|t| !t.is_empty() && seen.insert(t.to_ascii_lowercase()))
+            .collect();
+        self.media_profiles = self
+            .media_profiles
+            .into_iter()
+            .map(|(kind, ov)| (kind, ov.sanitized(kind)))
+            .filter(|(_, ov)| !ov.is_empty())
+            .collect();
         self
+    }
+
+    /// Resolves effective Anki mining settings for a specific media kind by merging
+    /// global defaults with any per-media overrides and media-appropriate defaults.
+    pub fn resolve_for_media(&self, kind: Option<MiningMediaKind>) -> ResolvedMiningSettings {
+        let ov = kind.and_then(|k| self.media_profiles.get(&k));
+        let default_screenshot_mode = match kind {
+            Some(MiningMediaKind::Novel) => MediaScreenshotMode::Cover,
+            Some(MiningMediaKind::Manga) => MediaScreenshotMode::Webp,
+            Some(MiningMediaKind::Video) | None => match self.screenshot_mode {
+                ScreenshotMode::Webp => MediaScreenshotMode::Webp,
+                ScreenshotMode::AnimatedAvif => MediaScreenshotMode::AnimatedAvif,
+            },
+        };
+        let screenshot_mode = ov
+            .and_then(|o| o.screenshot_mode)
+            .unwrap_or(default_screenshot_mode);
+        let audio_enabled = match kind {
+            Some(MiningMediaKind::Novel | MiningMediaKind::Manga) => false,
+            Some(MiningMediaKind::Video) | None => ov.and_then(|o| o.audio_enabled).unwrap_or(true),
+        };
+        let audio_format = ov.and_then(|o| o.audio_format).unwrap_or(self.audio_format);
+        let mut picture_policy = ov.and_then(|o| o.picture_policy).unwrap_or(self.picture_policy);
+        if screenshot_mode == MediaScreenshotMode::Off {
+            picture_policy.enabled = false;
+        }
+        let mut sentence_audio_policy = ov
+            .and_then(|o| o.sentence_audio_policy)
+            .unwrap_or(self.sentence_audio_policy);
+        if !audio_enabled {
+            sentence_audio_policy.enabled = false;
+        }
+        let mut combined_tags = self.custom_tags.clone();
+        if let Some(extra) = ov.and_then(|o| o.extra_tags.as_ref()) {
+            for t in extra {
+                if !combined_tags.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+                    combined_tags.push(t.clone());
+                }
+            }
+        }
+        ResolvedMiningSettings {
+            deck_name: ov.and_then(|o| o.deck_name.clone()),
+            model_name: ov.and_then(|o| o.model_name.clone()),
+            screenshot_mode,
+            audio_enabled,
+            audio_format,
+            picture_field: self.picture_field.clone(),
+            sentence_audio_field: self.sentence_audio_field.clone(),
+            sentence_field: self.sentence_field.clone(),
+            source_field: self.source_field.clone(),
+            previous_sentence_field: self.previous_sentence_field.clone(),
+            picture_policy,
+            sentence_audio_policy,
+            sentence_policy: ov.and_then(|o| o.sentence_policy).unwrap_or(self.sentence_policy),
+            source_policy: ov.and_then(|o| o.source_policy).unwrap_or(self.source_policy),
+            previous_sentence_policy: ov
+                .and_then(|o| o.previous_sentence_policy)
+                .unwrap_or(self.previous_sentence_policy),
+            add_work_tag: ov.and_then(|o| o.add_work_tag).unwrap_or(self.add_work_tag),
+            parent_tag: self.parent_tag.clone(),
+            custom_tags: combined_tags,
+            open_in_anki_browser_after_mine: ov
+                .and_then(|o| o.open_in_anki_browser_after_mine)
+                .unwrap_or(self.open_in_anki_browser_after_mine),
+        }
+    }
+
+    /// Builds sanitized Anki tags from custom tags and optional work/source tag + parent tag.
+    pub fn build_tags(&self, source_title: Option<&str>) -> Vec<String> {
+        let mut tags = Vec::new();
+        let mut seen = HashSet::new();
+        let mut push_unique = |raw: String| {
+            let clean = sanitize_anki_tag(&raw);
+            if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                tags.push(clean);
+            }
+        };
+        let parent = self.parent_tag.trim().trim_end_matches(':');
+        for custom in &self.custom_tags {
+            let clean = sanitize_anki_tag(custom);
+            if clean.is_empty() {
+                continue;
+            }
+            if !parent.is_empty() && !clean.contains("::") {
+                push_unique(format!("{parent}::{clean}"));
+            } else {
+                push_unique(clean);
+            }
+        }
+        if self.add_work_tag {
+            if let Some(title) = source_title.map(sanitize_anki_tag).filter(|s| !s.is_empty()) {
+                if !parent.is_empty() {
+                    push_unique(format!("{parent}::{title}"));
+                } else {
+                    push_unique(title);
+                }
+            }
+        }
+        tags
     }
 
     pub fn load(conn: &Connection) -> Result<Self, DbError> {
@@ -470,6 +871,43 @@ impl WatchMiningSettings {
         cfg.sentence_field = clean_opt_field(get(KEY_SENTENCE_FIELD)?.as_deref());
         if let Some(v) = get(KEY_UPDATE_OVERWRITE)? {
             cfg.update_last_card_overwrite = matches!(v.trim(), "1" | "true" | "yes");
+        }
+        if let Some(ext_raw) = get(KEY_MINING_EXT_JSON)? {
+            if let Ok(ext) = serde_json::from_str::<WatchMiningExtendedPersisted>(&ext_raw) {
+                cfg.source_field = clean_opt_field(ext.source_field.as_deref());
+                cfg.previous_sentence_field =
+                    clean_opt_field(ext.previous_sentence_field.as_deref());
+                cfg.previous_picture_field =
+                    clean_opt_field(ext.previous_picture_field.as_deref());
+                if let Some(p) = ext.picture_policy {
+                    cfg.picture_policy = p;
+                }
+                if let Some(p) = ext.sentence_audio_policy {
+                    cfg.sentence_audio_policy = p;
+                }
+                if let Some(p) = ext.sentence_policy {
+                    cfg.sentence_policy = p;
+                }
+                if let Some(p) = ext.source_policy {
+                    cfg.source_policy = p;
+                }
+                if let Some(p) = ext.previous_sentence_policy {
+                    cfg.previous_sentence_policy = p;
+                }
+                if let Some(p) = ext.previous_picture_policy {
+                    cfg.previous_picture_policy = p;
+                }
+                cfg.add_work_tag = ext.add_work_tag;
+                cfg.parent_tag = ext.parent_tag;
+                cfg.custom_tags = ext.custom_tags;
+                cfg.open_in_anki_browser_after_mine = ext.open_in_anki_browser_after_mine;
+                cfg.media_profiles = ext.media_profiles;
+            }
+        } else if cfg.update_last_card_overwrite {
+            // Migrate legacy global overwrite toggle into default per-field policies.
+            cfg.picture_policy.mode = FieldWritePolicy::Overwrite;
+            cfg.sentence_audio_policy.mode = FieldWritePolicy::Overwrite;
+            cfg.sentence_policy.mode = FieldWritePolicy::Overwrite;
         }
         Ok(cfg.sanitized())
     }
@@ -528,6 +966,26 @@ impl WatchMiningSettings {
             KEY_UPDATE_OVERWRITE,
             if cfg.update_last_card_overwrite { "1" } else { "0" },
         )?;
+        let ext = WatchMiningExtendedPersisted {
+            source_field: cfg.source_field.clone(),
+            previous_sentence_field: cfg.previous_sentence_field.clone(),
+            previous_picture_field: cfg.previous_picture_field.clone(),
+            picture_policy: Some(cfg.picture_policy),
+            sentence_audio_policy: Some(cfg.sentence_audio_policy),
+            sentence_policy: Some(cfg.sentence_policy),
+            source_policy: Some(cfg.source_policy),
+            previous_sentence_policy: Some(cfg.previous_sentence_policy),
+            previous_picture_policy: Some(cfg.previous_picture_policy),
+            add_work_tag: cfg.add_work_tag,
+            parent_tag: cfg.parent_tag.clone(),
+            custom_tags: cfg.custom_tags.clone(),
+            open_in_anki_browser_after_mine: cfg.open_in_anki_browser_after_mine,
+            media_profiles: cfg.media_profiles.clone(),
+        };
+        let ext_json = serde_json::to_string(&ext).map_err(|e| {
+            DbError::Validation(format!("Failed to serialize watch mining settings: {e}"))
+        })?;
+        upsert(KEY_MINING_EXT_JSON, &ext_json)?;
         Ok(cfg)
     }
 }
@@ -1168,10 +1626,79 @@ mod tests {
             picture_field: Some("Image".into()),
             sentence_audio_field: Some("SentenceAudio".into()),
             sentence_field: Some("Sentence".into()),
+            source_field: Some("MiscInfo".into()),
+            previous_sentence_field: Some("PreviousSentence".into()),
+            picture_policy: MiningFieldPolicy {
+                enabled: true,
+                mode: FieldWritePolicy::Overwrite,
+            },
+            sentence_policy: MiningFieldPolicy {
+                enabled: true,
+                mode: FieldWritePolicy::Append,
+            },
+            add_work_tag: true,
+            parent_tag: "Kyaru".into(),
+            custom_tags: vec!["anime".into(), "mining".into()],
+            open_in_anki_browser_after_mine: true,
             update_last_card_overwrite: true,
+            ..WatchMiningSettings::default()
         };
         updated.save(&conn, "dev-test").unwrap();
         let loaded = WatchMiningSettings::load(&conn).unwrap();
         assert_eq!(loaded, updated);
+        assert_eq!(
+            loaded.build_tags(Some("Frieren Ep 1")),
+            vec!["Kyaru::anime", "Kyaru::mining", "Kyaru::Frieren_Ep_1"]
+        );
+    }
+
+    #[test]
+    fn resolves_per_media_profiles_with_sensible_defaults_and_overrides() {
+        let mut cfg = WatchMiningSettings {
+            screenshot_mode: ScreenshotMode::AnimatedAvif,
+            parent_tag: "Kyaru".into(),
+            add_work_tag: true,
+            ..WatchMiningSettings::default()
+        };
+        cfg.media_profiles.insert(
+            MiningMediaKind::Novel,
+            MediaMiningOverride {
+                deck_name: Some("Japanese::Reading".into()),
+                extra_tags: Some(vec!["novel".into()]),
+                ..Default::default()
+            },
+        );
+        cfg.media_profiles.insert(
+            MiningMediaKind::Manga,
+            MediaMiningOverride {
+                screenshot_mode: Some(MediaScreenshotMode::AnimatedAvif), // sanitized to Webp
+                extra_tags: Some(vec!["manga".into()]),
+                ..Default::default()
+            },
+        );
+        let cfg = cfg.sanitized();
+
+        let novel = cfg.resolve_for_media(Some(MiningMediaKind::Novel));
+        assert_eq!(novel.deck_name.as_deref(), Some("Japanese::Reading"));
+        assert_eq!(novel.screenshot_mode, MediaScreenshotMode::Cover);
+        assert!(!novel.audio_enabled);
+        assert!(!novel.sentence_audio_policy.enabled);
+        assert_eq!(
+            novel.build_tags(Some("Bookworm")),
+            vec!["Kyaru::novel", "Kyaru::Bookworm"]
+        );
+
+        let manga = cfg.resolve_for_media(Some(MiningMediaKind::Manga));
+        assert_eq!(manga.screenshot_mode, MediaScreenshotMode::Webp);
+        assert!(!manga.audio_enabled);
+        assert_eq!(
+            manga.build_tags(Some("Yotsuba")),
+            vec!["Kyaru::manga", "Kyaru::Yotsuba"]
+        );
+
+        let video = cfg.resolve_for_media(Some(MiningMediaKind::Video));
+        assert_eq!(video.screenshot_mode, MediaScreenshotMode::AnimatedAvif);
+        assert!(video.audio_enabled);
+        assert!(video.sentence_audio_policy.enabled);
     }
 }

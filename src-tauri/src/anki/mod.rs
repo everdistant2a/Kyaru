@@ -1,9 +1,9 @@
 pub mod sync;
 
 pub use sync::{
-    apply_anki_mirror_batch_conn, spawn_anki_background_sync, sync_anki_mirror,
-    validate_anki_endpoint, AnkiCardInput, AnkiNoteInput, AnkiReviewInput, AnkiSyncConfig,
-    AnkiSyncResult,
+    apply_anki_mirror_batch_conn, inspect_anki_connect, spawn_anki_background_sync,
+    sync_anki_mirror, validate_anki_endpoint, AnkiCardInput, AnkiConnectInspectInput,
+    AnkiConnectInspectResult, AnkiNoteInput, AnkiReviewInput, AnkiSyncConfig, AnkiSyncResult,
 };
 
 /// Strips `<rt>...</rt>`, `<rp>...</rp>`, and HTML tags from an Anki field value,

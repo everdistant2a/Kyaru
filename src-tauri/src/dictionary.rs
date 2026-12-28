@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::{Host, Url};
@@ -291,9 +291,19 @@ pub struct DictionaryMineInput {
     #[serde(default)]
     pub sentence_field: Option<String>,
     #[serde(default)]
+    pub source_field: Option<String>,
+    #[serde(default)]
+    pub previous_sentence: Option<String>,
+    #[serde(default)]
+    pub previous_screenshot_data_url: Option<String>,
+    #[serde(default)]
+    pub previous_screenshot_filename: Option<String>,
+    #[serde(default)]
     pub deck_name: Option<String>,
     #[serde(default)]
     pub model_name: Option<String>,
+    #[serde(default)]
+    pub media_kind: Option<crate::watch_mining::MiningMediaKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -334,6 +344,16 @@ pub struct UpdateLastAnkiCardInput {
     pub sentence_audio_field: Option<String>,
     #[serde(default)]
     pub sentence_field: Option<String>,
+    #[serde(default)]
+    pub source_field: Option<String>,
+    #[serde(default)]
+    pub previous_sentence: Option<String>,
+    #[serde(default)]
+    pub previous_screenshot_data_url: Option<String>,
+    #[serde(default)]
+    pub previous_screenshot_filename: Option<String>,
+    #[serde(default)]
+    pub media_kind: Option<crate::watch_mining::MiningMediaKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -755,19 +775,26 @@ pub async fn lookup_dictionary_terms(
     Ok(parse_term_entries_response(&clipped, &payload))
 }
 
-async fn anki_invoke(endpoint: &str, action: &str, params: Value) -> Result<Value, DbError> {
+async fn anki_invoke(
+    endpoint: &str,
+    api_key: Option<&str>,
+    action: &str,
+    params: Value,
+) -> Result<Value, DbError> {
     let client = loopback_client()?;
-    let resp = post_json(
-        client,
-        endpoint,
-        &json!({
-            "action": action,
-            "version": 6,
-            "params": params,
-        }),
-    )
-    .await
-    .map_err(|e| DbError::Validation(format!("AnkiConnect unreachable at {endpoint}: {e}")))?;
+    let mut payload = json!({
+        "action": action,
+        "version": 6,
+        "params": params,
+    });
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("key".to_string(), Value::String(key.to_string()));
+        }
+    }
+    let resp = post_json(client, endpoint, &payload)
+        .await
+        .map_err(|e| DbError::Validation(format!("AnkiConnect unreachable at {endpoint}: {e}")))?;
     if !resp.status().is_success() {
         return Err(DbError::Validation(format!(
             "AnkiConnect returned HTTP {}",
@@ -783,6 +810,99 @@ async fn anki_invoke(endpoint: &str, action: &str, params: Value) -> Result<Valu
     Ok(val.get("result").cloned().unwrap_or(Value::Null))
 }
 
+fn resolve_policy_value(
+    policy: crate::watch_mining::MiningFieldPolicy,
+    legacy_overwrite: Option<bool>,
+    existing: &str,
+    new_value: &str,
+    append_sep: &str,
+) -> Option<String> {
+    if !policy.enabled || new_value.is_empty() {
+        return None;
+    }
+    let effective_mode = if legacy_overwrite == Some(true)
+        && policy.mode == crate::watch_mining::FieldWritePolicy::SkipIfFilled
+    {
+        crate::watch_mining::FieldWritePolicy::Overwrite
+    } else {
+        policy.mode
+    };
+    match effective_mode {
+        crate::watch_mining::FieldWritePolicy::SkipIfFilled => {
+            if existing.is_empty() {
+                Some(new_value.to_string())
+            } else {
+                None
+            }
+        }
+        crate::watch_mining::FieldWritePolicy::Overwrite => Some(new_value.to_string()),
+        crate::watch_mining::FieldWritePolicy::Append => {
+            if existing.is_empty() {
+                Some(new_value.to_string())
+            } else {
+                Some(format!("{existing}{append_sep}{new_value}"))
+            }
+        }
+    }
+}
+
+async fn load_work_or_unit_cover_data_url(
+    db: &DbHandle,
+    work_uid: Option<&str>,
+    unit_uid: Option<&str>,
+) -> Option<String> {
+    let work_uid_owned = work_uid.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+    let unit_uid_owned = unit_uid.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+    if work_uid_owned.is_none() && unit_uid_owned.is_none() {
+        return None;
+    }
+    let sha_opt: Option<String> = db
+        .read(move |conn| {
+            if let Some(u_uid) = unit_uid_owned.as_deref() {
+                if let Some(sha) = conn
+                    .query_row(
+                        "SELECT cover_blob_sha256 FROM units WHERE uid = ?1",
+                        params![u_uid],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return Ok(Some(sha));
+                }
+            }
+            if let Some(w_uid) = work_uid_owned.as_deref() {
+                if let Some(sha) = conn
+                    .query_row(
+                        "SELECT cover_blob_sha256 FROM works WHERE uid = ?1",
+                        params![w_uid],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    return Ok(Some(sha));
+                }
+            }
+            Ok(None)
+        })
+        .await
+        .ok()
+        .flatten();
+
+    let sha = sha_opt?;
+    let covers_dir = db
+        .path()
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("covers");
+    let store = crate::covers::CoverStore::new(covers_dir).ok()?;
+    store.read_cover_data_url(&sha).ok().flatten()
+}
+
 pub async fn mine_dictionary_entry(
     db: &DbHandle,
     telemetry: &TelemetryRuntime,
@@ -793,22 +913,26 @@ pub async fn mine_dictionary_entry(
         return Err(DbError::Validation("Headword cannot be empty".into()));
     }
 
-    let (anki_cfg, dict_cfg) = db
+    let (anki_cfg, dict_cfg, mining_cfg) = db
         .read(|conn| {
             let a = AnkiSyncConfig::load(conn)?;
             let d = DictionaryConfig::load(conn)?;
-            Ok((a, d))
+            let m = crate::watch_mining::WatchMiningSettings::load(conn).unwrap_or_default();
+            Ok((a, d, m))
         })
         .await?;
 
+    let resolved = mining_cfg.resolve_for_media(input.media_kind);
     let anki_endpoint = validate_anki_endpoint(&anki_cfg.endpoint)?;
+    let anki_api_key = (!anki_cfg.api_key.trim().is_empty()).then_some(anki_cfg.api_key.trim());
 
-    // Resolve deck & note model: explicit input > DictionaryConfig > Hachidori /ankiCardFormats > AnkiConnect first deck/model
+    // Resolve deck & note model: explicit input > per-media profile > DictionaryConfig > Hachidori /ankiCardFormats > AnkiConnect first deck/model
     let mut deck_name = input
         .deck_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or(resolved.deck_name.as_deref())
         .or_else(|| {
             let s = dict_cfg.anki_deck.trim();
             (!s.is_empty()).then_some(s)
@@ -819,6 +943,7 @@ pub async fn mine_dictionary_entry(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or(resolved.model_name.as_deref())
         .or_else(|| {
             let s = dict_cfg.anki_model.trim();
             (!s.is_empty()).then_some(s)
@@ -863,7 +988,7 @@ pub async fn mine_dictionary_entry(
     let final_deck = match deck_name {
         Some(d) => d,
         None => {
-            let decks = anki_invoke(&anki_endpoint, "deckNames", json!({})).await?;
+            let decks = anki_invoke(&anki_endpoint, anki_api_key, "deckNames", json!({})).await?;
             decks
                 .as_array()
                 .and_then(|a| a.first())
@@ -871,8 +996,7 @@ pub async fn mine_dictionary_entry(
                 .map(ToString::to_string)
                 .ok_or_else(|| {
                     DbError::Validation(
-                        "No Anki deck configured. Set an Anki Deck in Settings → Reader & Import."
-                            .into(),
+                        "No Anki deck configured. Set a Default Deck in Settings → Anki.".into(),
                     )
                 })?
         }
@@ -881,7 +1005,7 @@ pub async fn mine_dictionary_entry(
     let final_model = match model_name {
         Some(m) => m,
         None => {
-            let models = anki_invoke(&anki_endpoint, "modelNames", json!({})).await?;
+            let models = anki_invoke(&anki_endpoint, anki_api_key, "modelNames", json!({})).await?;
             models
                 .as_array()
                 .and_then(|a| a.first())
@@ -889,7 +1013,7 @@ pub async fn mine_dictionary_entry(
                 .map(ToString::to_string)
                 .ok_or_else(|| {
                     DbError::Validation(
-                        "No Anki note type configured. Set an Anki Note Type in Settings → Reader & Import."
+                        "No Anki note type configured. Set a Default Note Type in Settings → Anki."
                             .into(),
                     )
                 })?
@@ -899,6 +1023,7 @@ pub async fn mine_dictionary_entry(
     // Inspect model fields so we populate matching field names cleanly.
     let field_names: Vec<String> = anki_invoke(
         &anki_endpoint,
+        anki_api_key,
         "modelFieldNames",
         json!({ "modelName": final_model }),
     )
@@ -915,10 +1040,12 @@ pub async fn mine_dictionary_entry(
     let glossary = input.glossary.as_deref().unwrap_or("").trim().to_string();
     let sentence = input.sentence.as_deref().unwrap_or("").trim().to_string();
     let pitch = input.pitch_accent.as_deref().unwrap_or("").trim().to_string();
+    let source_title_trimmed = input.source_title.as_deref().unwrap_or("").trim().to_string();
 
     let mut fields = serde_json::Map::new();
     let mut placed_word = false;
     let mut placed_glossary = false;
+    let mut placed_source = false;
     for fname in &field_names {
         let lower = fname.to_ascii_lowercase();
         if !placed_word
@@ -948,20 +1075,19 @@ pub async fn mine_dictionary_entry(
         {
             fields.insert(fname.clone(), Value::String(glossary.clone()));
             placed_glossary = true;
-        } else if lower == "sentence" || lower == "context" || lower == "example" {
+        } else if resolved.sentence_policy.enabled
+            && (lower == "sentence" || lower == "context" || lower == "example")
+        {
             fields.insert(fname.clone(), Value::String(sentence.clone()));
         } else if lower.contains("pitch") && !pitch.is_empty() {
             fields.insert(fname.clone(), Value::String(pitch.clone()));
-        } else if (lower == "source" || lower == "notes")
-            && input
-                .source_title
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty())
+        } else if resolved.source_policy.enabled
+            && !placed_source
+            && (lower == "miscinfo" || lower == "source" || lower == "notes")
+            && !source_title_trimmed.is_empty()
         {
-            fields.insert(
-                fname.clone(),
-                Value::String(input.source_title.as_deref().unwrap_or("").trim().to_string()),
-            );
+            fields.insert(fname.clone(), Value::String(source_title_trimmed.clone()));
+            placed_source = true;
         }
     }
     if !placed_word {
@@ -981,146 +1107,242 @@ pub async fn mine_dictionary_entry(
         }
     }
 
+    let mut tags = vec!["kyaru".to_string(), "hachidori".to_string()];
+    for extra_tag in resolved.build_tags(input.source_title.as_deref()) {
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(&extra_tag)) {
+            tags.push(extra_tag);
+        }
+    }
+
     let mut note = json!({
         "deckName": final_deck,
         "modelName": final_model,
         "fields": Value::Object(fields),
         "options": { "allowDuplicate": false },
-        "tags": ["kyaru", "hachidori"],
+        "tags": tags,
     });
 
     let mut has_screenshot = false;
     let mut has_audio = false;
     let ts = chrono::Utc::now().timestamp_millis();
 
-    let mining_cfg = db.read(crate::watch_mining::WatchMiningSettings::load).await.unwrap_or_default();
-    let img_field = input
-        .picture_field
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(mining_cfg.picture_field.as_deref())
-        .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
-        .or_else(|| {
-            field_names.iter().find(|f| {
-                let l = f.to_ascii_lowercase();
-                l.contains("picture") || l.contains("image") || l.contains("screenshot")
-            })
-        })
-        .cloned();
-
-    if let Some((raw_data_url, target_field)) = input
-        .screenshot_data_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .zip(img_field)
+    if resolved.picture_policy.enabled
+        && resolved.screenshot_mode != crate::watch_mining::MediaScreenshotMode::Off
     {
-        if let Some((meta, b64)) = raw_data_url.split_once("base64,") {
-            let ext = if meta.contains("avif") { "avif" } else { "webp" };
-            let filename = input
-                .screenshot_filename
+        let img_field = input
+            .picture_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(resolved.picture_field.as_deref())
+            .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
+            .or_else(|| {
+                field_names.iter().find(|f| {
+                    let l = f.to_ascii_lowercase();
+                    l.contains("picture") || l.contains("image") || l.contains("screenshot")
+                })
+            })
+            .cloned();
+
+        let effective_screenshot = match input
+            .screenshot_data_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(url) => Some(url.to_string()),
+            None if resolved.screenshot_mode
+                == crate::watch_mining::MediaScreenshotMode::Cover =>
+            {
+                load_work_or_unit_cover_data_url(
+                    db,
+                    input.work_uid.as_deref(),
+                    input.unit_uid.as_deref(),
+                )
+                .await
+            }
+            None => None,
+        };
+
+        if let Some((raw_data_url, target_field)) = effective_screenshot.zip(img_field) {
+            if let Some((meta, b64)) = raw_data_url.split_once("base64,") {
+                let ext = if meta.contains("avif") {
+                    "avif"
+                } else if meta.contains("png") {
+                    "png"
+                } else if meta.contains("jpeg") || meta.contains("jpg") {
+                    "jpg"
+                } else {
+                    "webp"
+                };
+                let filename = input
+                    .screenshot_filename
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("kyaru_{ts}.{ext}"));
+                if let Ok(stored) = anki_invoke(
+                    &anki_endpoint,
+                    anki_api_key,
+                    "storeMediaFile",
+                    json!({ "filename": filename, "data": b64 }),
+                )
+                .await
+                {
+                    let final_name = stored
+                        .as_str()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| filename.clone());
+                    if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
+                        fields_obj.insert(
+                            target_field,
+                            Value::String(format!(r#"<img src="{final_name}">"#)),
+                        );
+                        has_screenshot = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if resolved.audio_enabled && resolved.sentence_audio_policy.enabled {
+        let audio_field = input
+            .sentence_audio_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(resolved.sentence_audio_field.as_deref())
+            .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
+            .or_else(|| {
+                field_names.iter().find(|f| {
+                    let l = f.to_ascii_lowercase();
+                    l == "sentenceaudio"
+                        || l == "audio"
+                        || l.contains("sentenceaudio")
+                        || l.contains("sound")
+                })
+            })
+            .cloned();
+
+        if let Some((raw_audio_url, target_field)) = input
+            .audio_data_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .zip(audio_field)
+        {
+            if let Some((meta, b64)) = raw_audio_url.split_once("base64,") {
+                let ext = if meta.contains("opus") || meta.contains("ogg") {
+                    "opus"
+                } else {
+                    "mp3"
+                };
+                let filename = input
+                    .audio_filename
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("kyaru_audio_{ts}.{ext}"));
+                if let Ok(stored) = anki_invoke(
+                    &anki_endpoint,
+                    anki_api_key,
+                    "storeMediaFile",
+                    json!({ "filename": filename, "data": b64 }),
+                )
+                .await
+                {
+                    let final_name = stored
+                        .as_str()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| filename.clone());
+                    if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
+                        fields_obj
+                            .insert(target_field, Value::String(format!("[sound:{final_name}]")));
+                        has_audio = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if resolved.sentence_policy.enabled {
+        if let Some(override_sent) = input
+            .sentence_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(resolved.sentence_field.as_deref())
+        {
+            if let Some(target_field) = field_names
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case(override_sent))
+            {
+                if !sentence.is_empty() {
+                    if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut())
+                    {
+                        fields_obj.insert(target_field.clone(), Value::String(sentence.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    if resolved.source_policy.enabled && !source_title_trimmed.is_empty() {
+        if let Some(override_src) = input
+            .source_field
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(resolved.source_field.as_deref())
+        {
+            if let Some(target_field) = field_names
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case(override_src))
+            {
+                if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
+                    fields_obj
+                        .insert(target_field.clone(), Value::String(source_title_trimmed.clone()));
+                }
+            }
+        }
+    }
+
+    if resolved.previous_sentence_policy.enabled {
+        if let (Some(prev_sent), Some(prev_field_wanted)) = (
+            input
+                .previous_sentence
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("kyaru_{ts}.{ext}"));
-            if let Ok(stored) = anki_invoke(
-                &anki_endpoint,
-                "storeMediaFile",
-                json!({ "filename": filename, "data": b64 }),
-            )
-            .await
+                .filter(|s| !s.is_empty()),
+            resolved.previous_sentence_field.as_deref(),
+        ) {
+            if let Some(target_field) = field_names
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case(prev_field_wanted))
             {
-                let final_name = stored
-                    .as_str()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| filename.clone());
                 if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
-                    fields_obj.insert(
-                        target_field,
-                        Value::String(format!(r#"<img src="{final_name}">"#)),
-                    );
-                    has_screenshot = true;
+                    fields_obj.insert(target_field.clone(), Value::String(prev_sent.to_string()));
                 }
             }
         }
     }
 
-    let audio_field = input
-        .sentence_audio_field
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(mining_cfg.sentence_audio_field.as_deref())
-        .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
-        .or_else(|| {
-            field_names.iter().find(|f| {
-                let l = f.to_ascii_lowercase();
-                l == "sentenceaudio" || l == "audio" || l.contains("sentenceaudio") || l.contains("sound")
-            })
-        })
-        .cloned();
-
-    if let Some((raw_audio_url, target_field)) = input
-        .audio_data_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .zip(audio_field)
-    {
-        if let Some((meta, b64)) = raw_audio_url.split_once("base64,") {
-            let ext = if meta.contains("opus") || meta.contains("ogg") {
-                "opus"
-            } else {
-                "mp3"
-            };
-            let filename = input
-                .audio_filename
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("kyaru_audio_{ts}.{ext}"));
-            if let Ok(stored) = anki_invoke(
-                &anki_endpoint,
-                "storeMediaFile",
-                json!({ "filename": filename, "data": b64 }),
-            )
-            .await
-            {
-                let final_name = stored
-                    .as_str()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| filename.clone());
-                if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
-                    fields_obj.insert(target_field, Value::String(format!("[sound:{final_name}]")));
-                    has_audio = true;
-                }
-            }
-        }
-    }
-
-    if let Some(override_sent) = input
-        .sentence_field
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or(mining_cfg.sentence_field.as_deref())
-    {
-        if let Some(target_field) = field_names.iter().find(|f| f.eq_ignore_ascii_case(override_sent)) {
-            if !sentence.is_empty() {
-                if let Some(fields_obj) = note.get_mut("fields").and_then(|v| v.as_object_mut()) {
-                    fields_obj.insert(target_field.clone(), Value::String(sentence.clone()));
-                }
-            }
-        }
-    }
-
-    let added = anki_invoke(&anki_endpoint, "addNote", json!({ "note": note })).await?;
+    let added = anki_invoke(&anki_endpoint, anki_api_key, "addNote", json!({ "note": note })).await?;
     let note_id = added.as_i64().ok_or_else(|| {
         DbError::Validation("AnkiConnect addNote did not return a note ID".into())
     })?;
+
+    if resolved.open_in_anki_browser_after_mine {
+        let _ = anki_invoke(
+            &anki_endpoint,
+            anki_api_key,
+            "guiBrowse",
+            json!({ "query": format!("nid:{note_id}") }),
+        )
+        .await;
+    }
 
     let _ = telemetry
         .ingest_mining(MiningEventInput {
@@ -1169,11 +1391,18 @@ pub async fn update_last_anki_card(
             ))
         })
         .await?;
+    let resolved = mining_cfg.resolve_for_media(
+        input
+            .media_kind
+            .or(Some(crate::watch_mining::MiningMediaKind::Video)),
+    );
     let anki_endpoint = validate_anki_endpoint(&anki_cfg.endpoint)?;
+    let anki_api_key = (!anki_cfg.api_key.trim().is_empty()).then_some(anki_cfg.api_key.trim());
 
     // Prefer notes added today, fallback to all notes; pick highest note ID (most recent).
     let mut note_ids: Vec<i64> = anki_invoke(
         &anki_endpoint,
+        anki_api_key,
         "findNotes",
         json!({ "query": "added:1" }),
     )
@@ -1185,6 +1414,7 @@ pub async fn update_last_anki_card(
     if note_ids.is_empty() {
         note_ids = anki_invoke(
             &anki_endpoint,
+            anki_api_key,
             "findNotes",
             json!({ "query": "deck:*" }),
         )
@@ -1201,6 +1431,7 @@ pub async fn update_last_anki_card(
 
     let info_val = anki_invoke(
         &anki_endpoint,
+        anki_api_key,
         "notesInfo",
         json!({ "notes": [last_note_id] }),
     )
@@ -1235,9 +1466,7 @@ pub async fn update_last_anki_card(
         .unwrap_or("");
     let headword = crate::anki::strip_anki_html_headword(raw_headword);
 
-    let overwrite = input
-        .overwrite
-        .unwrap_or(mining_cfg.update_last_card_overwrite);
+    let legacy_overwrite = input.overwrite;
     let ts = chrono::Utc::now().timestamp_millis();
     let mut updates = serde_json::Map::new();
     let mut has_audio = false;
@@ -1248,7 +1477,7 @@ pub async fn update_last_anki_card(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(mining_cfg.sentence_field.as_deref())
+        .or(resolved.sentence_field.as_deref())
         .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
         .or_else(|| {
             field_names.iter().find(|f| {
@@ -1264,8 +1493,14 @@ pub async fn update_last_anki_card(
         .filter(|s| !s.is_empty())
         .zip(sentence_target)
     {
-        if overwrite || existing_val(&target).is_empty() {
-            updates.insert(target, Value::String(sent.to_string()));
+        if let Some(val) = resolve_policy_value(
+            resolved.sentence_policy,
+            legacy_overwrite,
+            &existing_val(&target),
+            sent,
+            "<br>",
+        ) {
+            updates.insert(target, Value::String(val));
         }
     }
 
@@ -1274,7 +1509,7 @@ pub async fn update_last_anki_card(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(mining_cfg.picture_field.as_deref())
+        .or(resolved.picture_field.as_deref())
         .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
         .or_else(|| {
             field_names.iter().find(|f| {
@@ -1290,7 +1525,16 @@ pub async fn update_last_anki_card(
         .filter(|s| !s.is_empty())
         .zip(img_target)
     {
-        if overwrite || existing_val(&target).is_empty() {
+        let existing = existing_val(&target);
+        let would_write = resolve_policy_value(
+            resolved.picture_policy,
+            legacy_overwrite,
+            &existing,
+            "placeholder",
+            " ",
+        )
+        .is_some();
+        if would_write {
             if let Some((meta, b64)) = raw_url.split_once("base64,") {
                 let ext = if meta.contains("avif") { "avif" } else { "webp" };
                 let filename = input
@@ -1302,13 +1546,23 @@ pub async fn update_last_anki_card(
                     .unwrap_or_else(|| format!("kyaru_{ts}.{ext}"));
                 let stored = anki_invoke(
                     &anki_endpoint,
+                    anki_api_key,
                     "storeMediaFile",
                     json!({ "filename": filename, "data": b64 }),
                 )
                 .await?;
                 let final_name = stored.as_str().unwrap_or(&filename).to_string();
-                updates.insert(target, Value::String(format!(r#"<img src="{final_name}">"#)));
-                has_screenshot = true;
+                let tag = format!(r#"<img src="{final_name}">"#);
+                if let Some(val) = resolve_policy_value(
+                    resolved.picture_policy,
+                    legacy_overwrite,
+                    &existing,
+                    &tag,
+                    " ",
+                ) {
+                    updates.insert(target, Value::String(val));
+                    has_screenshot = true;
+                }
             }
         }
     }
@@ -1318,12 +1572,15 @@ pub async fn update_last_anki_card(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(mining_cfg.sentence_audio_field.as_deref())
+        .or(resolved.sentence_audio_field.as_deref())
         .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
         .or_else(|| {
             field_names.iter().find(|f| {
                 let l = f.to_ascii_lowercase();
-                l == "sentenceaudio" || l == "audio" || l.contains("sentenceaudio") || l.contains("sound")
+                l == "sentenceaudio"
+                    || l == "audio"
+                    || l.contains("sentenceaudio")
+                    || l.contains("sound")
             })
         })
         .cloned();
@@ -1334,7 +1591,16 @@ pub async fn update_last_anki_card(
         .filter(|s| !s.is_empty())
         .zip(audio_target)
     {
-        if overwrite || existing_val(&target).is_empty() {
+        let existing = existing_val(&target);
+        let would_write = resolve_policy_value(
+            resolved.sentence_audio_policy,
+            legacy_overwrite,
+            &existing,
+            "placeholder",
+            " ",
+        )
+        .is_some();
+        if would_write {
             if let Some((meta, b64)) = raw_url.split_once("base64,") {
                 let ext = if meta.contains("opus") || meta.contains("ogg") {
                     "opus"
@@ -1350,13 +1616,75 @@ pub async fn update_last_anki_card(
                     .unwrap_or_else(|| format!("kyaru_audio_{ts}.{ext}"));
                 let stored = anki_invoke(
                     &anki_endpoint,
+                    anki_api_key,
                     "storeMediaFile",
                     json!({ "filename": filename, "data": b64 }),
                 )
                 .await?;
                 let final_name = stored.as_str().unwrap_or(&filename).to_string();
-                updates.insert(target, Value::String(format!("[sound:{final_name}]")));
-                has_audio = true;
+                let tag = format!("[sound:{final_name}]");
+                if let Some(val) = resolve_policy_value(
+                    resolved.sentence_audio_policy,
+                    legacy_overwrite,
+                    &existing,
+                    &tag,
+                    " ",
+                ) {
+                    updates.insert(target, Value::String(val));
+                    has_audio = true;
+                }
+            }
+        }
+    }
+
+    // Source / Work title field (e.g. MiscInfo / miscInfo)
+    let source_target = input
+        .source_field
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(resolved.source_field.as_deref())
+        .and_then(|wanted| field_names.iter().find(|f| f.eq_ignore_ascii_case(wanted)))
+        .cloned();
+    if let Some((src, target)) = input
+        .source_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .zip(source_target)
+    {
+        if let Some(val) = resolve_policy_value(
+            resolved.source_policy,
+            legacy_overwrite,
+            &existing_val(&target),
+            src,
+            "<br>",
+        ) {
+            updates.insert(target, Value::String(val));
+        }
+    }
+
+    // Optional previous sentence context field
+    if let Some((prev_sent, prev_field_wanted)) = input
+        .previous_sentence
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .zip(resolved.previous_sentence_field.as_deref())
+    {
+        if let Some(target) = field_names
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(prev_field_wanted))
+            .cloned()
+        {
+            if let Some(val) = resolve_policy_value(
+                resolved.previous_sentence_policy,
+                legacy_overwrite,
+                &existing_val(&target),
+                prev_sent,
+                "<br>",
+            ) {
+                updates.insert(target, Value::String(val));
             }
         }
     }
@@ -1365,6 +1693,7 @@ pub async fn update_last_anki_card(
     if !updates.is_empty() {
         let _ = anki_invoke(
             &anki_endpoint,
+            anki_api_key,
             "updateNoteFields",
             json!({
                 "note": {
@@ -1374,6 +1703,30 @@ pub async fn update_last_anki_card(
             }),
         )
         .await?;
+    }
+
+    let extra_tags = resolved.build_tags(input.source_title.as_deref());
+    if !extra_tags.is_empty() {
+        let _ = anki_invoke(
+            &anki_endpoint,
+            anki_api_key,
+            "addTags",
+            json!({
+                "notes": [last_note_id],
+                "tags": extra_tags.join(" "),
+            }),
+        )
+        .await;
+    }
+
+    if resolved.open_in_anki_browser_after_mine {
+        let _ = anki_invoke(
+            &anki_endpoint,
+            anki_api_key,
+            "guiBrowse",
+            json!({ "query": format!("nid:{last_note_id}") }),
+        )
+        .await;
     }
 
     if !updated_fields.is_empty() {
@@ -1411,8 +1764,10 @@ pub async fn update_last_anki_card(
 pub async fn browse_anki_note(db: &DbHandle, note_id: i64) -> Result<(), DbError> {
     let anki_cfg = db.read(AnkiSyncConfig::load).await?;
     let anki_endpoint = validate_anki_endpoint(&anki_cfg.endpoint)?;
+    let anki_api_key = (!anki_cfg.api_key.trim().is_empty()).then_some(anki_cfg.api_key.trim());
     let _ = anki_invoke(
         &anki_endpoint,
+        anki_api_key,
         "guiBrowse",
         json!({ "query": format!("nid:{note_id}") }),
     )
@@ -1601,6 +1956,11 @@ mod tests {
                 picture_field: None,
                 sentence_audio_field: None,
                 sentence_field: None,
+                source_field: None,
+                previous_sentence: None,
+                previous_screenshot_data_url: None,
+                previous_screenshot_filename: None,
+                media_kind: None,
             },
         )
         .await

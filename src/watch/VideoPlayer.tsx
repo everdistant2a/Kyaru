@@ -1699,9 +1699,16 @@ export function VideoPlayer({
           sentence = displayedSubText ?? "";
         }
 
+        const videoProfile = miningSettings.mediaProfiles?.video;
+        const effectiveScreenshotMode =
+          videoProfile?.screenshotMode ?? miningSettings.screenshotMode;
+        const effectiveAudioEnabled = videoProfile?.audioEnabled ?? true;
+        const effectiveAudioFormat =
+          videoProfile?.audioFormat ?? miningSettings.audioFormat;
+
         let screenshotDataUrl: string | null = null;
         let screenshotFilename: string | null = null;
-        if (miningSettings.screenshotMode === "animated_avif") {
+        if (effectiveScreenshotMode === "animated_avif") {
           try {
             const avif = await services.captureCueAvif({
               unitUid: unit.uid,
@@ -1716,7 +1723,7 @@ export function VideoPlayer({
               screenshotFilename = `kyaru_${unit.uid.slice(0, 8)}_${Date.now()}.webp`;
             }
           }
-        } else {
+        } else if (effectiveScreenshotMode !== "off") {
           screenshotDataUrl = await captureFrame();
           if (screenshotDataUrl) {
             screenshotFilename = `kyaru_${unit.uid.slice(0, 8)}_${Date.now()}.webp`;
@@ -1725,19 +1732,29 @@ export function VideoPlayer({
 
         let audioDataUrl: string | null = null;
         let audioFilename: string | null = null;
-        try {
-          const audio = await services.extractCueAudio({
-            unitUid: unit.uid,
-            startSeconds: timing.startSeconds,
-            endSeconds: timing.endSeconds,
-            audioStreamIndex: activeAudioStreamIndex,
-            format: miningSettings.audioFormat,
-          });
-          audioDataUrl = audio.dataUrl;
-          audioFilename = `kyaru_${unit.uid.slice(0, 8)}_${Date.now()}.${audio.ext}`;
-        } catch {
-          // Audio slicing is best-effort (e.g., if ffmpeg is unavailable or streaming torrent).
+        if (effectiveAudioEnabled) {
+          try {
+            const audio = await services.extractCueAudio({
+              unitUid: unit.uid,
+              startSeconds: timing.startSeconds,
+              endSeconds: timing.endSeconds,
+              audioStreamIndex: activeAudioStreamIndex,
+              format: effectiveAudioFormat,
+            });
+            audioDataUrl = audio.dataUrl;
+            audioFilename = `kyaru_${unit.uid.slice(0, 8)}_${Date.now()}.${audio.ext}`;
+          } catch {
+            // Audio slicing is best-effort (e.g., if ffmpeg is unavailable or streaming torrent).
+          }
         }
+
+        const activeStartIdx = selectedRange
+          ? Math.min(selectedRange.startIdx, selectedRange.endIdx)
+          : (activeCue?.index ?? null);
+        const previousSentence =
+          activeStartIdx !== null && activeStartIdx > 0
+            ? (cues.find((c) => c.index === activeStartIdx - 1)?.text.trim() || null)
+            : null;
 
         const res = await services.updateLastAnkiCard({
           sentence: sentence || null,
@@ -1752,6 +1769,9 @@ export function VideoPlayer({
           pictureField: miningSettings.pictureField,
           sentenceAudioField: miningSettings.sentenceAudioField,
           sentenceField: miningSettings.sentenceField,
+          sourceField: miningSettings.sourceField ?? null,
+          previousSentence,
+          mediaKind: "video",
         });
 
         const parts: string[] = [`Updated card "${res.headword}"`];
@@ -3863,6 +3883,7 @@ export function VideoPlayer({
                   workUid,
                   unitUid: unit.uid,
                   sourceTitle: `${workTitle} ${unit.numberLabel}`.trim(),
+                  mediaKind: "video",
                   screenshotDataUrl: lookupContext.screenshotDataUrl ?? undefined,
                   screenshotFilename: lookupContext.screenshotFilename ?? undefined,
                   audioDataUrl: lookupContext.audioDataUrl ?? undefined,
