@@ -6,7 +6,19 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import { ImagePlus, Layers, Loader2, Plus, Search, Sparkles, Trash2, X } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ImagePlus,
+  Layers,
+  Loader2,
+  Plus,
+  Search,
+  Sparkles,
+  Tag as TagIcon,
+  Trash2,
+  X,
+} from "lucide-react";
 import { commitCachedCover } from "../importers/coverCache";
 import {
   detectProviderFromUrl,
@@ -44,7 +56,11 @@ interface WorkFormModalProps {
 }
 
 const CATEGORIES: Array<{ value: MediaCategory; label: string; presets: string[] }> = [
-  { value: "Watching", label: "Watching", presets: ["Anime", "Movie", "Drama", "YouTube"] },
+  {
+    value: "Watching",
+    label: "Watching",
+    presets: ["Anime", "Movie", "Drama", "YouTube", "Livestream"],
+  },
   { value: "Listening", label: "Listening", presets: ["Podcast", "Audiobook", "Drama CD"] },
   {
     value: "Reading",
@@ -53,6 +69,11 @@ const CATEGORIES: Array<{ value: MediaCategory; label: string; presets: string[]
   },
   { value: "Playing", label: "Playing", presets: ["Visual Novel", "Video Game", "Game"] },
 ];
+const ALL_SUBCATEGORY_PRESETS = new Set(
+  CATEGORIES.flatMap((c) => c.presets),
+);
+const CUSTOM_SUBCATEGORY_VALUE = "__custom__";
+const DEFAULT_VISIBLE_TAGS = 12;
 const WORK_STATUSES: WorkStatus[] = ["Active", "Archived"];
 const TRACKING_STATUSES: TrackingStatus[] = [
   "Ongoing",
@@ -132,6 +153,38 @@ export function WorkFormModal({
   const [selectedTagUids, setSelectedTagUids] = useState<string[]>(
     existing?.tagUids ?? [],
   );
+  const [customSubcategoryMode, setCustomSubcategoryMode] = useState(false);
+  const [tagSearch, setTagSearch] = useState("");
+  const [expandedTagNamespaces, setExpandedTagNamespaces] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [collapsedTagNamespaces, setCollapsedTagNamespaces] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  const toggleTagNamespaceCollapsed = (namespace: string) => {
+    setCollapsedTagNamespaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(namespace)) {
+        next.delete(namespace);
+      } else {
+        next.add(namespace);
+      }
+      return next;
+    });
+  };
+
+  const toggleTagNamespaceExpanded = (namespace: string) => {
+    setExpandedTagNamespaces((prev) => {
+      const next = new Set(prev);
+      if (next.has(namespace)) {
+        next.delete(namespace);
+      } else {
+        next.add(namespace);
+      }
+      return next;
+    });
+  };
   const [extraRows, setExtraRows] = useState<Array<{ key: string; value: string }>>(
     existing
       ? Object.entries(existing.work.extraData).map(([key, value]) => ({
@@ -773,38 +826,79 @@ export function WorkFormModal({
               </select>
             </div>
             <div className="block">
-              <label className="block">
-                <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  Subcategory
-                </span>
+              <label
+                htmlFor="work-form-subcategory"
+                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+              >
+                Subcategory
+              </label>
+              <select
+                id="work-form-subcategory"
+                value={
+                  customSubcategoryMode
+                    ? CUSTOM_SUBCATEGORY_VALUE
+                    : subcategory
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === CUSTOM_SUBCATEGORY_VALUE) {
+                    setCustomSubcategoryMode(true);
+                  } else {
+                    setCustomSubcategoryMode(false);
+                    handleSubcategoryChange(val);
+                  }
+                }}
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+              >
+                {(() => {
+                  const activeCat = CATEGORIES.find((c) => c.value === category);
+                  const otherCats = CATEGORIES.filter((c) => c.value !== category);
+                  const hasCustomCurrent =
+                    subcategory.trim().length > 0 &&
+                    !ALL_SUBCATEGORY_PRESETS.has(subcategory);
+                  return (
+                    <>
+                      {hasCustomCurrent && (
+                        <option value={subcategory}>{subcategory}</option>
+                      )}
+                      {activeCat && (
+                        <optgroup label={activeCat.label}>
+                          {activeCat.presets.map((preset) => (
+                            <option key={preset} value={preset}>
+                              {preset}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherCats.map((cat) => (
+                        <optgroup key={cat.value} label={cat.label}>
+                          {cat.presets.map((preset) => (
+                            <option key={preset} value={preset}>
+                              {preset}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                      <option value={CUSTOM_SUBCATEGORY_VALUE}>Custom...</option>
+                    </>
+                  );
+                })()}
+              </select>
+              {customSubcategoryMode && (
                 <input
                   type="text"
+                  aria-label="Custom subcategory"
                   value={subcategory}
                   onChange={(e) => handleSubcategoryChange(e.target.value)}
-                  placeholder="Light Novel, Visual Novel, Video Game, Anime..."
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                  placeholder="Enter custom subcategory..."
+                  autoFocus
+                  className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
-              </label>
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {(CATEGORIES.find((c) => c.value === category)?.presets ?? []).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => handleSubcategoryChange(preset)}
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                      subcategory === preset
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                 Tracking Status
@@ -839,30 +933,6 @@ export function WorkFormModal({
                 ))}
               </select>
             </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Target Chars
-              </span>
-              <input
-                type="number"
-                min={0}
-                value={characterCountTarget}
-                onChange={(e) => setCharacterCountTarget(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                Target Units
-              </span>
-              <input
-                type="number"
-                min={0}
-                value={unitCountTarget}
-                onChange={(e) => setUnitCountTarget(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--text-primary)]"
-              />
-            </label>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -890,36 +960,207 @@ export function WorkFormModal({
             </label>
           </div>
 
-          {tags.length > 0 && (
-            <div className="space-y-2.5">
-              {groupByTagNamespace(tags, (t) => t.namespace).map((group) => (
-                <div key={group.namespace}>
-                  <span className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                    {group.label}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {group.items.map((tag) => {
-                      const active = selectedTagUids.includes(tag.uid);
-                      return (
+          {tags.length > 0 && (() => {
+            const normalizedTagQuery = tagSearch.trim().toLowerCase();
+            const showSearch = tags.length > DEFAULT_VISIBLE_TAGS;
+            const groups = groupByTagNamespace(tags, (t) => t.namespace);
+
+            return (
+              <div className="space-y-2.5">
+                {showSearch && (
+                  <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[92px_minmax(0,1fr)]">
+                    <div className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <TagIcon className="h-3 w-3 shrink-0" />
+                      <span>Tags</span>
+                    </div>
+                    <div className="relative flex items-center">
+                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+                      <input
+                        type="search"
+                        value={tagSearch}
+                        onChange={(e) => setTagSearch(e.target.value)}
+                        placeholder={`Search ${tags.length} tags...`}
+                        aria-label="Search tags"
+                        className="h-7 w-full rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--m3-primary)] focus:outline-none"
+                      />
+                      {tagSearch && (
                         <button
-                          key={tag.uid}
                           type="button"
-                          onClick={() => toggleTag(tag.uid)}
-                          className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
-                            active
-                              ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
-                          }`}
+                          onClick={() => setTagSearch("")}
+                          aria-label="Clear tag search"
+                          className="absolute right-2 rounded-full p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                         >
-                          {tag.name}
+                          <X className="h-3 w-3" />
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
+                )}
+
+                {groups.map((group) => {
+                  const selectedInGroup = group.items.filter((t) =>
+                    selectedTagUids.includes(t.uid),
+                  );
+                  const hasSelectedInGroup = selectedInGroup.length > 0;
+                  const filteredItems = normalizedTagQuery
+                    ? group.items.filter((t) =>
+                        t.name.toLowerCase().includes(normalizedTagQuery),
+                      )
+                    : group.items;
+
+                  if (normalizedTagQuery && filteredItems.length === 0) {
+                    return null;
+                  }
+
+                  const isCollapsed =
+                    !normalizedTagQuery &&
+                    collapsedTagNamespaces.has(group.namespace);
+                  const isExpanded =
+                    Boolean(normalizedTagQuery) ||
+                    expandedTagNamespaces.has(group.namespace);
+
+                  // Always keep selected tags visible at the front when compressed.
+                  const orderedItems = isExpanded
+                    ? filteredItems
+                    : [
+                        ...filteredItems.filter((t) =>
+                          selectedTagUids.includes(t.uid),
+                        ),
+                        ...filteredItems.filter(
+                          (t) => !selectedTagUids.includes(t.uid),
+                        ),
+                      ];
+                  const visibleLimit = Math.max(
+                    DEFAULT_VISIBLE_TAGS,
+                    selectedInGroup.length,
+                  );
+                  const visibleItems = isExpanded
+                    ? orderedItems
+                    : orderedItems.slice(0, visibleLimit);
+                  const hiddenCount = Math.max(
+                    0,
+                    orderedItems.length - visibleItems.length,
+                  );
+
+                  return (
+                    <div
+                      key={group.namespace}
+                      className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[92px_minmax(0,1fr)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleTagNamespaceCollapsed(group.namespace)}
+                        aria-expanded={!isCollapsed}
+                        className="inline-flex items-center gap-1 pt-1 text-left text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 shrink-0" />
+                        )}
+                        <span className="truncate">{group.label}</span>
+                        <span className="m3-display-num text-[10px] font-medium opacity-75">
+                          {group.items.length}
+                        </span>
+                        {hasSelectedInGroup && (
+                          <span className="m3-display-num rounded-full bg-[var(--m3-primary)] px-1.5 text-[10px] font-bold text-[var(--m3-on-primary)]">
+                            {selectedInGroup.length}
+                          </span>
+                        )}
+                      </button>
+
+                      {isCollapsed ? (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs text-[var(--text-muted)]">
+                          {hasSelectedInGroup ? (
+                            selectedInGroup.map((tag) => (
+                              <button
+                                key={tag.uid}
+                                type="button"
+                                onClick={() => toggleTag(tag.uid)}
+                                className="rounded-full border border-[var(--accent)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)] cursor-pointer"
+                              >
+                                {tag.name}
+                              </button>
+                            ))
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleTagNamespaceCollapsed(group.namespace)
+                              }
+                              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              Show {group.items.length} {group.label.toLowerCase()}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          role="group"
+                          aria-label={group.label}
+                        >
+                          {visibleItems.map((tag) => {
+                            const active = selectedTagUids.includes(tag.uid);
+                            return (
+                              <button
+                                key={tag.uid}
+                                type="button"
+                                onClick={() => toggleTag(tag.uid)}
+                                className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                                  active
+                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                                }`}
+                              >
+                                {tag.name}
+                              </button>
+                            );
+                          })}
+                          {!normalizedTagQuery && hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                toggleTagNamespaceExpanded(group.namespace)
+                              }
+                              className="rounded-full border border-dashed border-[var(--border-strong)] bg-[var(--surface-1)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              +{hiddenCount} more
+                            </button>
+                          )}
+                          {!normalizedTagQuery &&
+                            isExpanded &&
+                            group.items.length > DEFAULT_VISIBLE_TAGS && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  toggleTagNamespaceExpanded(group.namespace)
+                                }
+                                className="rounded-full border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                Show less
+                              </button>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {normalizedTagQuery &&
+                  groups.every(
+                    (g) =>
+                      !g.items.some((t) =>
+                        t.name.toLowerCase().includes(normalizedTagQuery),
+                      ),
+                  ) && (
+                    <p className="text-xs text-[var(--text-muted)] sm:pl-[100px]">
+                      No tags match &ldquo;{tagSearch.trim()}&rdquo;.
+                    </p>
+                  )}
+              </div>
+            );
+          })()}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between">

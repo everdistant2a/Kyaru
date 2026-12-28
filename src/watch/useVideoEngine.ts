@@ -727,6 +727,9 @@ export function useVideoEngine({
     if (backend === "libmpv") {
       try {
         await services.nativeVideoCommand({ type: "seekLive" });
+        if (Number.isFinite(liveEdgeSeconds) && liveEdgeSeconds > 0) {
+          setCurrentTime(Math.max(0, liveEdgeSeconds - 1));
+        }
       } catch {
         // Fallback: reload the live stream at the current live edge if seeking fails.
         try {

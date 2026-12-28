@@ -1550,6 +1550,48 @@ describe("BookshelfView series linking (non-destructive Option S1)", () => {
     );
   });
 
+  it("deletes a work's files from the card menu while keeping the Work row (and its statistics) for Stats", async () => {
+    const services = createMockServices();
+    const deleteWorkSpy = vi.spyOn(services, "deleteWork");
+    const deleteUnitSpy = vi.spyOn(services, "deleteUnit");
+    const beforeDetail = await services.getWorkDetail("work-bookworm");
+    expect(beforeDetail.units.length).toBeGreaterThan(0);
+
+    render(
+      <BookshelfView
+        services={services}
+        onTitleChange={vi.fn()}
+        onOpenReader={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("本好きの下剋上")).toBeTruthy();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for 本好きの下剋上" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete this work?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(/statistics and history will be kept in Stats/i),
+    ).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete Locally/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("本好きの下剋上")).toBeNull();
+    });
+    expect(deleteWorkSpy).not.toHaveBeenCalled();
+    expect(deleteUnitSpy).toHaveBeenCalled();
+    const afterDetail = await services.getWorkDetail("work-bookworm");
+    expect(afterDetail.work.uid).toBe(beforeDetail.work.uid);
+    expect(afterDetail.units).toHaveLength(0);
+  });
+
   it("renames a series from inside the opened series header without exiting the series view and surfaces empty or duplicate title errors", async () => {
     const services = createMockServices();
     const onTitleChange = vi.fn();

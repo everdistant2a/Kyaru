@@ -393,8 +393,14 @@ export function WatchView({
       let deletedCount = 0;
       try {
         if (deleteTarget.kind === "work") {
-          await services.deleteWork(deleteTarget.workUid, { localOnly });
-          deletedCount = 1;
+          // Remove bound units instead of deleting the Work row so `ON DELETE SET NULL`
+          // keeps all sessions, events, and rollups intact in Stats → Media.
+          const targetShow = shows.find((s) => s.uid === deleteTarget.workUid);
+          const unitUids = targetShow?.units.map((u) => u.uid) ?? [];
+          for (const uid of unitUids) {
+            await services.deleteUnit(uid, { localOnly });
+            deletedCount += 1;
+          }
         } else {
           for (const uid of deleteTarget.unitUids) {
             await services.deleteUnit(uid, { localOnly });
@@ -420,10 +426,10 @@ export function WatchView({
           resetEpisodeSelection();
           setToast(
             localOnly
-              ? `Deleted "${deleteTarget.title}" locally (kept on Google Drive).`
+              ? `Deleted "${deleteTarget.title}" locally (kept on Google Drive). Statistics kept in Stats.`
               : syncedDrive
-                ? `Deleted "${deleteTarget.title}" from Kyaru and Google Drive.`
-                : `Deleted "${deleteTarget.title}" (Drive deletion queued for next sync).`,
+                ? `Deleted "${deleteTarget.title}" from Kyaru and Google Drive. Statistics kept in Stats.`
+                : `Deleted "${deleteTarget.title}" (Drive deletion queued for next sync). Statistics kept in Stats.`,
           );
         } else {
           const remainingShow =
@@ -434,10 +440,10 @@ export function WatchView({
           }
           setToast(
             localOnly
-              ? `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" locally (kept on Google Drive).`
+              ? `Deleted ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" locally (kept on Google Drive). Statistics kept in Stats.`
               : syncedDrive
-                ? `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" in Kyaru and Google Drive.`
-                : `Removed ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" (Drive deletion queued for next sync).`,
+                ? `Deleted ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" in Kyaru and Google Drive. Statistics kept in Stats.`
+                : `Deleted ${deletedCount} episode${deletedCount === 1 ? "" : "s"} from "${deleteTarget.showTitle}" (Drive deletion queued for next sync). Statistics kept in Stats.`,
           );
         }
         setDeleteTarget(null);
@@ -459,6 +465,7 @@ export function WatchView({
       deleteTarget,
       removingEpisodes,
       services,
+      shows,
       selectedWorkUid,
       resetEpisodeSelection,
       onShelfMutated,
@@ -1076,7 +1083,7 @@ export function WatchView({
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3.5 font-semibold tabular-nums text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>Remove Selected ({selectedInShowCount})</span>
+                  <span>Delete Selected ({selectedInShowCount})</span>
                 </button>
               </div>
             </div>
@@ -1858,18 +1865,19 @@ export function WatchView({
         services={services}
         title={
           deleteTarget?.kind === "work"
-            ? `Delete "${deleteTarget.title}"?`
+            ? "Delete this work?"
             : deleteTarget
-              ? `Remove ${deleteTarget.unitUids.length} episode${deleteTarget.unitUids.length === 1 ? "" : "s"}?`
-              : "Delete from Watch?"
+              ? `Delete ${deleteTarget.unitUids.length} episode${deleteTarget.unitUids.length === 1 ? "" : "s"}?`
+              : "Delete this work?"
         }
         itemSummary={
           deleteTarget?.kind === "work"
-            ? "Removes this show and its episodes from Watch."
+            ? "This work and its episodes will be deleted."
             : deleteTarget
               ? `From "${deleteTarget.showTitle}"`
               : ""
         }
+        notice="Watch statistics and history will be kept in Stats → Media."
         itemNames={
           deleteTarget?.kind === "work"
             ? [deleteTarget.title]

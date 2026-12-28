@@ -502,17 +502,17 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
 
     // Cancel confirmation leaves episodes untouched
     fireEvent.click(
-      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+      screen.getByRole("button", { name: /Delete Selected \(2\)/i }),
     );
     expect(
-      screen.getByRole("heading", { name: /Remove 2 episodes\?/i }),
+      screen.getByRole("heading", { name: /Delete 2 episodes\?/i }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
     expect(deleteSpy).not.toHaveBeenCalled();
 
     // Confirm removal deletes Ep. 1 and Ep. 3 and leaves Ep. 2 playable in the show
     fireEvent.click(
-      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+      screen.getByRole("button", { name: /Delete Selected \(2\)/i }),
     );
     fireEvent.click(screen.getByRole("button", { name: /Delete Locally/i }));
 
@@ -522,7 +522,7 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
       expect(deleteSpy).toHaveBeenCalledWith(ep3.unitUid, { localOnly: true });
       expect(deleteSpy).not.toHaveBeenCalledWith(ep2.unitUid, expect.anything());
       expect(
-        screen.getByText(/Removed 2 episodes from "Frieren" locally/i),
+        screen.getByText(/Deleted 2 episodes from "Frieren" locally/i),
       ).toBeTruthy();
     });
 
@@ -607,7 +607,7 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Select Episodes/i }));
     fireEvent.click(screen.getByRole("button", { name: /^Select All$/i }));
     fireEvent.click(
-      screen.getByRole("button", { name: /Remove Selected \(2\)/i }),
+      screen.getByRole("button", { name: /Delete Selected \(2\)/i }),
     );
     fireEvent.click(screen.getByLabelText(/Kyaru & Google Drive/i));
     fireEvent.click(
@@ -617,7 +617,7 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Watch" })).toBeTruthy();
       expect(
-        screen.getByText(/Removed 2 episodes from "Show Alpha"/i),
+        screen.getByText(/Deleted 2 episodes from "Show Alpha"/i),
       ).toBeTruthy();
     });
     expect(screen.queryByText("Show Alpha")).toBeNull();
@@ -644,7 +644,7 @@ describe("WatchView (Watch tab & YouTube yt-dlp import)", () => {
       screen.getByRole("checkbox", { name: /Select episode Ep\. 1/i }),
     );
     fireEvent.click(
-      screen.getByRole("button", { name: /Remove Selected \(1\)/i }),
+      screen.getByRole("button", { name: /Delete Selected \(1\)/i }),
     );
     fireEvent.click(screen.getByRole("button", { name: /Delete Locally/i }));
 

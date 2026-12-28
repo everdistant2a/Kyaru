@@ -476,13 +476,18 @@ describe("LibraryView upgrades", () => {
 
     // Edit Work preserves intentional custom category and shows Reset to default (Playing)
     fireEvent.click(screen.getByRole("button", { name: "Edit Work" }));
+    expect(screen.queryByLabelText("Target Chars")).toBeNull();
+    expect(screen.queryByLabelText("Target Units")).toBeNull();
     const editCategorySelect = screen.getByLabelText("Category") as HTMLSelectElement;
-    const editSubcategoryInput = screen.getByLabelText("Subcategory") as HTMLInputElement;
+    const editSubcategorySelect = screen.getByLabelText("Subcategory") as HTMLSelectElement;
     expect(editCategorySelect.value).toBe("Watching");
     expect(
       screen.getByRole("button", { name: "Reset to default (Playing)" }),
     ).toBeTruthy();
-    fireEvent.change(editSubcategoryInput, { target: { value: "Video Game RPG" } });
+    fireEvent.change(editSubcategorySelect, { target: { value: "__custom__" } });
+    fireEvent.change(screen.getByLabelText("Custom subcategory"), {
+      target: { value: "Video Game RPG" },
+    });
     expect(editCategorySelect.value).toBe("Watching");
     fireEvent.click(screen.getByRole("button", { name: "Close modal" }));
 

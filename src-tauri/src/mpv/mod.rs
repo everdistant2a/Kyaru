@@ -1093,8 +1093,28 @@ impl NativeVideoController {
             }
             NativeVideoCommand::SeekLive => {
                 // Jump to the live edge of a seekable HLS/DASH livestream and resume playback.
-                let _ = self.send_command(lib, handle, &["seek", "100", "absolute-percent"]);
+                // Prefer `seek <seconds> absolute` using the observed demuxer cache / duration
+                // (matching the progress bar) because `seek 100 absolute-percent` is frequently
+                // ignored or unsupported on live HLS/DASH streams in libmpv.
+                let live_edge = self
+                    .inner
+                    .state
+                    .lock()
+                    .ok()
+                    .map(|st| st.demuxer_cache_time.max(st.duration))
+                    .unwrap_or(0.0);
+                let seek_res = if live_edge.is_finite() && live_edge > 0.0 {
+                    let target = (live_edge - 1.0).max(0.0);
+                    let s = format!("{target:.3}");
+                    self.send_command(lib, handle, &["seek", &s, "absolute"])
+                        .or_else(|_| {
+                            self.send_command(lib, handle, &["seek", "100", "absolute-percent"])
+                        })
+                } else {
+                    self.send_command(lib, handle, &["seek", "100", "absolute-percent"])
+                };
                 let _ = self.set_prop_string(lib, handle, "pause", "no");
+                seek_res?;
             }
             NativeVideoCommand::SetSpeed { speed } => {
                 if speed.is_finite() {

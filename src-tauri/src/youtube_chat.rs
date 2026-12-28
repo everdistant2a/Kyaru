@@ -14,7 +14,7 @@ use url::Url;
 use crate::db::error::DbError;
 use crate::remote_fetch::{fetch_public_bytes, FetchMethod, MAX_TEXT_BYTES};
 
-const DEFAULT_CLIENT_VERSION: &str = "2.20250101.00.00";
+const DEFAULT_CLIENT_VERSION: &str = "2.20260101.00.00";
 const MIN_POLL_TIMEOUT_MS: u64 = 1_500;
 const MAX_POLL_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_POLL_TIMEOUT_MS: u64 = 4_000;
@@ -208,12 +208,19 @@ fn extract_balanced_json_object(s: &str) -> Option<&str> {
     None
 }
 
+fn normalize_web_client_version(raw: Option<String>) -> String {
+    match raw {
+        Some(v) if v.trim().starts_with("2.") => v.trim().to_string(),
+        _ => DEFAULT_CLIENT_VERSION.to_string(),
+    }
+}
+
 /// Parses `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, and initial live-chat
 /// or replay continuation token from a YouTube watch page HTML document.
 pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatSession {
     let api_key = extract_quoted_json_field(html, "INNERTUBE_API_KEY").unwrap_or_default();
-    let client_version = extract_quoted_json_field(html, "INNERTUBE_CLIENT_VERSION")
-        .unwrap_or_else(|| DEFAULT_CLIENT_VERSION.to_string());
+    let client_version =
+        normalize_web_client_version(extract_quoted_json_field(html, "INNERTUBE_CLIENT_VERSION"));
 
     if api_key.is_empty() {
         return YoutubeChatSession {
@@ -261,10 +268,18 @@ pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatS
         };
     };
 
+    let has_replay_continuation = renderer
+        .get("continuations")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|c| c.get("liveChatReplayContinuationData").is_some())
+        });
     let is_replay = renderer
         .get("isReplay")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(has_replay_continuation)
+        || has_replay_continuation;
 
     // Prefer "Live chat" (all messages) subMenuItem when present; fall back to
     // the renderer's default `continuations[0]`.
@@ -318,19 +333,18 @@ fn extract_initial_continuation(renderer: &Value) -> Option<String> {
         .and_then(Value::as_array)
     {
         // Prefer an item explicitly mentioning "Live chat" / "チャット" (non-top) or index 1, else 0.
+        fn extract_item_token(item: &Value) -> Option<&str> {
+            item.pointer("/continuation/reloadContinuationData/continuation")
+                .or_else(|| {
+                    item.pointer("/continuation/liveChatReplayContinuationData/continuation")
+                })
+                .and_then(Value::as_str)
+        }
         let preferred = items
             .iter()
             .skip(1)
-            .find_map(|item| {
-                item.pointer("/continuation/reloadContinuationData/continuation")
-                    .and_then(Value::as_str)
-            })
-            .or_else(|| {
-                items.first().and_then(|item| {
-                    item.pointer("/continuation/reloadContinuationData/continuation")
-                        .and_then(Value::as_str)
-                })
-            });
+            .find_map(extract_item_token)
+            .or_else(|| items.first().and_then(extract_item_token));
         if let Some(token) = preferred.filter(|t| !t.trim().is_empty()) {
             return Some(token.to_string());
         }
@@ -557,14 +571,14 @@ pub fn parse_poll_chat_response(body: &Value, is_replay: bool) -> PollYoutubeCha
         .and_then(|c| c.get("continuations"))
         .and_then(Value::as_array)
     {
+        let mut fallback_seek: Option<(String, Option<u64>)> = None;
         for c in conts {
-            let data = c
+            let sequential = c
                 .get("invalidationContinuationData")
                 .or_else(|| c.get("timedContinuationData"))
                 .or_else(|| c.get("liveChatReplayContinuationData"))
-                .or_else(|| c.get("playerSeekContinuationData"))
                 .or_else(|| c.get("reloadContinuationData"));
-            if let Some(d) = data {
+            if let Some(d) = sequential {
                 if let Some(tok) = d
                     .get("continuation")
                     .and_then(Value::as_str)
@@ -579,6 +593,29 @@ pub fn parse_poll_chat_response(body: &Value, is_replay: bool) -> PollYoutubeCha
                         timeout_ms = ms.clamp(MIN_POLL_TIMEOUT_MS, MAX_POLL_TIMEOUT_MS);
                     }
                     break;
+                }
+            }
+            if fallback_seek.is_none() {
+                if let Some(d) = c.get("playerSeekContinuationData") {
+                    if let Some(tok) = d
+                        .get("continuation")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let ms = d
+                            .get("timeoutMs")
+                            .or_else(|| d.get("timeUntilLastMessageMsec"))
+                            .and_then(Value::as_u64);
+                        fallback_seek = Some((tok.to_string(), ms));
+                    }
+                }
+            }
+        }
+        if next_continuation.is_none() {
+            if let Some((tok, ms)) = fallback_seek {
+                next_continuation = Some(tok);
+                if let Some(v) = ms {
+                    timeout_ms = v.clamp(MIN_POLL_TIMEOUT_MS, MAX_POLL_TIMEOUT_MS);
                 }
             }
         }
@@ -616,6 +653,36 @@ pub async fn init_youtube_chat(raw_url_or_id: &str) -> Result<YoutubeChatSession
     Ok(parse_watch_page_chat_session(&video_id, &html))
 }
 
+fn build_poll_payload(
+    client_version: &str,
+    continuation: &str,
+    include_player_offset_ms: Option<i64>,
+) -> Value {
+    let mut payload = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": client_version,
+                "hl": "ja",
+                "gl": "JP"
+            }
+        },
+        "continuation": continuation
+    });
+
+    if let Some(offset_ms) = include_player_offset_ms.filter(|&ms| ms >= 0) {
+        payload["currentPlayerState"] = serde_json::json!({
+            "playerOffsetMs": offset_ms.to_string()
+        });
+    }
+
+    payload
+}
+
+fn is_invalid_argument_error(err_text: &str) -> bool {
+    err_text.contains("HTTP 400") || err_text.contains("INVALID_ARGUMENT")
+}
+
 /// Polls the next batch of live chat or VOD replay messages from YouTube InnerTube.
 pub async fn poll_youtube_chat(
     input: PollYoutubeChatInput,
@@ -636,58 +703,78 @@ pub async fn poll_youtube_chat(
         ));
     }
 
-    let endpoint = if input.is_replay {
-        "get_live_chat_replay"
-    } else {
-        "get_live_chat"
-    };
-    let url = format!("https://www.youtube.com/youtubei/v1/live_chat/{endpoint}?key={api_key}");
-
-    let client_version = if input.client_version.trim().is_empty() {
-        DEFAULT_CLIENT_VERSION
-    } else {
-        input.client_version.trim()
-    };
-
-    let mut payload = serde_json::json!({
-        "context": {
-            "client": {
-                "clientName": "WEB",
-                "clientVersion": client_version,
-                "hl": "ja",
-                "gl": "JP"
-            }
-        },
-        "continuation": continuation
-    });
-
-    if input.is_replay {
-        if let Some(offset_ms) = input.player_offset_ms.filter(|&ms| ms >= 0) {
-            payload["currentPlayerState"] = serde_json::json!({
-                "playerOffsetMs": offset_ms.to_string()
-            });
-        }
-    }
+    let client_version = normalize_web_client_version(
+        (!input.client_version.trim().is_empty()).then(|| input.client_version.trim().to_string()),
+    );
 
     let mut headers = HashMap::new();
     headers.insert("Content-Type".to_string(), "application/json".to_string());
     headers.insert("Origin".to_string(), "https://www.youtube.com".to_string());
     headers.insert("Referer".to_string(), "https://www.youtube.com/".to_string());
+    headers.insert(
+        "Accept-Language".to_string(),
+        "ja,en-US;q=0.9,en;q=0.8".to_string(),
+    );
+    headers.insert("X-YouTube-Client-Name".to_string(), "1".to_string());
+    headers.insert(
+        "X-YouTube-Client-Version".to_string(),
+        client_version.clone(),
+    );
 
-    let bytes = fetch_public_bytes(
-        &url,
-        FetchMethod::Post,
-        Some(payload.to_string()),
-        Some(headers),
-        MAX_TEXT_BYTES,
-    )
-    .await
-    .map_err(|e| DbError::Validation(format!("YouTube chat poll failed: {e}")))?;
+    // Build ordered fallback attempts so HTTP 400 INVALID_ARGUMENT caused by
+    // `currentPlayerState.playerOffsetMs` on reload tokens or live/replay endpoint
+    // mismatches recovers automatically.
+    let mut attempts: Vec<(bool, Option<i64>)> = Vec::new();
+    let initial_offset = if input.is_replay {
+        input.player_offset_ms.filter(|&ms| ms >= 0)
+    } else {
+        None
+    };
+    attempts.push((input.is_replay, initial_offset));
+    if input.is_replay && initial_offset.is_some() {
+        attempts.push((true, None));
+    }
+    attempts.push((!input.is_replay, None));
 
-    let val: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| DbError::Validation(format!("Invalid YouTube chat JSON: {e}")))?;
+    let mut last_err: Option<String> = None;
+    for (attempt_is_replay, attempt_offset) in attempts {
+        let endpoint = if attempt_is_replay {
+            "get_live_chat_replay"
+        } else {
+            "get_live_chat"
+        };
+        let url = format!("https://www.youtube.com/youtubei/v1/live_chat/{endpoint}?key={api_key}");
+        let payload = build_poll_payload(&client_version, continuation, attempt_offset);
 
-    Ok(parse_poll_chat_response(&val, input.is_replay))
+        match fetch_public_bytes(
+            &url,
+            FetchMethod::Post,
+            Some(payload.to_string()),
+            Some(headers.clone()),
+            MAX_TEXT_BYTES,
+        )
+        .await
+        {
+            Ok(bytes) => {
+                let val: Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| DbError::Validation(format!("Invalid YouTube chat JSON: {e}")))?;
+                return Ok(parse_poll_chat_response(&val, attempt_is_replay));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let retryable = is_invalid_argument_error(&msg);
+                last_err = Some(msg);
+                if !retryable {
+                    break;
+                }
+            }
+        }
+    }
+
+    Err(DbError::Validation(format!(
+        "YouTube chat poll failed: {}",
+        last_err.unwrap_or_else(|| "Unknown error".to_string())
+    )))
 }
 
 #[cfg(test)]
@@ -805,5 +892,40 @@ mod tests {
         let m2 = &res.messages[1];
         assert_eq!(m2.superchat_amount.as_deref(), Some("¥500"));
         assert_eq!(m2.plain_text, "配信お疲れ様！");
+    }
+
+    #[test]
+    fn normalizes_client_version_and_prefers_sequential_replay_continuation() {
+        assert_eq!(
+            normalize_web_client_version(Some("1.20240101.00.00".to_string())),
+            DEFAULT_CLIENT_VERSION
+        );
+        assert_eq!(
+            normalize_web_client_version(Some("2.20261228.01.00".to_string())),
+            "2.20261228.01.00"
+        );
+
+        let no_offset = build_poll_payload("2.20261228.01.00", "CONT_1", None);
+        assert!(no_offset.get("currentPlayerState").is_none());
+        let with_offset = build_poll_payload("2.20261228.01.00", "CONT_1", Some(12_345));
+        assert_eq!(
+            with_offset.pointer("/currentPlayerState/playerOffsetMs").and_then(Value::as_str),
+            Some("12345")
+        );
+
+        let json = serde_json::json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "continuations": [
+                        { "playerSeekContinuationData": { "continuation": "SEEK_ONLY" } },
+                        { "liveChatReplayContinuationData": { "continuation": "SEQ_REPLAY", "timeUntilLastMessageMsec": 2500 } }
+                    ],
+                    "actions": []
+                }
+            }
+        });
+        let res = parse_poll_chat_response(&json, true);
+        assert_eq!(res.next_continuation.as_deref(), Some("SEQ_REPLAY"));
+        assert_eq!(res.timeout_ms, 2500);
     }
 }

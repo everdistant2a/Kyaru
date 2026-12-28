@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CloudOff, HardDrive, Loader2, Trash2, X } from "lucide-react";
+import { CloudOff, HardDrive, Info, Loader2, Trash2, X } from "lucide-react";
 import type { AppServices } from "../services/types";
 
 export type DeleteScope = "local_only" | "local_and_drive";
@@ -10,6 +10,8 @@ export interface DeleteItemsModalProps {
   title: string;
   itemSummary: string;
   itemNames?: string[];
+  /** Optional informational note shown above the scope picker (e.g. statistics are kept). */
+  notice?: string;
   busy?: boolean;
   onCancel: () => void;
   onConfirm: (scope: DeleteScope, driveConnected: boolean) => Promise<void> | void;
@@ -21,6 +23,7 @@ export function DeleteItemsModal({
   title,
   itemSummary,
   itemNames,
+  notice,
   busy = false,
   onCancel,
   onConfirm,
@@ -127,6 +130,16 @@ export function DeleteItemsModal({
                   and {overflowCount} more…
                 </p>
               )}
+            </div>
+          )}
+
+          {notice && (
+            <div
+              role="note"
+              className="flex items-start gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 py-2.5 text-xs text-[var(--m3-on-surface)]"
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--m3-primary)]" />
+              <span>{notice}</span>
             </div>
           )}
 

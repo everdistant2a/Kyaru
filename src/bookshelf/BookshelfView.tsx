@@ -883,8 +883,14 @@ export function BookshelfView({
       const localOnly = scope === "local_only";
       let deletedCount = 0;
       try {
+        // Delete the work's units (files/volumes) rather than the Work row itself:
+        // unit FKs are `ON DELETE SET NULL`, so sessions, events, and rollups stay
+        // intact in Stats → Media, whereas deleting the Work would cascade them away.
         for (const uid of deleteTarget.workUids) {
-          await services.deleteWork(uid, { localOnly });
+          const detail = await services.getWorkDetail(uid);
+          for (const unit of detail.units) {
+            await services.deleteUnit(unit.uid, { localOnly });
+          }
           deletedCount += 1;
         }
         let syncedDrive = false;
@@ -909,10 +915,10 @@ export function BookshelfView({
         onShelfMutated?.();
         setRelinkNotice(
           localOnly
-            ? `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} locally (kept on Google Drive).`
+            ? `Deleted ${deletedCount} work${deletedCount === 1 ? "" : "s"} locally (kept on Google Drive). Statistics kept in Stats.`
             : syncedDrive
-              ? `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} from Kyaru and Google Drive.`
-              : `Deleted ${deletedCount} item${deletedCount === 1 ? "" : "s"} (Drive deletion queued for next sync).`,
+              ? `Deleted ${deletedCount} work${deletedCount === 1 ? "" : "s"} from Kyaru and Google Drive. Statistics kept in Stats.`
+              : `Deleted ${deletedCount} work${deletedCount === 1 ? "" : "s"} (Drive deletion queued for next sync). Statistics kept in Stats.`,
         );
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -975,14 +981,15 @@ export function BookshelfView({
         services={services}
         title={
           deleteTarget && deleteTarget.names.length > 1
-            ? `Delete ${deleteTarget.names.length} items from Library?`
-            : "Delete from Library?"
+            ? `Delete ${deleteTarget.names.length} works?`
+            : "Delete this work?"
         }
         itemSummary={
           deleteTarget && deleteTarget.workUids.length > 1
-            ? `${deleteTarget.workUids.length} works will be removed.`
-            : "This item will be removed from your Library."
+            ? `${deleteTarget.workUids.length} works and their files will be deleted.`
+            : "This work and its files will be deleted."
         }
+        notice="Reading statistics and history will be kept in Stats → Media."
         itemNames={deleteTarget?.names}
         busy={deletingWorks}
         onCancel={() => setDeleteTarget(null)}
