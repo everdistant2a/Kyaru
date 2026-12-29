@@ -58,6 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf();
+    kyaru_lib::video::init_ytdlp_cookie_config(&app_data_dir);
     let covers_dir = app_data_dir.join("covers");
     let covers = CoverStore::new(covers_dir)?;
     let media_assets = kyaru_lib::media_assets::MediaAssetStore::new(app_data_dir.join("media"))?;

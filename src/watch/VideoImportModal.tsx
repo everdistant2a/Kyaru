@@ -32,6 +32,8 @@ import type {
   WatchShelfWork,
   YoutubeImportResult,
   YoutubeInspectResult,
+  YtdlpCookieConfig,
+  YtdlpCookieMode,
   YtdlpStatus,
 } from "../services/types";
 import {
@@ -101,6 +103,16 @@ export function VideoImportModal({
 
   // YouTube / yt-dlp state
   const [ytdlpStatus, setYtdlpStatus] = useState<YtdlpStatus | null>(null);
+  const [cookieConfig, setCookieConfig] = useState<YtdlpCookieConfig>({
+    mode: "none",
+    browser: "firefox",
+    browserProfile: "",
+    cookiesFilePath: "",
+  });
+  const [cookiesOpen, setCookiesOpen] = useState(false);
+  const [savingCookies, setSavingCookies] = useState(false);
+  const [cookieMessage, setCookieMessage] = useState<string | null>(null);
+  const [cookieError, setCookieError] = useState<string | null>(null);
   const [ytUrl, setYtUrl] = useState("");
   const [inspecting, setInspecting] = useState(false);
   const [inspected, setInspected] = useState<YoutubeInspectResult | null>(null);
@@ -131,6 +143,20 @@ export function VideoImportModal({
         if (active) setYtdlpStatus(s);
       })
       .catch(() => {});
+    if (typeof services.getYtdlpCookieConfig === "function") {
+      void services
+        .getYtdlpCookieConfig()
+        .then((cfg) => {
+          if (!active) return;
+          setCookieConfig({
+            mode: cfg.mode,
+            browser: cfg.browser || "firefox",
+            browserProfile: cfg.browserProfile || "",
+            cookiesFilePath: cfg.cookiesFilePath || "",
+          });
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
@@ -152,6 +178,58 @@ export function VideoImportModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [browsingFolder, importing, onClose, scanningFolder]);
 
+  const handleSaveCookies = async () => {
+    setSavingCookies(true);
+    setCookieError(null);
+    setCookieMessage(null);
+    try {
+      const saved = await services.updateYtdlpCookieConfig({
+        mode: cookieConfig.mode,
+        browser: cookieConfig.mode === "browser" ? cookieConfig.browser || "firefox" : cookieConfig.browser,
+        browserProfile: cookieConfig.browserProfile,
+        cookiesFilePath: cookieConfig.cookiesFilePath,
+      });
+      setCookieConfig({
+        mode: saved.mode,
+        browser: saved.browser || "firefox",
+        browserProfile: saved.browserProfile || "",
+        cookiesFilePath: saved.cookiesFilePath || "",
+      });
+      setCookieMessage(
+        saved.mode === "none"
+          ? "Cleared YouTube cookies."
+          : saved.mode === "browser"
+            ? `Using cookies from ${saved.browser}${saved.browserProfile ? ` (${saved.browserProfile})` : ""}.`
+            : "Using cookies.txt file.",
+      );
+    } catch (err) {
+      setCookieError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingCookies(false);
+    }
+  };
+
+  const handlePickCookiesFile = async () => {
+    if (typeof services.pickLocalFile !== "function") return;
+    try {
+      const picked = await services.pickLocalFile({
+        title: "Select YouTube cookies.txt file",
+        filters: [{ name: "Cookies files", extensions: ["txt"] }],
+      });
+      if (picked) {
+        setCookieConfig((prev) => ({
+          ...prev,
+          mode: "file",
+          cookiesFilePath: picked,
+        }));
+        setCookieError(null);
+        setCookieMessage(null);
+      }
+    } catch {
+      // Ignore canceled picker
+    }
+  };
+
   const handleInspectYoutube = async () => {
     const trimmed = ytUrl.trim();
     if (!trimmed) return;
@@ -165,7 +243,14 @@ export function VideoImportModal({
         setYtWorkTitle(info.channel);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      if (
+        msg.toLowerCase().includes("cookies") ||
+        msg.toLowerCase().includes("sign in to confirm")
+      ) {
+        setCookiesOpen(true);
+      }
     } finally {
       setInspecting(false);
     }
@@ -702,6 +787,172 @@ export function VideoImportModal({
                   )}
                 </div>
               )}
+
+              {/* YouTube Cookies (device-local yt-dlp authentication) */}
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)]/70">
+                <button
+                  type="button"
+                  onClick={() => setCookiesOpen((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] text-[var(--m3-on-surface)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    {cookiesOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
+                    )}
+                    YouTube Cookies (yt-dlp)
+                  </span>
+                  <span className="text-[10px] text-[var(--m3-on-surface-variant)]">
+                    {cookieConfig.mode === "none"
+                      ? "Off"
+                      : cookieConfig.mode === "browser"
+                        ? `Browser: ${cookieConfig.browser || "firefox"}`
+                        : "cookies.txt"}
+                  </span>
+                </button>
+                {cookiesOpen && (
+                  <div className="space-y-2.5 border-t border-[var(--border-subtle)] px-3 py-2.5 text-[11px]">
+                    <p className="text-[10px] text-[var(--m3-on-surface-variant)]">
+                      Use your signed-in browser or an exported Netscape{" "}
+                      <code className="font-mono">cookies.txt</code> when YouTube asks to confirm
+                      you&apos;re not a bot. Stored locally on this device only (never synced).
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: "none", label: "None" },
+                          { id: "browser", label: "From Browser" },
+                          { id: "file", label: "cookies.txt" },
+                        ] as { id: YtdlpCookieMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setCookieConfig((prev) => ({ ...prev, mode: opt.id }));
+                            setCookieError(null);
+                            setCookieMessage(null);
+                          }}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+                            cookieConfig.mode === opt.id
+                              ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)]/30 text-[var(--m3-on-surface)]"
+                              : "border-[var(--border-subtle)] bg-[var(--m3-surface)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {cookieConfig.mode === "browser" && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-[var(--m3-on-surface-variant)]">
+                            Browser
+                          </span>
+                          <select
+                            aria-label="YouTube cookies browser"
+                            value={cookieConfig.browser || "firefox"}
+                            onChange={(e) => {
+                              setCookieConfig((prev) => ({ ...prev, browser: e.target.value }));
+                              setCookieError(null);
+                              setCookieMessage(null);
+                            }}
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                          >
+                            <option value="firefox">Firefox</option>
+                            <option value="chrome">Chrome</option>
+                            <option value="chromium">Chromium</option>
+                            <option value="brave">Brave</option>
+                            <option value="edge">Edge</option>
+                            <option value="vivaldi">Vivaldi</option>
+                            <option value="opera">Opera</option>
+                            <option value="safari">Safari</option>
+                            <option value="whale">Whale</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[10px] text-[var(--m3-on-surface-variant)]">
+                            Profile (optional)
+                          </span>
+                          <input
+                            type="text"
+                            value={cookieConfig.browserProfile}
+                            onChange={(e) => {
+                              setCookieConfig((prev) => ({
+                                ...prev,
+                                browserProfile: e.target.value,
+                              }));
+                              setCookieError(null);
+                              setCookieMessage(null);
+                            }}
+                            placeholder="e.g. default-release or Profile 1"
+                            className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1.5 text-xs text-[var(--m3-on-surface)]"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {cookieConfig.mode === "file" && (
+                      <div className="space-y-1">
+                        <span className="block text-[10px] text-[var(--m3-on-surface-variant)]">
+                          cookies.txt path
+                        </span>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={cookieConfig.cookiesFilePath}
+                            onChange={(e) => {
+                              setCookieConfig((prev) => ({
+                                ...prev,
+                                cookiesFilePath: e.target.value,
+                              }));
+                              setCookieError(null);
+                              setCookieMessage(null);
+                            }}
+                            placeholder="/path/to/cookies.txt"
+                            className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--m3-on-surface)]"
+                          />
+                          {services.kind === "desktop" && (
+                            <button
+                              type="button"
+                              onClick={() => void handlePickCookiesFile()}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-high)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--m3-on-surface)] cursor-pointer"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                              Browse
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {cookieError && (
+                      <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                        {cookieError}
+                      </div>
+                    )}
+                    {cookieMessage && (
+                      <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                        {cookieMessage}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingCookies}
+                        onClick={() => void handleSaveCookies()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-high)] px-3 py-1.5 text-[11px] font-semibold text-[var(--m3-on-surface)] disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingCookies && <Loader2 className="h-3 w-3 animate-spin" />}
+                        Save Cookies
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* URL Input + Inspect */}
               <div className="space-y-1.5">

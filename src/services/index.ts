@@ -500,6 +500,16 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.checkYtdlpStatus();
       }),
+    getYtdlpCookieConfig: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getYtdlpCookieConfig();
+      }),
+    updateYtdlpCookieConfig: (config) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.updateYtdlpCookieConfig(config);
+      }),
     inspectYoutubeUrl: (url) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

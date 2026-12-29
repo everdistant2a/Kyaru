@@ -53,15 +53,202 @@ const SKIPPED_SCAN_DIRS_LOWER: &[&str] = &[
 ];
 const YTDLP_INSPECT_TIMEOUT_SECS: u64 = 45;
 const YTDLP_DOWNLOAD_TIMEOUT_SECS: u64 = 900;
+const YTDLP_COOKIES_FILENAME: &str = "ytdlp_cookies.json";
+const ALLOWED_COOKIE_BROWSERS: &[&str] = &[
+    "firefox",
+    "chrome",
+    "chromium",
+    "brave",
+    "edge",
+    "vivaldi",
+    "opera",
+    "safari",
+    "whale",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtdlpCookieMode {
+    #[default]
+    None,
+    Browser,
+    File,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtdlpCookieConfig {
+    #[serde(default)]
+    pub mode: YtdlpCookieMode,
+    #[serde(default)]
+    pub browser: String,
+    #[serde(default)]
+    pub browser_profile: String,
+    #[serde(default)]
+    pub cookies_file_path: String,
+}
+
+fn ytdlp_cookie_state() -> &'static std::sync::RwLock<(Option<PathBuf>, YtdlpCookieConfig)> {
+    static STATE: OnceLock<std::sync::RwLock<(Option<PathBuf>, YtdlpCookieConfig)>> =
+        OnceLock::new();
+    STATE.get_or_init(|| std::sync::RwLock::new((None, YtdlpCookieConfig::default())))
+}
+
+/// Initializes device-local `yt-dlp` cookie settings from `<app_data_dir>/ytdlp_cookies.json`.
+pub fn init_ytdlp_cookie_config(app_data_dir: &Path) {
+    let path = app_data_dir.join(YTDLP_COOKIES_FILENAME);
+    let loaded = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<YtdlpCookieConfig>(&raw).ok())
+        .unwrap_or_default();
+    if let Ok(mut guard) = ytdlp_cookie_state().write() {
+        *guard = (Some(path), loaded);
+    }
+}
+
+pub fn get_ytdlp_cookie_config() -> YtdlpCookieConfig {
+    ytdlp_cookie_state()
+        .read()
+        .map(|g| g.1.clone())
+        .unwrap_or_default()
+}
+
+fn validate_and_normalize_cookie_config(
+    mut cfg: YtdlpCookieConfig,
+) -> Result<YtdlpCookieConfig, DbError> {
+    cfg.browser = cfg.browser.trim().to_ascii_lowercase();
+    cfg.browser_profile = cfg.browser_profile.trim().to_string();
+    cfg.cookies_file_path = cfg.cookies_file_path.trim().to_string();
+
+    match cfg.mode {
+        YtdlpCookieMode::None => {
+            Ok(cfg)
+        }
+        YtdlpCookieMode::Browser => {
+            if !ALLOWED_COOKIE_BROWSERS.contains(&cfg.browser.as_str()) {
+                return Err(DbError::Validation(format!(
+                    "Unsupported browser '{}'. Choose one of: {}",
+                    cfg.browser,
+                    ALLOWED_COOKIE_BROWSERS.join(", ")
+                )));
+            }
+            if cfg.browser_profile.contains('\n')
+                || cfg.browser_profile.contains('\r')
+                || cfg.browser_profile.contains('\0')
+                || cfg.browser_profile.starts_with('-')
+            {
+                return Err(DbError::Validation(
+                    "Invalid browser profile name".to_string(),
+                ));
+            }
+            Ok(cfg)
+        }
+        YtdlpCookieMode::File => {
+            if cfg.cookies_file_path.is_empty() {
+                return Err(DbError::Validation(
+                    "Please choose a cookies.txt file path".to_string(),
+                ));
+            }
+            if cfg.cookies_file_path.contains('\n')
+                || cfg.cookies_file_path.contains('\r')
+                || cfg.cookies_file_path.contains('\0')
+            {
+                return Err(DbError::Validation(
+                    "Invalid cookies file path".to_string(),
+                ));
+            }
+            let p = Path::new(&cfg.cookies_file_path);
+            if !p.is_file() {
+                return Err(DbError::Validation(format!(
+                    "Cookies file not found: {}",
+                    cfg.cookies_file_path
+                )));
+            }
+            Ok(cfg)
+        }
+    }
+}
+
+pub fn update_ytdlp_cookie_config(cfg: YtdlpCookieConfig) -> Result<YtdlpCookieConfig, DbError> {
+    let normalized = validate_and_normalize_cookie_config(cfg)?;
+    let path_opt = ytdlp_cookie_state()
+        .read()
+        .ok()
+        .and_then(|g| g.0.clone());
+
+    if let Some(path) = path_opt {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let json = serde_json::to_string_pretty(&normalized).map_err(|e| {
+            DbError::Validation(format!("Failed to serialize yt-dlp cookie config: {e}"))
+        })?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json.as_bytes()).map_err(|e| {
+            DbError::Validation(format!("Failed to write yt-dlp cookie config: {e}"))
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            DbError::Validation(format!("Failed to persist yt-dlp cookie config: {e}"))
+        })?;
+    }
+
+    if let Ok(mut guard) = ytdlp_cookie_state().write() {
+        guard.1 = normalized.clone();
+    }
+    // Clear cached format catalogs so subsequent requests pick up the updated cookies.
+    if let Ok(mut cache) = youtube_catalog_cache().lock() {
+        cache.clear();
+    }
+    Ok(normalized)
+}
+
+fn ytdlp_cookie_args(cfg: &YtdlpCookieConfig) -> Vec<String> {
+    match cfg.mode {
+        YtdlpCookieMode::None => Vec::new(),
+        YtdlpCookieMode::Browser => {
+            let browser = cfg.browser.trim();
+            if browser.is_empty() || !ALLOWED_COOKIE_BROWSERS.contains(&browser) {
+                return Vec::new();
+            }
+            let spec = if cfg.browser_profile.trim().is_empty() {
+                browser.to_string()
+            } else {
+                format!("{browser}:{}", cfg.browser_profile.trim())
+            };
+            vec!["--cookies-from-browser".to_string(), spec]
+        }
+        YtdlpCookieMode::File => {
+            let path = cfg.cookies_file_path.trim();
+            if path.is_empty() || !Path::new(path).is_file() {
+                return Vec::new();
+            }
+            vec!["--cookies".to_string(), path.to_string()]
+        }
+    }
+}
 
 async fn run_ytdlp(args: Vec<String>, timeout_secs: u64) -> Result<std::process::Output, DbError> {
+    let is_version_check = args.first().map(String::as_str) == Some("--version");
+    let final_args = if is_version_check {
+        args
+    } else {
+        let mut combined = ytdlp_cookie_args(&get_ytdlp_cookie_config());
+        combined.extend(args);
+        combined
+    };
     let join = tokio::time::timeout(
         Duration::from_secs(timeout_secs),
         tokio::task::spawn_blocking(move || {
             crate::fs_utils::silent_std_command("yt-dlp")
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8")
-                .args(args)
+                .args(final_args)
                 .output()
         }),
     )
@@ -5048,5 +5235,53 @@ mod tests {
             "https://manifest.googlevideo.com/live-1080.m3u8"
         );
         assert!(live_pick.audio_url.is_none());
+    }
+
+    #[test]
+    fn ytdlp_cookie_config_validates_and_builds_cli_args() {
+        assert!(ytdlp_cookie_args(&YtdlpCookieConfig::default()).is_empty());
+
+        let browser_cfg = validate_and_normalize_cookie_config(YtdlpCookieConfig {
+            mode: YtdlpCookieMode::Browser,
+            browser: "  Firefox ".into(),
+            browser_profile: "default-release".into(),
+            cookies_file_path: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            ytdlp_cookie_args(&browser_cfg),
+            vec!["--cookies-from-browser", "firefox:default-release"]
+        );
+
+        let bad_browser = validate_and_normalize_cookie_config(YtdlpCookieConfig {
+            mode: YtdlpCookieMode::Browser,
+            browser: "netscape".into(),
+            browser_profile: String::new(),
+            cookies_file_path: String::new(),
+        });
+        assert!(bad_browser.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let cookies_path = dir.path().join("cookies.txt");
+        std::fs::write(&cookies_path, "# Netscape HTTP Cookie File\n").unwrap();
+        let file_cfg = validate_and_normalize_cookie_config(YtdlpCookieConfig {
+            mode: YtdlpCookieMode::File,
+            browser: String::new(),
+            browser_profile: String::new(),
+            cookies_file_path: cookies_path.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            ytdlp_cookie_args(&file_cfg),
+            vec!["--cookies", &cookies_path.to_string_lossy()]
+        );
+
+        let missing_file = validate_and_normalize_cookie_config(YtdlpCookieConfig {
+            mode: YtdlpCookieMode::File,
+            browser: String::new(),
+            browser_profile: String::new(),
+            cookies_file_path: dir.path().join("missing.txt").to_string_lossy().into_owned(),
+        });
+        assert!(missing_file.is_err());
     }
 }

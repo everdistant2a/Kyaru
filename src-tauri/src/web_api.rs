@@ -822,6 +822,10 @@ pub fn build_router_with_connect(
                 get(check_ytdlp_status_handler),
             )
             .route(
+                "/api/v1/video/ytdlp/cookies",
+                get(get_ytdlp_cookie_config_handler).put(update_ytdlp_cookie_config_handler),
+            )
+            .route(
                 "/api/v1/video/youtube/inspect",
                 post(inspect_youtube_url_handler),
             )
@@ -4332,6 +4336,38 @@ async fn import_scanned_video_shows_handler(
 
 async fn check_ytdlp_status_handler() -> Json<crate::video::YtdlpStatus> {
     Json(crate::video::check_ytdlp_status().await)
+}
+
+async fn get_ytdlp_cookie_config_handler(
+    State(state): State<AppState>,
+) -> Result<Response, ApiError> {
+    if state.allow_lan {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "yt-dlp cookie configuration is disabled when allow_lan = true".to_string(),
+            }),
+        )
+            .into_response());
+    }
+    Ok(Json(crate::video::get_ytdlp_cookie_config()).into_response())
+}
+
+async fn update_ytdlp_cookie_config_handler(
+    State(state): State<AppState>,
+    Json(config): Json<crate::video::YtdlpCookieConfig>,
+) -> Result<Response, ApiError> {
+    if state.allow_lan {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "yt-dlp cookie configuration is disabled when allow_lan = true".to_string(),
+            }),
+        )
+            .into_response());
+    }
+    let updated = crate::video::update_ytdlp_cookie_config(config)?;
+    Ok(Json(updated).into_response())
 }
 
 #[derive(Deserialize)]

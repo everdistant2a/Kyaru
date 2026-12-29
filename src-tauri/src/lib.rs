@@ -669,6 +669,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            crate::video::init_ytdlp_cookie_config(&app_data_dir);
             let db_path = app_data_dir.join("kyaru.db");
             let db = DbHandle::open(&db_path).map_err(|e| std::io::Error::other(e.to_string()))?;
             let covers = CoverStore::new(app_data_dir.join("covers"))
@@ -1007,6 +1008,8 @@ pub fn run() {
             commands::scan_local_video_folder,
             commands::import_scanned_video_shows,
             commands::check_ytdlp_status_cmd,
+            commands::get_ytdlp_cookie_config_cmd,
+            commands::update_ytdlp_cookie_config_cmd,
             commands::inspect_youtube_url_cmd,
             commands::import_youtube_video_cmd,
             commands::resolve_unit_video_stream_cmd,

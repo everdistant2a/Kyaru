@@ -2155,6 +2155,18 @@ pub async fn check_ytdlp_status_cmd() -> crate::video::YtdlpStatus {
 }
 
 #[tauri::command]
+pub fn get_ytdlp_cookie_config_cmd() -> crate::video::YtdlpCookieConfig {
+    crate::video::get_ytdlp_cookie_config()
+}
+
+#[tauri::command]
+pub fn update_ytdlp_cookie_config_cmd(
+    config: crate::video::YtdlpCookieConfig,
+) -> Result<crate::video::YtdlpCookieConfig, DbError> {
+    crate::video::update_ytdlp_cookie_config(config)
+}
+
+#[tauri::command]
 pub async fn inspect_youtube_url_cmd(
     url: String,
 ) -> Result<crate::video::YoutubeInspectResult, DbError> {

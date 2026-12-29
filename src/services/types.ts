@@ -810,6 +810,8 @@ export interface AppServices {
     input: ImportScannedVideoShowsInput,
   ): Promise<ImportScannedVideoShowsResult>;
   checkYtdlpStatus(): Promise<YtdlpStatus>;
+  getYtdlpCookieConfig(): Promise<YtdlpCookieConfig>;
+  updateYtdlpCookieConfig(config: YtdlpCookieConfig): Promise<YtdlpCookieConfig>;
   inspectYoutubeUrl(url: string): Promise<YoutubeInspectResult>;
   importYoutubeVideo(req: YoutubeImportRequest): Promise<YoutubeImportResult>;
   resolveUnitVideoStream(
@@ -2562,6 +2564,15 @@ export interface YtdlpStatus {
   available: boolean;
   version: string | null;
   error: string | null;
+}
+
+export type YtdlpCookieMode = "none" | "browser" | "file";
+
+export interface YtdlpCookieConfig {
+  mode: YtdlpCookieMode;
+  browser: string;
+  browserProfile: string;
+  cookiesFilePath: string;
 }
 
 export interface YoutubeInspectResult {

@@ -7915,6 +7915,17 @@ export function createMockServices(): AppServices {
         error: null,
       };
     },
+    async getYtdlpCookieConfig() {
+      return {
+        mode: "none",
+        browser: "",
+        browserProfile: "",
+        cookiesFilePath: "",
+      };
+    },
+    async updateYtdlpCookieConfig(config) {
+      return { ...config };
+    },
     async inspectYoutubeUrl(url) {
       const trimmed = url.trim();
       if (!/^https?:\/\//i.test(trimmed)) {

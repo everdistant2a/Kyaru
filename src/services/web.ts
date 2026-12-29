@@ -1183,6 +1183,15 @@ export function createWebServices(baseUrl = ""): AppServices {
     checkYtdlpStatus() {
       return requestJson(api("/video/ytdlp/status"));
     },
+    getYtdlpCookieConfig() {
+      return requestJson(api("/video/ytdlp/cookies"));
+    },
+    updateYtdlpCookieConfig(config) {
+      return requestJson(api("/video/ytdlp/cookies"), {
+        method: "PUT",
+        body: JSON.stringify(config),
+      });
+    },
     inspectYoutubeUrl(url) {
       return requestJson(api("/video/youtube/inspect"), {
         method: "POST",

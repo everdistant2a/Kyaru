@@ -868,6 +868,12 @@ export function createDesktopServices(): AppServices {
     checkYtdlpStatus() {
       return invoke("check_ytdlp_status_cmd");
     },
+    getYtdlpCookieConfig() {
+      return invoke("get_ytdlp_cookie_config_cmd");
+    },
+    updateYtdlpCookieConfig(config) {
+      return invoke("update_ytdlp_cookie_config_cmd", { config });
+    },
     inspectYoutubeUrl(url) {
       return invoke("inspect_youtube_url_cmd", { url });
     },
