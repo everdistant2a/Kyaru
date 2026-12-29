@@ -380,6 +380,20 @@ fn extract_initial_continuation(renderer: &Value) -> Option<String> {
     None
 }
 
+fn normalize_emote_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        Some(format!("https:{trimmed}"))
+    } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn parse_runs(runs_val: Option<&Value>) -> (Vec<YoutubeChatRun>, String) {
     let mut runs = Vec::new();
     let mut plain = String::new();
@@ -398,12 +412,24 @@ fn parse_runs(runs_val: Option<&Value>) -> (Vec<YoutubeChatRun>, String) {
             continue;
         }
         if let Some(emoji) = item.get("emoji") {
+            let is_custom = emoji.get("isCustomEmoji").and_then(Value::as_bool);
+            let emoji_id = emoji.get("emojiId").and_then(Value::as_str).map(str::trim);
+            // Render standard Unicode emojis natively as text instead of fetching external PNGs.
+            if is_custom == Some(false) {
+                if let Some(glyph) = emoji_id.filter(|s| !s.is_empty()) {
+                    plain.push_str(glyph);
+                    runs.push(YoutubeChatRun::Text {
+                        text: glyph.to_string(),
+                    });
+                    continue;
+                }
+            }
             let label = emoji
                 .get("shortcuts")
                 .and_then(Value::as_array)
                 .and_then(|s| s.first())
                 .and_then(Value::as_str)
-                .or_else(|| emoji.get("emojiId").and_then(Value::as_str))
+                .or(emoji_id)
                 .or_else(|| {
                     emoji
                         .pointer("/image/accessibility/accessibilityData/label")
@@ -414,10 +440,20 @@ fn parse_runs(runs_val: Option<&Value>) -> (Vec<YoutubeChatRun>, String) {
             let image_url = emoji
                 .pointer("/image/thumbnails")
                 .and_then(Value::as_array)
-                .and_then(|thumbs| thumbs.last())
-                .and_then(|t| t.get("url"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
+                .and_then(|thumbs| {
+                    thumbs
+                        .last()
+                        .and_then(|t| t.get("url"))
+                        .and_then(Value::as_str)
+                        .and_then(normalize_emote_url)
+                        .or_else(|| {
+                            thumbs
+                                .first()
+                                .and_then(|t| t.get("url"))
+                                .and_then(Value::as_str)
+                                .and_then(normalize_emote_url)
+                        })
+                });
             if !label.is_empty() || image_url.is_some() {
                 if !label.is_empty() && !label.starts_with(':') {
                     plain.push_str(&label);
@@ -989,5 +1025,41 @@ mod tests {
         let res = parse_poll_chat_response(&json, true);
         assert_eq!(res.next_continuation.as_deref(), Some("SEQ_REPLAY"));
         assert_eq!(res.timeout_ms, 2500);
+    }
+
+    #[test]
+    fn normalizes_emote_urls_and_renders_standard_unicode_emoji_natively() {
+        let runs = serde_json::json!([
+            {
+                "emoji": {
+                    "emojiId": "🔥",
+                    "isCustomEmoji": false,
+                    "image": { "thumbnails": [{ "url": "https://fonts.gstatic.com/fire.png" }] }
+                }
+            },
+            {
+                "emoji": {
+                    "shortcuts": [":kyaru:"],
+                    "isCustomEmoji": true,
+                    "image": { "thumbnails": [{ "url": "//yt3.ggpht.com/kyaru.png" }] }
+                }
+            }
+        ]);
+        let (parsed, plain) = parse_runs(Some(&runs));
+        assert_eq!(plain, "🔥");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0],
+            YoutubeChatRun::Text {
+                text: "🔥".to_string()
+            }
+        );
+        assert_eq!(
+            parsed[1],
+            YoutubeChatRun::Emoji {
+                label: ":kyaru:".to_string(),
+                image_url: Some("https://yt3.ggpht.com/kyaru.png".to_string())
+            }
+        );
     }
 }

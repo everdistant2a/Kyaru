@@ -91,6 +91,43 @@ function formatOffsetMs(ms: number | null | undefined): string | null {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function ChatEmote({
+  src,
+  label,
+  large = false,
+}: {
+  src: string;
+  label: string;
+  large?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <span
+        className="mx-0.5 inline-block text-[11px] text-[var(--m3-on-surface-variant)]"
+        title={label}
+      >
+        {label}
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={label}
+      title={label}
+      referrerPolicy="no-referrer"
+      decoding="async"
+      onError={() => setFailed(true)}
+      className={`relative mx-0.5 inline-block align-middle object-contain transition-transform duration-150 ease-out hover:z-30 hover:scale-[1.85] hover:drop-shadow-lg ${
+        large ? "h-8 w-8" : "h-6 w-6"
+      }`}
+    />
+  );
+}
+
 export function YoutubeChatSidebar({
   services,
   videoUrlOrId,
@@ -445,17 +482,16 @@ export function YoutubeChatSidebar({
     run: YoutubeChatRun,
     msg: YoutubeChatMessage,
     idx: number,
+    largeEmote = false,
   ) => {
     if (run.kind === "emoji") {
       if (run.imageUrl) {
         return (
-          <img
+          <ChatEmote
             key={idx}
             src={run.imageUrl}
-            alt={run.label}
-            title={run.label}
-            loading="lazy"
-            className="mx-0.5 inline-block h-4 w-4 align-text-bottom object-contain"
+            label={run.label}
+            large={largeEmote}
           />
         );
       }
@@ -641,7 +677,14 @@ export function YoutubeChatSidebar({
                 </div>
                 <div className="mt-0.5 break-words text-[12.5px] leading-snug text-[var(--m3-on-surface)]">
                   {msg.runs.length > 0 ? (
-                    msg.runs.map((run, idx) => renderRun(run, msg, idx))
+                    (() => {
+                      const isEmoteOnly = msg.runs.every(
+                        (r) => r.kind === "emoji" || !r.text.trim(),
+                      );
+                      return msg.runs.map((run, idx) =>
+                        renderRun(run, msg, idx, isEmoteOnly),
+                      );
+                    })()
                   ) : (
                     <span
                       lang="ja"
