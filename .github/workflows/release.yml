@@ -242,8 +242,17 @@ jobs:
           npx tauri build --bundles appimage
           APPDIR_PATH="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' | head -n 1)"
           if [ -z "${APPDIR_PATH}" ]; then
-            echo "No AppDir produced by tauri build" >&2
-            exit 1
+            RAW_APPIMAGE="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)"
+            if [ -z "${RAW_APPIMAGE}" ]; then
+              echo "No AppDir or AppImage produced by tauri build" >&2
+              exit 1
+            fi
+            EXTRACT_PARENT="${RUNNER_TEMP}/kyaru-appimage-unpack"
+            rm -rf "${EXTRACT_PARENT}"
+            mkdir -p "${EXTRACT_PARENT}"
+            chmod +x "${RAW_APPIMAGE}"
+            (cd "${EXTRACT_PARENT}" && "${OLDPWD}/${RAW_APPIMAGE}" --appimage-extract >/dev/null)
+            APPDIR_PATH="${EXTRACT_PARENT}/squashfs-root"
           fi
           mkdir -p "${APPDIR_PATH}/usr/lib/Kyaru" "${APPDIR_PATH}/usr/share/licenses/kyaru"
           rm -rf "${APPDIR_PATH}/usr/lib/Kyaru/texthook"
