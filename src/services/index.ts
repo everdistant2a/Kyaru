@@ -1088,6 +1088,11 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.uninstallPlayEngine(packageId);
       }),
+    cancelPlayEngineInstall: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.cancelPlayEngineInstall();
+      }),
     listRunningGameProcesses: () =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
@@ -1249,6 +1254,23 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         if (!active) return;
         const fn = s.subscribePlayOverlay?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayEngineProgress: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayEngineProgress?.(cb);
         if (fn) {
           if (active) unsub = fn;
           else fn();

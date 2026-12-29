@@ -1269,6 +1269,9 @@ export function createDesktopServices(): AppServices {
     uninstallPlayEngine(packageId) {
       return invoke("uninstall_play_engine_cmd", { packageId });
     },
+    cancelPlayEngineInstall() {
+      return invoke("cancel_play_engine_install_cmd");
+    },
     listRunningGameProcesses() {
       return invoke("list_running_game_processes_cmd");
     },
@@ -1387,6 +1390,23 @@ export function createDesktopServices(): AppServices {
       let unlisten: (() => void) | null = null;
       void listen<import("./types").OverlayStateSnapshot>(
         "kyaru://play-overlay-state",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayEngineProgress(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").EngineDownloadProgressEvent>(
+        "kyaru://play-engine-progress",
         (event) => {
           if (active) cb(event.payload);
         },

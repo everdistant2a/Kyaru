@@ -173,7 +173,7 @@ pub fn binarize_frame_for_ocr(frame: &CapturedFrame) -> CapturedFrame {
     }
     let mut hist = [0u32; 256];
     let mut lumas = Vec::with_capacity(pixel_count);
-    for px in frame.rgba.chunks_exact(4).take(pixel_count) {
+    for px in frame.rgba.as_chunks::<4>().0.iter().take(pixel_count) {
         let l = ((u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29) >> 8)
             as u8;
         hist[l as usize] += 1;
@@ -314,9 +314,7 @@ pub fn list_capture_sources() -> Vec<CaptureSourceInfo> {
 
 #[cfg(target_os = "linux")]
 fn list_hyprland_clients() -> Option<Vec<CaptureSourceInfo>> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        return None;
-    }
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let output = crate::fs_utils::silent_std_command("hyprctl")
         .args(["-j", "clients"])
         .output()
@@ -445,7 +443,9 @@ mod tests {
         let bin = binarize_frame_for_ocr(&cropped);
         assert!(bin
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|px| (px[0] == 0 || px[0] == 255) && px[3] == 255));
     }
 }

@@ -13,5 +13,10 @@
         "transparent": false
       }
     ]
+  },
+  "bundle": {
+    "resources": {
+      "resources/texthook": "texthook"
+    }
   }
 }

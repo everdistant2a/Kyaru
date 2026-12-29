@@ -53,6 +53,9 @@ pub enum FetchError {
     #[error("Invalid image: {0}")]
     InvalidImage(String),
 
+    #[error("Download cancelled")]
+    Cancelled,
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -445,7 +448,33 @@ pub async fn fetch_public_to_file(
     headers: Option<HashMap<String, String>>,
     max_bytes: u64,
 ) -> Result<StreamedDownload, FetchError> {
-    fetch_to_file_with_policy(url, dest_path, headers, max_bytes, false).await
+    fetch_to_file_with_policy(url, dest_path, headers, max_bytes, false, None, None).await
+}
+
+/// Cancellable streaming download to `dest_path` with periodic progress updates
+/// (`(downloaded_bytes, content_length)`). Uses `public_stream_client()` so large
+/// archives never hit a short wall-clock timeout and cleans up `dest_path` if cancelled.
+pub async fn fetch_public_to_file_cancellable<F>(
+    url: &str,
+    dest_path: &std::path::Path,
+    headers: Option<HashMap<String, String>>,
+    max_bytes: u64,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut on_progress: F,
+) -> Result<StreamedDownload, FetchError>
+where
+    F: FnMut(u64, Option<u64>) + Send,
+{
+    fetch_to_file_with_policy(
+        url,
+        dest_path,
+        headers,
+        max_bytes,
+        false,
+        cancel,
+        Some(&mut on_progress),
+    )
+    .await
 }
 
 /// Issues an SSRF-hardened public `https://` GET request, validates every
@@ -537,7 +566,7 @@ pub(crate) async fn fetch_to_file_allow_local_for_test(
     headers: Option<HashMap<String, String>>,
     max_bytes: u64,
 ) -> Result<StreamedDownload, FetchError> {
-    fetch_to_file_with_policy(url, dest_path, headers, max_bytes, true).await
+    fetch_to_file_with_policy(url, dest_path, headers, max_bytes, true, None, None).await
 }
 
 async fn fetch_to_file_with_policy(
@@ -546,9 +575,16 @@ async fn fetch_to_file_with_policy(
     caller_headers: Option<HashMap<String, String>>,
     max_bytes: u64,
     allow_non_public: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut on_progress: Option<&mut (dyn FnMut(u64, Option<u64>) + Send)>,
 ) -> Result<StreamedDownload, FetchError> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
+    use std::sync::atomic::Ordering;
+
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(FetchError::Cancelled);
+    }
 
     let initial_url = validate_url(raw_url)?;
     let initial_origin = (
@@ -572,6 +608,9 @@ async fn fetch_to_file_with_policy(
     };
 
     for hop in 0..=MAX_REDIRECTS {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(FetchError::Cancelled);
+        }
         validate_direct_ip_literal(&current_url, allow_non_public)?;
 
         let same_origin = (
@@ -653,7 +692,8 @@ async fn fetch_to_file_with_policy(
             });
         }
 
-        if let Some(len) = resp.content_length() {
+        let content_len = resp.content_length();
+        if let Some(len) = content_len {
             if len > max_bytes {
                 return Err(FetchError::PayloadTooLarge {
                     limit: max_bytes as usize,
@@ -667,9 +707,18 @@ async fn fetch_to_file_with_policy(
         let mut file = std::fs::File::create(dest_path)?;
         let mut hasher = Sha256::new();
         let mut total: u64 = 0;
+        let mut last_emit = std::time::Instant::now();
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(0, content_len);
+        }
         let mut stream = resp.bytes_stream();
 
         while let Some(chunk) = stream.next().await {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                drop(file);
+                let _ = std::fs::remove_file(dest_path);
+                return Err(FetchError::Cancelled);
+            }
             let bytes = match chunk {
                 Ok(b) => b,
                 Err(e) => {
@@ -692,11 +741,20 @@ async fn fetch_to_file_with_policy(
                 return Err(FetchError::Io(e));
             }
             hasher.update(&bytes);
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                if let Some(cb) = on_progress.as_deref_mut() {
+                    cb(total, content_len);
+                }
+                last_emit = std::time::Instant::now();
+            }
         }
         if let Err(e) = file.flush() {
             drop(file);
             let _ = std::fs::remove_file(dest_path);
             return Err(FetchError::Io(e));
+        }
+        if let Some(cb) = on_progress.as_deref_mut() {
+            cb(total, content_len.or(Some(total)));
         }
 
         return Ok(StreamedDownload {

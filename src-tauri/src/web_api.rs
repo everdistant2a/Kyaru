@@ -158,7 +158,9 @@ impl From<FetchError> for ProxyApiError {
 impl IntoResponse for ProxyApiError {
     fn into_response(self) -> Response {
         let status = match &self.0 {
-            FetchError::InvalidUrl(_) | FetchError::InvalidImage(_) => StatusCode::BAD_REQUEST,
+            FetchError::InvalidUrl(_) | FetchError::InvalidImage(_) | FetchError::Cancelled => {
+                StatusCode::BAD_REQUEST
+            }
             FetchError::BlockedAddress(_) => StatusCode::FORBIDDEN,
             FetchError::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             FetchError::HttpStatus { .. }
@@ -325,7 +327,7 @@ pub fn build_router_with_connect(
         .with_connect(connect.clone());
     let play = crate::play::PlayController::new(
         app_data_root.clone(),
-        Vec::new(),
+        crate::play::default_system_resource_dirs(),
         db.clone(),
         telemetry.clone(),
     );
@@ -967,6 +969,10 @@ pub fn build_router_with_connect(
             .route(
                 "/api/v1/play/engines/{package_id}/install",
                 post(install_play_engine_handler),
+            )
+            .route(
+                "/api/v1/play/engines/cancel",
+                post(cancel_play_engine_install_handler),
             )
             .route(
                 "/api/v1/play/engines/{package_id}",
@@ -5381,6 +5387,24 @@ async fn uninstall_play_engine_handler(
         Ok(status) => (StatusCode::OK, Json(status)).into_response(),
         Err(err) => ApiError(err).into_response(),
     }
+}
+
+async fn cancel_play_engine_install_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Cancelling local hook engine installs is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let cancelled = state.play.cancel_engine_install();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "cancelled": cancelled })),
+    )
+        .into_response()
 }
 
 async fn list_running_game_processes_handler(State(state): State<AppState>) -> Response {

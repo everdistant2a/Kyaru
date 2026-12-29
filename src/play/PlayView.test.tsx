@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,7 +9,10 @@ import {
   within,
 } from "@testing-library/react";
 import { createMockServices } from "../services/mock";
-import type { PlaySessionSnapshot } from "../services/types";
+import type {
+  EngineDownloadProgressEvent,
+  PlaySessionSnapshot,
+} from "../services/types";
 import { PlayView } from "./PlayView";
 
 afterEach(() => {
@@ -35,9 +39,10 @@ describe("PlayView", () => {
     expect(screen.queryByText(/CPH|chars\/hr|hours logged/i)).toBeNull();
   });
 
-  it("opens Hook Engines modal, displays all 6 packages including VOCR6 and MeikiOCR, and installs LunaHook on demand", async () => {
+  it("opens Hook Engines modal, shows built-in engines, downloads VOCR6, and updates/resets Agent Scripts", async () => {
     const services = createMockServices();
     const installSpy = vi.spyOn(services, "installPlayEngine");
+    const uninstallSpy = vi.spyOn(services, "uninstallPlayEngine");
 
     render(<PlayView services={services} />);
 
@@ -52,6 +57,11 @@ describe("PlayView", () => {
     });
 
     await waitFor(() => {
+      expect(
+        within(dialog).getByText(
+          /LunaHook and Frida Agent ship built-in; refresh community scripts or download optional local OCR models\./i,
+        ),
+      ).toBeTruthy();
       expect(within(dialog).getByText("LunaHook")).toBeTruthy();
       expect(
         within(dialog).getByText("Agent Scripts (0xDC00/scripts)"),
@@ -68,12 +78,6 @@ describe("PlayView", () => {
       expect(
         within(dialog).getByText("MeikiOCR (Japanese Box Detector)"),
       ).toBeTruthy();
-      expect(
-        within(dialog).getByText(/VOCR6 local Visual Novel OCR model/i),
-      ).toBeTruthy();
-      expect(
-        within(dialog).getByText(/MeikiOCR Japanese text box detector/i),
-      ).toBeTruthy();
       expect(within(dialog).getByText("kyaru-hook-helper.exe")).toBeTruthy();
       expect(within(dialog).getByText("GPL-3.0")).toBeTruthy();
       expect(within(dialog).getAllByText("MIT").length).toBeGreaterThanOrEqual(
@@ -84,18 +88,178 @@ describe("PlayView", () => {
     const lunaCard = dialog.querySelector(
       '[data-engine-package="luna_hook"]',
     ) as HTMLElement;
-    expect(lunaCard).toBeTruthy();
+    const scriptsCard = dialog.querySelector(
+      '[data-engine-package="agent_scripts"]',
+    ) as HTMLElement;
+    const fridaNativeCard = dialog.querySelector(
+      '[data-engine-package="frida_native"]',
+    ) as HTMLElement;
+    const fridaWineCard = dialog.querySelector(
+      '[data-engine-package="frida_wine"]',
+    ) as HTMLElement;
+    const vocrCard = dialog.querySelector(
+      '[data-engine-package="ocr_vocr6"]',
+    ) as HTMLElement;
+    const meikiCard = dialog.querySelector(
+      '[data-engine-package="ocr_meiki"]',
+    ) as HTMLElement;
+
+    expect(within(lunaCard).getByText("Built-in")).toBeTruthy();
+    expect(within(scriptsCard).getByText("Built-in")).toBeTruthy();
+    expect(within(fridaNativeCard).getByText("Built-in")).toBeTruthy();
+    expect(within(fridaWineCard).getByText("Built-in")).toBeTruthy();
+    expect(within(lunaCard).queryByRole("button", { name: /Uninstall/i })).toBeNull();
+
+    expect(within(vocrCard).getByText("Not installed")).toBeTruthy();
+    expect(within(meikiCard).getByText("Not installed")).toBeTruthy();
+    expect(within(meikiCard).getByRole("button", { name: /^Download$/i })).toBeTruthy();
 
     fireEvent.click(
-      within(lunaCard).getByRole("button", { name: /Install \/ Update/i }),
+      within(vocrCard).getByRole("button", { name: /^Download$/i }),
     );
 
     await waitFor(() => {
-      expect(installSpy).toHaveBeenCalledWith("luna_hook");
-      expect(within(lunaCard).getByText("Installed")).toBeTruthy();
+      expect(installSpy).toHaveBeenCalledWith("ocr_vocr6");
+      expect(within(vocrCard).getByText("Updated override")).toBeTruthy();
       expect(
-        within(lunaCard).getByRole("button", { name: /Uninstall/i }),
+        within(vocrCard).getByRole("button", { name: /^Uninstall$/i }),
       ).toBeTruthy();
+      expect(
+        within(vocrCard).getByRole("button", { name: /^Reinstall Update$/i }),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(scriptsCard).getByRole("button", { name: /^Update Scripts$/i }),
+    );
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("agent_scripts");
+      expect(within(scriptsCard).getByText("Updated override")).toBeTruthy();
+      expect(
+        within(scriptsCard).getByRole("button", {
+          name: /^Reset to Built-in$/i,
+        }),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(scriptsCard).getByRole("button", {
+        name: /^Reset to Built-in$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(uninstallSpy).toHaveBeenCalledWith("agent_scripts");
+      expect(within(scriptsCard).getByText("Built-in")).toBeTruthy();
+      expect(
+        within(scriptsCard).queryByRole("button", {
+          name: /^Reset to Built-in$/i,
+        }),
+      ).toBeNull();
+    });
+  });
+
+  it("supports non-blocking Cancel and modal dismiss during an in-flight engine download", async () => {
+    const services = createMockServices();
+    let progressCb: ((ev: EngineDownloadProgressEvent) => void) | null = null;
+    let rejectInstall!: (reason?: unknown) => void;
+
+    vi.spyOn(services, "installPlayEngine").mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectInstall = reject;
+        }),
+    );
+    const cancelSpy = vi
+      .spyOn(services, "cancelPlayEngineInstall")
+      .mockResolvedValue(true);
+    services.subscribePlayEngineProgress = vi.fn((cb) => {
+      progressCb = cb;
+      return () => {
+        if (progressCb === cb) {
+          progressCb = null;
+        }
+      };
+    });
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Engines/i }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Hook Engine Manager/i,
+    });
+
+    await waitFor(() => {
+      expect(
+        dialog.querySelector('[data-engine-package="ocr_vocr6"]'),
+      ).toBeTruthy();
+    });
+
+    const vocrCard = dialog.querySelector(
+      '[data-engine-package="ocr_vocr6"]',
+    ) as HTMLElement;
+
+    fireEvent.click(
+      within(vocrCard).getByRole("button", { name: /^Download$/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        within(vocrCard).getByRole("button", { name: /^Cancel$/i }),
+      ).toBeTruthy();
+    });
+
+    act(() => {
+      progressCb?.({
+        packageId: "ocr_vocr6",
+        phase: "downloading",
+        downloadedBytes: 5 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024,
+        message: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(vocrCard).getByText("5.0 MB / 10.0 MB (50%)"),
+      ).toBeTruthy();
+    });
+
+    const cancelBtn = within(vocrCard).getByRole("button", {
+      name: /^Cancel$/i,
+    }) as HTMLButtonElement;
+    const doneBtn = within(dialog).getByRole("button", {
+      name: /^Done$/i,
+    }) as HTMLButtonElement;
+    const closeBtn = within(dialog).getByRole("button", {
+      name: /Close hook engines modal/i,
+    }) as HTMLButtonElement;
+
+    expect(cancelBtn.disabled).toBe(false);
+    expect(doneBtn.disabled).toBe(false);
+    expect(closeBtn.disabled).toBe(false);
+
+    fireEvent.click(cancelBtn);
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(doneBtn);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Hook Engine Manager/i }),
+      ).toBeNull();
+    });
+
+    // Cleanly settle the mocked in-flight promise after modal dismiss.
+    await act(async () => {
+      rejectInstall(new Error("Download cancelled"));
     });
   });
 

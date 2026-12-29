@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::params;
@@ -34,8 +35,9 @@ use super::clean::{
     RevisionWindow,
 };
 use super::engine_store::{
-    download_and_install_package, get_engines_overview, locate_hook_helper, package_dir,
-    uninstall_package, EnginePackageId, EnginePackageStatus, HookEnginesOverview,
+    download_and_install_package, get_engines_overview, locate_hook_helper,
+    resolve_active_package_dir, uninstall_package, EngineDownloadProgressEvent, EnginePackageId,
+    EnginePackageStatus, HookEnginesOverview,
 };
 use super::ocr::{group_ocr_lines_into_blocks, OcrLine};
 use super::overlay::{
@@ -296,9 +298,22 @@ struct PlayInner {
     telemetry: TelemetryRuntime,
     profiles: Mutex<BTreeMap<String, GameLaunchProfile>>,
     runtime: Mutex<ActiveRuntime>,
+    engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     state_tx: broadcast::Sender<PlaySessionSnapshot>,
     line_tx: broadcast::Sender<PlayLineEvent>,
     overlay_tx: broadcast::Sender<OverlayStateSnapshot>,
+    engine_progress_tx: broadcast::Sender<EngineDownloadProgressEvent>,
+}
+
+struct EngineCancelReset<'a>(&'a Mutex<Option<Arc<AtomicBool>>>, Arc<AtomicBool>);
+
+impl Drop for EngineCancelReset<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.1)) {
+            *guard = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -317,6 +332,7 @@ impl PlayController {
         let (state_tx, _) = broadcast::channel(64);
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
+        let (engine_progress_tx, _) = broadcast::channel(128);
         Self {
             inner: Arc::new(PlayInner {
                 app_data_dir,
@@ -325,9 +341,11 @@ impl PlayController {
                 telemetry,
                 profiles: Mutex::new(profiles),
                 runtime: Mutex::new(ActiveRuntime::default()),
+                engine_cancel: Mutex::new(None),
                 state_tx,
                 line_tx,
                 overlay_tx,
+                engine_progress_tx,
             }),
         }
     }
@@ -342,6 +360,24 @@ impl PlayController {
 
     pub fn subscribe_overlay(&self) -> broadcast::Receiver<OverlayStateSnapshot> {
         self.inner.overlay_tx.subscribe()
+    }
+
+    pub fn subscribe_engine_progress(&self) -> broadcast::Receiver<EngineDownloadProgressEvent> {
+        self.inner.engine_progress_tx.subscribe()
+    }
+
+    pub fn cancel_engine_install(&self) -> bool {
+        let guard = self
+            .inner
+            .engine_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(flag) = guard.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_session_active(&self) -> bool {
@@ -508,11 +544,42 @@ impl PlayController {
         &self,
         id: EnginePackageId,
     ) -> Result<EnginePackageStatus, DbError> {
-        download_and_install_package(&self.inner.app_data_dir, id, self.is_session_active()).await
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = self
+                .inner
+                .engine_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.is_some() {
+                return Err(DbError::Conflict(
+                    "Another engine download is already in progress.".into(),
+                ));
+            }
+            *guard = Some(cancel_flag.clone());
+        }
+        let _reset_guard = EngineCancelReset(&self.inner.engine_cancel, cancel_flag.clone());
+        let progress_tx = self.inner.engine_progress_tx.clone();
+        download_and_install_package(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            id,
+            self.is_session_active(),
+            Some(cancel_flag),
+            move |ev| {
+                let _ = progress_tx.send(ev);
+            },
+        )
+        .await
     }
 
     pub fn uninstall_engine(&self, id: EnginePackageId) -> Result<EnginePackageStatus, DbError> {
-        uninstall_package(&self.inner.app_data_dir, id, self.is_session_active())
+        uninstall_package(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            id,
+            self.is_session_active(),
+        )
     }
 
     pub fn list_running_processes(&self) -> Vec<RunningGameProcess> {
@@ -529,7 +596,13 @@ impl PlayController {
         process_hint: Option<&str>,
         limit: usize,
     ) -> Vec<AgentScriptEntry> {
-        search_agent_scripts(&self.inner.app_data_dir, query, process_hint, limit)
+        search_agent_scripts(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            query,
+            process_hint,
+            limit,
+        )
     }
 
     /// Starts a text-hook session (`LunaHook`, `Agent`, `Ocr`, `Websocket`, or `Clipboard`).
@@ -639,17 +712,19 @@ impl PlayController {
                 let pid = input.pid.ok_or_else(|| {
                     DbError::Validation("Select a running game PID to attach LunaHook.".into())
                 })?;
-                let luna_dir = package_dir(&self.inner.app_data_dir, EnginePackageId::LunaHook);
-                if !luna_dir.join("LunaHost64.dll").is_file() {
+                let Some((luna_dir, _)) = resolve_active_package_dir(
+                    &self.inner.app_data_dir,
+                    &self.inner.resource_dirs,
+                    EnginePackageId::LunaHook,
+                ) else {
                     self.mark_session_error(
                         generation,
-                        "LunaHook is not installed yet. Click 'Install LunaHook' in Engine Manager first.",
+                        "LunaHook was not found in built-in resources or user overrides.",
                     );
                     return Err(DbError::Validation(
-                        "LunaHook is not installed yet. Download it from Engine Manager first."
-                            .into(),
+                        "LunaHook is not available. Reinstall or check Engine Manager.".into(),
                     ));
-                }
+                };
                 let helper =
                     locate_hook_helper(&self.inner.app_data_dir, &self.inner.resource_dirs)
                         .ok_or_else(|| {
@@ -658,7 +733,8 @@ impl PlayController {
                             DbError::Validation(msg.into())
                         })?;
 
-                let mut cmd = self.build_luna_helper_command(pid, &helper, &luna_dir, revision_ms, codepage)?;
+                let mut cmd =
+                    self.build_luna_helper_command(pid, &helper, &luna_dir, revision_ms, codepage)?;
                 let mut child = cmd.spawn().map_err(|e| {
                     let msg = format!("Failed launching hook helper: {e}");
                     self.mark_session_error(generation, &msg);
@@ -736,8 +812,10 @@ impl PlayController {
                         DbError::Validation("Select an Agent (.js) script first.".into())
                     })?;
                 let script_path = PathBuf::from(&script_path_str);
-                let bundled = compose_frida_bundle(&script_path)
-                    .map_err(DbError::Validation)?;
+                let bundled = compose_frida_bundle(&script_path).map_err(|msg| {
+                    self.mark_session_error(generation, &msg);
+                    DbError::Validation(msg)
+                })?;
                 let bundle_file = self
                     .inner
                     .app_data_dir
@@ -748,24 +826,13 @@ impl PlayController {
                 }
                 std::fs::write(&bundle_file, bundled)?;
 
-                let frida_dir = package_dir(&self.inner.app_data_dir, EnginePackageId::FridaNative);
-                let frida_bin = if cfg!(windows) {
-                    frida_dir.join("frida-inject.exe")
-                } else {
-                    frida_dir.join("frida-inject")
+                let mut cmd = match self.build_agent_frida_command(pid, &bundle_file) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        self.mark_session_error(generation, &err.to_string());
+                        return Err(err);
+                    }
                 };
-                if !frida_bin.is_file() {
-                    let msg = "Frida native runtime is not installed. Download it from Engine Manager first.";
-                    self.mark_session_error(generation, msg);
-                    return Err(DbError::Validation(msg.into()));
-                }
-
-                let mut cmd = crate::fs_utils::silent_tokio_command(&frida_bin);
-                cmd.args(["-p", &pid.to_string(), "-s"])
-                    .arg(&bundle_file)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::piped());
                 let mut child = cmd.spawn().map_err(|e| {
                     let msg = format!("Failed launching frida-inject: {e}");
                     self.mark_session_error(generation, &msg);
@@ -835,6 +902,91 @@ impl PlayController {
                 Ok(self.session_snapshot())
             }
         }
+    }
+
+    fn build_agent_frida_command(
+        &self,
+        pid: u32,
+        bundle_file: &std::path::Path,
+    ) -> Result<tokio::process::Command, DbError> {
+        #[cfg(target_os = "linux")]
+        if let Ok(ctx) = super::wine::inspect_linux_wine_context(pid) {
+            if let Some((frida_wine_dir, _)) = resolve_active_package_dir(
+                &self.inner.app_data_dir,
+                &self.inner.resource_dirs,
+                EnginePackageId::FridaWine,
+            ) {
+                let frida_wine_exe = frida_wine_dir.join("frida-inject.exe");
+                if frida_wine_exe.is_file() {
+                    let cmdline_bytes =
+                        std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                    let first_arg = cmdline_bytes
+                        .split(|&b| b == 0)
+                        .next()
+                        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                        .unwrap_or_default();
+                    let win_exe_name = first_arg
+                        .rsplit(['\\', '/'])
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            list_running_game_processes()
+                                .into_iter()
+                                .find(|p| p.pid == pid)
+                                .map(|p| p.name)
+                        })
+                        .ok_or_else(|| {
+                            DbError::Validation(format!(
+                                "Could not determine Windows executable name for Wine PID {pid}"
+                            ))
+                        })?;
+
+                    let mut cmd = crate::fs_utils::silent_tokio_command(&ctx.wine_binary);
+                    cmd.env_clear();
+                    for (k, v) in &ctx.env {
+                        cmd.env(k, v);
+                    }
+                    cmd.arg(unix_path_to_wine_z(&frida_wine_exe))
+                        .arg("-n")
+                        .arg(win_exe_name)
+                        .arg("-s")
+                        .arg(unix_path_to_wine_z(bundle_file))
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::piped());
+                    return Ok(cmd);
+                }
+            }
+        }
+
+        let Some((frida_dir, _)) = resolve_active_package_dir(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            EnginePackageId::FridaNative,
+        ) else {
+            return Err(DbError::Validation(
+                "Frida native runtime is not available. Reinstall or check Engine Manager.".into(),
+            ));
+        };
+        let frida_bin = if cfg!(windows) {
+            frida_dir.join("frida-inject.exe")
+        } else {
+            frida_dir.join("frida-inject")
+        };
+        if !frida_bin.is_file() {
+            return Err(DbError::Validation(
+                "Frida native binary (`frida-inject`) is missing.".into(),
+            ));
+        }
+
+        let mut cmd = crate::fs_utils::silent_tokio_command(&frida_bin);
+        cmd.args(["-p", &pid.to_string(), "-s"])
+            .arg(bundle_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        Ok(cmd)
     }
 
     fn build_luna_helper_command(
@@ -1277,11 +1429,10 @@ impl PlayController {
                 if rt.selected_thread_key.is_some()
                     && rt.engine != Some(HookEngineKind::Ocr)
                     && contains_japanese(&delta)
+                    && rt.witness.note_rival_line(now) == WitnessAction::RequestWitnessRead
                 {
-                    if rt.witness.note_rival_line(now) == WitnessAction::RequestWitnessRead {
-                        rt.auto_pick_note =
-                            Some("Rival thread active — OCR witness check ready".into());
-                    }
+                    rt.auto_pick_note =
+                        Some("Rival thread active — OCR witness check ready".into());
                 }
                 (None, None, "kyaru:hook", None)
             } else {

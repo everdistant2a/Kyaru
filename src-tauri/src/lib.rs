@@ -878,6 +878,7 @@ pub fn run() {
             if let Ok(res_dir) = app.path().resource_dir() {
                 play_resource_dirs.push(res_dir);
             }
+            play_resource_dirs.extend(crate::play::default_system_resource_dirs());
             let play = crate::play::PlayController::new(
                 app_data_dir.clone(),
                 play_resource_dirs,
@@ -919,6 +920,20 @@ pub fn run() {
                     match play_overlay_rx.recv().await {
                         Ok(ov) => {
                             let _ = play_overlay_events.emit("kyaru://play-overlay-state", &ov);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let play_engine_progress_events = app.handle().clone();
+            let mut play_engine_progress_rx = play.subscribe_engine_progress();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_engine_progress_rx.recv().await {
+                        Ok(ev) => {
+                            let _ = play_engine_progress_events
+                                .emit("kyaru://play-engine-progress", &ev);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(_) => break,
@@ -1164,6 +1179,7 @@ pub fn run() {
             commands::get_play_engines_overview_cmd,
             commands::install_play_engine_cmd,
             commands::uninstall_play_engine_cmd,
+            commands::cancel_play_engine_install_cmd,
             commands::list_running_game_processes_cmd,
             commands::search_play_agent_scripts_cmd,
             commands::get_play_session_snapshot_cmd,

@@ -18,7 +18,10 @@ pub use audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
 pub use capture::{CaptureSourceInfo, NormalizedRect, PixelRect};
-pub use engine_store::{EnginePackageId, EnginePackageStatus, HookEnginesOverview};
+pub use engine_store::{
+    default_system_resource_dirs, EngineDownloadProgressEvent, EnginePackageId,
+    EnginePackageStatus, HookEnginesOverview, PackageInstallSource,
+};
 pub use ocr::{OcrBlock, OcrLine, OcrObservation};
 pub use overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, GamepadMode, GlyphAlignmentSpan,

@@ -3609,6 +3609,13 @@ pub async fn uninstall_play_engine_cmd(
 }
 
 #[tauri::command]
+pub async fn cancel_play_engine_install_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<bool, DbError> {
+    Ok(play.cancel_engine_install())
+}
+
+#[tauri::command]
 pub async fn list_running_game_processes_cmd(
     play: State<'_, crate::play::PlayController>,
 ) -> Result<Vec<crate::play::RunningGameProcess>, DbError> {

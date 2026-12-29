@@ -1769,6 +1769,13 @@ export function createWebServices(baseUrl = ""): AppServices {
         { method: "DELETE" },
       );
     },
+    async cancelPlayEngineInstall() {
+      const res = await requestJson<{ cancelled: boolean }>(
+        api("/play/engines/cancel"),
+        { method: "POST" },
+      );
+      return Boolean(res?.cancelled);
+    },
     listRunningGameProcesses() {
       return requestJson(api("/play/processes"));
     },

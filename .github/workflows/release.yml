@@ -55,6 +55,30 @@ jobs:
           restore-keys: |
             lindera-ipadic-
 
+      - name: Cache bundled texthook archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/texthook-cache
+          key: texthook-v1-${{ hashFiles('scripts/stage-bundled-texthook.mjs') }}
+
+      - name: Setup Node.js and MinGW cross-compiler for hook helper
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust Windows-GNU target for hook helper
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+        env:
+          KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}/texthook-cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64-win32 binutils-mingw-w64-x86-64 xz-utils
+          node scripts/stage-bundled-texthook.mjs --target linux-x64
+
       - name: Build Arch Linux package (.pkg.tar.zst)
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -140,6 +164,8 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -155,6 +181,12 @@ jobs:
           restore-keys: |
             lindera-ipadic-
 
+      - name: Cache bundled texthook archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/texthook-cache
+          key: texthook-v1-${{ hashFiles('scripts/stage-bundled-texthook.mjs') }}
+
       - name: Install Linux and AppImage dependencies
         run: |
           sudo apt-get update
@@ -169,6 +201,9 @@ jobs:
             squashfs-tools \
             desktop-file-utils \
             libfuse2t64 \
+            gcc-mingw-w64-x86-64-win32 \
+            binutils-mingw-w64-x86-64 \
+            xz-utils \
             file \
             wget \
             jq
@@ -180,6 +215,12 @@ jobs:
           else
             npm install --no-audit --no-fund
           fi
+
+      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+        env:
+          KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}/texthook-cache
+        run: |
+          node scripts/stage-bundled-texthook.mjs --target linux-x64
 
       - name: Build Linux AppImage
         env:
@@ -194,7 +235,7 @@ jobs:
           set -euo pipefail
           mkdir -p "${LINDERA_BUILD_DICTIONARY_CACHE_DIR}" release-artifacts
           APP_VERSION="$(jq -r '.version' src-tauri/tauri.conf.json)"
-          npx tauri build --bundles appimage
+          npx tauri build --bundles appimage --config src-tauri/tauri.linux.conf.json
           APPIMAGE_PATH="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)"
           if [ -z "${APPIMAGE_PATH}" ]; then
             echo "No AppImage produced" >&2
@@ -705,12 +746,27 @@ jobs:
           restore-keys: |
             lindera-ipadic-win-
 
+      - name: Cache bundled texthook archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\texthook-cache
+          key: texthook-win-v1-${{ hashFiles('scripts/stage-bundled-texthook.mjs') }}
+
       - name: Install frontend dependencies
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           npm ci
+
+      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+        shell: pwsh
+        env:
+          KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}\texthook-cache
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/stage-bundled-texthook.mjs --target windows-x64
 
       - name: Verify Rust and TypeScript on Windows
         shell: pwsh
@@ -751,11 +807,23 @@ jobs:
             Write-Error "Release binary not found at $exePath"
             exit 1
           }
+          $portableStage = Join-Path $env:RUNNER_TEMP 'kyaru-portable-stage'
+          if (Test-Path $portableStage) {
+            Remove-Item -Path $portableStage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item -Path $exePath -Destination (Join-Path $portableStage 'kyaru.exe') -Force
+          Copy-Item -Path 'LICENSE' -Destination (Join-Path $portableStage 'LICENSE') -Force
+          Copy-Item -Path 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $portableStage 'THIRD_PARTY_NOTICES.md') -Force
+          if (Test-Path 'src-tauri/resources/texthook') {
+            Copy-Item -Path 'src-tauri/resources/texthook' -Destination (Join-Path $portableStage 'texthook') -Recurse -Force
+          }
+
           $portableOut = "release-artifacts/Kyaru_${appVersion}_x64-portable.zip"
           if (Test-Path $portableOut) {
             Remove-Item -Path $portableOut -Force
           }
-          Compress-Archive -Path $exePath -DestinationPath $portableOut -CompressionLevel Optimal
+          Compress-Archive -Path "$portableStage\*" -DestinationPath $portableOut -CompressionLevel Optimal
           Get-Item $setupOut, $portableOut | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows artifacts
@@ -808,6 +876,10 @@ jobs:
             exit 1
           fi
 
+          LUNA_SRC_TARBALL="release-artifacts/LunaTranslator-v12.1.4.9-source.tar.gz"
+          curl -fsSL -o "${LUNA_SRC_TARBALL}" \
+            "https://github.com/HIllya51/LunaTranslator/archive/refs/tags/v12.1.4.9.tar.gz"
+
           WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
           WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
           WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
@@ -818,11 +890,11 @@ jobs:
           if [ "${INPUT_WINDOWS_ONLY}" = "true" ]; then
             (
               cd release-artifacts
-              sha256sum "${WIN_SETUP_NAME}" "${WIN_PORTABLE_NAME}" > SHA256SUMS.txt
+              sha256sum "${WIN_SETUP_NAME}" "${WIN_PORTABLE_NAME}" "LunaTranslator-v12.1.4.9-source.tar.gz" > SHA256SUMS.txt
             )
 
             cat <<EOF > "${NOTES_FILE}"
-          Download Kyaru for Windows below. Everything is saved privately on your own device with no account required.
+          Download Kyaru for Windows below. Everything is saved privately on your own device with no account required. Game text hooking (**LunaHook** and **Agent**) is now built in with no separate download required.
 
           ### Windows
           - **Installer (\`${WIN_SETUP_NAME}\`)** — Standard installer, no admin rights required.
@@ -837,9 +909,9 @@ jobs:
             \`\`\`
 
           <details>
-          <summary>Checksums &amp; build info</summary>
+          <summary>Checksums &amp; build info (GPL-3.0-or-later)</summary>
 
-          Built from commit \`${GITHUB_SHA:0:7}\`.
+          Built from commit \`${GITHUB_SHA:0:7}\`. Licensed under \`GPL-3.0-or-later\` (includes corresponding upstream source \`LunaTranslator-v12.1.4.9-source.tar.gz\`).
 
           \`\`\`text
           $(cat release-artifacts/SHA256SUMS.txt)
@@ -851,12 +923,13 @@ jobs:
             RELEASE_FILES=(
               "${WIN_SETUP_FILE}"
               "${WIN_PORTABLE_FILE}"
+              "${LUNA_SRC_TARBALL}"
               release-artifacts/SHA256SUMS.txt
             )
           else
             (
               cd release-artifacts
-              sha256sum kyaru-*.pkg.tar.zst Kyaru_* > SHA256SUMS.txt
+              sha256sum kyaru-*.pkg.tar.zst Kyaru_* "LunaTranslator-v12.1.4.9-source.tar.gz" > SHA256SUMS.txt
             )
 
             ARCH_PKG_FILE="$(ls release-artifacts/kyaru-*.pkg.tar.zst | head -n 1)"
@@ -873,7 +946,7 @@ jobs:
             fi
 
             cat <<EOF > "${NOTES_FILE}"
-          Download Kyaru for your device below. Everything is saved privately on your own device with no account required.
+          Download Kyaru for your device below. Everything is saved privately on your own device with no account required. Game text hooking (**LunaHook** and **Agent**) is now built directly into the Linux and Windows builds — no separate engine download needed.
 
           ### Windows
           - **Installer (\`${WIN_SETUP_NAME}\`)** — Standard installer, no admin rights required.
@@ -895,7 +968,7 @@ jobs:
             \`\`\`bash
             sudo pacman -U ${ARCH_PKG_NAME}
             \`\`\`
-          - **Optional add-ons:** Install \`mpv\` (native video playback & plugins), \`ffmpeg\` (Anki clips & phone streaming), \`yt-dlp\` (YouTube), and \`python\` (SponsorBlock). *(Without \`mpv\`, Kyaru automatically uses its built-in web video player.)*
+          - **Optional add-ons:** Install \`mpv\` (native video playback & plugins), \`ffmpeg\` (Anki clips & phone streaming), \`yt-dlp\` (YouTube), \`python\` (SponsorBlock), and \`wine\` (Windows Visual Novel hooking). *(Without \`mpv\`, Kyaru automatically uses its built-in web video player.)*
 
           ### Other Linux Distros (AppImage)
           - Download **\`${APPIMAGE_NAME}\`**, make it executable, and run it:
@@ -903,12 +976,12 @@ jobs:
             chmod +x ${APPIMAGE_NAME}
             ./${APPIMAGE_NAME}
             \`\`\`
-          - Optional system tools (\`mpv\`, \`ffmpeg\`, \`yt-dlp\`, \`python3\`) unlock extra video features, just like on Arch.
+          - Optional system tools (\`mpv\`, \`ffmpeg\`, \`yt-dlp\`, \`python3\`, \`wine\`) unlock extra video and Windows VN features, just like on Arch.
 
           <details>
-          <summary>Checksums &amp; build info</summary>
+          <summary>Checksums &amp; build info (GPL-3.0-or-later)</summary>
 
-          Built from commit \`${GITHUB_SHA:0:7}\`.
+          Built from commit \`${GITHUB_SHA:0:7}\`. Licensed under \`GPL-3.0-or-later\` (includes corresponding upstream source \`LunaTranslator-v12.1.4.9-source.tar.gz\`).
 
           \`\`\`text
           $(cat release-artifacts/SHA256SUMS.txt)
@@ -923,6 +996,7 @@ jobs:
               "${APPIMAGE_FILE}"
               "${WIN_SETUP_FILE}"
               "${WIN_PORTABLE_FILE}"
+              "${LUNA_SRC_TARBALL}"
               release-artifacts/SHA256SUMS.txt
             )
           fi

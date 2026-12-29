@@ -1,11 +1,14 @@
-//! `0xDC00/scripts` Agent script indexer, candidate ranker, and Frida 17
-//! compatibility prelude composer.
+//! `0xDC00/scripts` Agent script indexer, candidate ranker, and Frida 16/17
+//! standalone bundle composer.
 
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::engine_store::{package_dir, scripts_user_dir, EnginePackageId};
+use super::engine_store::{
+    resolve_active_package_dir, scripts_user_dir, EnginePackageId, PackageInstallSource,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,9 +21,14 @@ pub struct AgentScriptEntry {
     pub score: i32,
 }
 
-/// Clean-room Frida 17 compatibility shim so Frida-16-era `0xDC00/scripts`
-/// (`Process.findModuleByName`, `Module.findExportByName`) execute smoothly on
-/// Frida 17, plus a JSON-lines event emitter on stderr (`\x01KYARU `).
+/// Clean-room Frida 16/17 + `0xDC00/scripts` standalone runtime prelude:
+/// - Polyfills Frida 16/17 `Process.findModuleByName` / `Module.findExportByName`
+/// - Defines `Function.prototype.bind_` (trailing bound args, `null` -> dynamic `this`)
+/// - Defines `NativePointer.prototype.{readUtf8String2, readUtf16StringLE, readUtf16StringBE,
+///   readUtf32StringLE, readUtf32StringBE, readMonoString, readMonoString32, readShiftJisString}`
+/// - Defines non-blocking in-memory `localStorage` / `sessionStorage`, `Breakpoint` / `hwbp`,
+///   and `globalThis.trans` (`send("text")`, `send(fn, "200+")`, `send(fn, 500)`, `replace(fn)`)
+///   emitting `\x01KYARU {"event":"text","text":...}` JSON lines on stderr.
 pub const FRIDA17_COMPAT_PRELUDE: &str = r#"
 (function () {
   function shim(obj, name, fn) {
@@ -30,43 +38,311 @@ pub const FRIDA17_COMPAT_PRELUDE: &str = r#"
       }
     } catch (_) {}
   }
-  shim(Process, 'findModuleByName', function (name) {
-    try { return Process.getModuleByName(name); } catch (_) { return null; }
-  });
-  shim(Process, 'findModuleByAddress', function (addr) {
-    try { return Process.getModuleByAddress(addr); } catch (_) { return null; }
-  });
-  shim(Module, 'findExportByName', function (modName, expName) {
-    try {
-      if (modName === null) {
-        if (typeof Module.findGlobalExportByName === 'function') {
-          return Module.findGlobalExportByName(expName);
-        }
-        var mods = Process.enumerateModules();
-        for (var i = 0; i < mods.length; i++) {
-          var found = mods[i].findExportByName(expName);
-          if (found !== null) return found;
-        }
-        return null;
+
+  if (typeof Function.prototype.bind_ !== 'function') {
+    Object.defineProperty(Function.prototype, 'bind_', {
+      configurable: true,
+      writable: true,
+      value: function () {
+        var fn = this;
+        var bound = Array.prototype.slice.call(arguments);
+        var thisArg = bound.shift();
+        var dynamicThis = (thisArg === null);
+        return function () {
+          var callArgs = Array.prototype.slice.call(arguments);
+          return fn.apply(dynamicThis ? this : thisArg, callArgs.concat(bound));
+        };
       }
-      var m = Process.findModuleByName(modName);
-      return m !== null ? m.findExportByName(expName) : null;
-    } catch (_) { return null; }
-  });
-  shim(Module, 'getExportByName', function (modName, expName) {
-    var addr = Module.findExportByName(modName, expName);
-    if (addr === null) throw new Error('Export not found: ' + expName);
-    return addr;
-  });
+    });
+  }
+
+  if (typeof Process !== 'undefined') {
+    shim(Process, 'findModuleByName', function (name) {
+      try { return Process.getModuleByName(name); } catch (_) { return null; }
+    });
+    shim(Process, 'findModuleByAddress', function (addr) {
+      try { return Process.getModuleByAddress(addr); } catch (_) { return null; }
+    });
+  }
+
+  if (typeof Module !== 'undefined') {
+    shim(Module, 'findExportByName', function (modName, expName) {
+      try {
+        if (modName === null) {
+          if (typeof Module.findGlobalExportByName === 'function') {
+            return Module.findGlobalExportByName(expName);
+          }
+          var mods = Process.enumerateModules();
+          for (var i = 0; i < mods.length; i++) {
+            var found = mods[i].findExportByName(expName);
+            if (found !== null) return found;
+          }
+          return null;
+        }
+        var m = Process.findModuleByName(modName);
+        return m !== null ? m.findExportByName(expName) : null;
+      } catch (_) { return null; }
+    });
+    shim(Module, 'getExportByName', function (modName, expName) {
+      var addr = Module.findExportByName(modName, expName);
+      if (addr === null) throw new Error('Export not found: ' + expName);
+      return addr;
+    });
+  }
+
+  function decodeUtf8Bytes(bytes) {
+    var out = '', i = 0, len = bytes.length;
+    while (i < len) {
+      var b0 = bytes[i++];
+      if (b0 < 0x80) {
+        out += String.fromCharCode(b0);
+      } else if ((b0 & 0xe0) === 0xc0 && i < len) {
+        var b1 = bytes[i++] & 0x3f;
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | b1);
+      } else if ((b0 & 0xf0) === 0xe0 && i + 1 < len) {
+        var c1 = bytes[i++] & 0x3f, c2 = bytes[i++] & 0x3f;
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | (c1 << 6) | c2);
+      } else if ((b0 & 0xf8) === 0xf0 && i + 2 < len) {
+        var d1 = bytes[i++] & 0x3f, d2 = bytes[i++] & 0x3f, d3 = bytes[i++] & 0x3f;
+        var cp = (((b0 & 0x07) << 18) | (d1 << 12) | (d2 << 6) | d3) - 0x10000;
+        out += String.fromCharCode(0xd800 + ((cp >> 10) & 0x3ff), 0xdc00 + (cp & 0x3ff));
+      } else {
+        out += '\ufffd';
+      }
+    }
+    return out;
+  }
+
+  if (typeof NativePointer !== 'undefined' && NativePointer.prototype) {
+    shim(NativePointer.prototype, 'readUtf8String2', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        if (typeof this.readUtf8String === 'function') return this.readUtf8String() || '';
+        byteLen = 0;
+        while (this.add(byteLen).readU8() !== 0) byteLen++;
+      }
+      if (byteLen === 0) return '';
+      var ab = this.readByteArray(byteLen);
+      return ab ? decodeUtf8Bytes(new Uint8Array(ab)) : '';
+    });
+    shim(NativePointer.prototype, 'readUtf16StringLE', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        byteLen = 0;
+        while (this.add(byteLen).readU16() !== 0) byteLen += 2;
+      }
+      if (byteLen <= 0) return '';
+      var u8 = new Uint8Array(this.readByteArray(byteLen));
+      var out = '';
+      for (var i = 0; i + 1 < u8.length; i += 2) {
+        out += String.fromCharCode(u8[i] | (u8[i + 1] << 8));
+      }
+      return out;
+    });
+    shim(NativePointer.prototype, 'readUtf16StringBE', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        byteLen = 0;
+        while (this.add(byteLen).readU16() !== 0) byteLen += 2;
+      }
+      if (byteLen <= 0) return '';
+      var u8 = new Uint8Array(this.readByteArray(byteLen));
+      var out = '';
+      for (var i = 0; i + 1 < u8.length; i += 2) {
+        out += String.fromCharCode((u8[i] << 8) | u8[i + 1]);
+      }
+      return out;
+    });
+    shim(NativePointer.prototype, 'readUtf32StringLE', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        byteLen = 0;
+        while (this.add(byteLen).readU32() !== 0) byteLen += 4;
+      }
+      if (byteLen <= 0) return '';
+      var dv = new DataView(this.readByteArray(byteLen));
+      var out = '';
+      for (var i = 0; i + 3 < dv.byteLength; i += 4) {
+        var cp = dv.getUint32(i, true);
+        if (cp <= 0x10ffff) out += String.fromCodePoint(cp);
+      }
+      return out;
+    });
+    shim(NativePointer.prototype, 'readUtf32StringBE', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        byteLen = 0;
+        while (this.add(byteLen).readU32() !== 0) byteLen += 4;
+      }
+      if (byteLen <= 0) return '';
+      var dv = new DataView(this.readByteArray(byteLen));
+      var out = '';
+      for (var i = 0; i + 3 < dv.byteLength; i += 4) {
+        var cp = dv.getUint32(i, false);
+        if (cp <= 0x10ffff) out += String.fromCodePoint(cp);
+      }
+      return out;
+    });
+    shim(NativePointer.prototype, 'readMonoString', function () {
+      var len = this.add(0x10).readU32();
+      return len === 0 ? '' : this.add(0x14).readUtf16StringLE(len * 2);
+    });
+    shim(NativePointer.prototype, 'readMonoString32', function () {
+      var len = this.add(0x08).readU32();
+      return len === 0 ? '' : this.add(0x0c).readUtf16StringLE(len * 2);
+    });
+    shim(NativePointer.prototype, 'readShiftJisString', function (byteLen) {
+      if (typeof byteLen !== 'number' || byteLen < 0) {
+        byteLen = 0;
+        while (this.add(byteLen).readU8() !== 0) byteLen++;
+      }
+      if (byteLen <= 0) return '';
+      var raw = new Uint8Array(this.readByteArray(byteLen));
+      if (typeof TextDecoder === 'function') {
+        try { return new TextDecoder('shift-jis').decode(raw); } catch (_) {}
+      }
+      if (typeof this.readAnsiString === 'function') {
+        try { return this.readAnsiString(byteLen) || decodeUtf8Bytes(raw); } catch (_) {}
+      }
+      return decodeUtf8Bytes(raw);
+    });
+  }
+
+  function makeMemoryStorage() {
+    var store = Object.create(null);
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem: function (k, v) { store[String(k)] = String(v); },
+      removeItem: function (k) { delete store[k]; },
+      clear: function () { store = Object.create(null); }
+    };
+  }
+  if (typeof globalThis.localStorage === 'undefined') globalThis.localStorage = makeMemoryStorage();
+  if (typeof globalThis.sessionStorage === 'undefined') globalThis.sessionStorage = makeMemoryStorage();
+
+  if (typeof Interceptor !== 'undefined' && typeof globalThis.Breakpoint === 'undefined') {
+    var bpAdd = function (addr, cb) {
+      var listener = Interceptor.attach(addr, typeof cb === 'function' ? { onEnter: cb } : cb);
+      return { remove: function () { listener.detach(); }, detach: function () { listener.detach(); } };
+    };
+    var bpRemove = function (h) { if (h && typeof h.remove === 'function') h.remove(); };
+    globalThis.Breakpoint = {
+      add: bpAdd,
+      remove: bpRemove,
+      removeAll: function () { Interceptor.detachAll(); }
+    };
+    globalThis.hwbp = {
+      add: function (addr, _size, _cond, cb) { return bpAdd(addr, cb); },
+      remove: bpRemove
+    };
+  }
+
+  function emitKyaruText(raw) {
+    if (typeof raw === 'string' && raw.length > 0) {
+      console.error('\x01KYARU ' + JSON.stringify({ event: 'text', text: raw }));
+    }
+  }
 
   if (typeof globalThis.trans === 'undefined') {
     globalThis.trans = {
-      send: function (text) {
-        if (typeof text === 'string' && text.length > 0) {
-          console.error('\x01KYARU ' + JSON.stringify({ event: 'text', text: text }));
+      _copy: function (s) { emitKyaruText(s); },
+      _send: function (s) {
+        if (s !== null && typeof s !== 'undefined') this._copy(String(s));
+      },
+      replace: function (fn, reset) {
+        if (typeof fn !== 'function') return;
+        if (reset === true) {
+          this._copy = function (s) { emitKyaruText(fn(s)); };
+        } else {
+          var prev = this._copy;
+          this._copy = function (s) { prev.call(this, fn(s)); };
         }
       },
-      replace: function (fn) { globalThis.__kyaruReplace = fn; }
+      send: function (fnOrText, spec) {
+        if (typeof spec === 'undefined') spec = 0;
+        if (typeof fnOrText === 'function') {
+          var self = this;
+          var fn = fnOrText;
+          var invokeDirect = function () {
+            var res = fn.apply(this, arguments);
+            if (res !== null && typeof res !== 'undefined' && res !== '') self._send(res);
+          };
+          if (spec === 0) return invokeDirect;
+          var timer = null;
+          if (typeof spec === 'string') {
+            var delayMs = parseInt(spec, 10) || 0;
+            var lastCh = spec.charAt(spec.length - 1);
+            var isPush = lastCh === '+';
+            if (isPush || lastCh === '-') {
+              var m = spec.match(isPush ? /(^\d+\+)(.*)(\+$)/s : /(^\d+\-)(.*)(\-$)/s);
+              var joiner = m !== null ? m[2] : '\n';
+              var acc = [];
+              var dedupNewline = joiner === '\n';
+              var prevVal = null;
+              return function () {
+                var val = fn.apply(this, arguments);
+                if (val !== null && typeof val !== 'undefined' && val !== '') {
+                  if (!dedupNewline || val !== prevVal) {
+                    prevVal = val;
+                    if (isPush) acc.push(val); else acc.unshift(val);
+                  }
+                }
+                if (timer !== null) clearTimeout(timer);
+                timer = setTimeout(function () {
+                  var joined = acc.join(joiner);
+                  acc = [];
+                  prevVal = null;
+                  timer = null;
+                  if (joined.length > 0) self._send(joined);
+                }, delayMs);
+              };
+            }
+            var firstVal = null;
+            var count = 0;
+            return function () {
+              var callArgs = arguments;
+              var callThis = this;
+              count++;
+              if (timer === null) firstVal = fn.apply(callThis, callArgs);
+              if (timer !== null) clearTimeout(timer);
+              timer = setTimeout(function () {
+                timer = null;
+                if (count > 1) {
+                  count = 0;
+                  var latestVal = fn.apply(callThis, callArgs);
+                  if (firstVal !== null && typeof firstVal !== 'undefined') {
+                    var combined = (latestVal !== null && typeof latestVal !== 'undefined')
+                      ? (firstVal + '\n' + latestVal)
+                      : firstVal;
+                    self._send(combined);
+                  } else if (latestVal !== null && typeof latestVal !== 'undefined') {
+                    self._send(latestVal);
+                  }
+                } else {
+                  count = 0;
+                  if (firstVal !== null && typeof firstVal !== 'undefined') self._send(firstVal);
+                }
+              }, delayMs);
+            };
+          }
+          if (typeof spec === 'number' && spec > 0) {
+            return function () {
+              var callArgs = arguments;
+              var callThis = this;
+              if (timer !== null) clearTimeout(timer);
+              timer = setTimeout(function () {
+                timer = null;
+                invokeDirect.apply(callThis, callArgs);
+              }, spec);
+            };
+          }
+          if (typeof spec === 'number' && spec < 0) {
+            var windowMs = -spec;
+            return function () {
+              if (timer === null) invokeDirect.apply(this, arguments);
+              if (timer !== null) clearTimeout(timer);
+              timer = setTimeout(function () { timer = null; }, windowMs);
+            };
+          }
+          return invokeDirect;
+        }
+        this._send(fnOrText);
+      }
     };
   }
   console.error('\x01KYARU ' + JSON.stringify({ event: 'ready' }));
@@ -121,22 +397,37 @@ pub fn parse_script_metadata(file_name: &str) -> (Option<String>, String) {
     (platform, title)
 }
 
-/// Lists and ranks installed Agent scripts matching an optional search query,
-/// process name, or emulator platform tag.
+/// Lists and ranks installed Agent scripts across custom user scripts, user-updated
+/// overrides, and built-in bundled scripts matching an optional query or process hint.
 pub fn search_agent_scripts(
     app_data_dir: &Path,
+    resource_dirs: &[PathBuf],
     query: Option<&str>,
     process_hint: Option<&str>,
     limit: usize,
 ) -> Vec<AgentScriptEntry> {
     let mut entries = Vec::new();
-    let roots = [
-        (scripts_user_dir(app_data_dir), true),
-        (package_dir(app_data_dir, EnginePackageId::AgentScripts), false),
-    ];
+    let mut roots: Vec<(PathBuf, bool)> = vec![(scripts_user_dir(app_data_dir), true)];
+    if let Some((active_scripts_dir, source)) =
+        resolve_active_package_dir(app_data_dir, resource_dirs, EnginePackageId::AgentScripts)
+    {
+        roots.push((active_scripts_dir, false));
+        // If user has an override directory, also surface any built-in scripts not present
+        // in the override directory so partial overrides never hide built-in scripts.
+        if source == PackageInstallSource::UserOverride {
+            if let Some(bundled) = super::engine_store::find_bundled_package_dir(
+                resource_dirs,
+                EnginePackageId::AgentScripts,
+            ) {
+                roots.push((bundled, false));
+            }
+        }
+    }
+
     let q_lower = query.unwrap_or("").trim().to_ascii_lowercase();
     let hint_lower = process_hint.unwrap_or("").trim().to_ascii_lowercase();
     let hint_stem = hint_lower.strip_suffix(".exe").unwrap_or(&hint_lower);
+    let mut seen_names = HashSet::new();
 
     for (root, custom) in roots {
         if !root.is_dir() {
@@ -162,6 +453,9 @@ pub fn search_agent_scripts(
                 continue;
             }
             if lower_name.starts_with("lib") {
+                continue;
+            }
+            if !custom && !seen_names.insert(lower_name.clone()) {
                 continue;
             }
             let (platform, title) = parse_script_metadata(file_name);
@@ -213,34 +507,230 @@ pub fn search_agent_scripts(
     entries
 }
 
-/// Composes a runnable Frida script combining the Frida 17 compatibility shim
-/// and the target game script.
+/// Extracts relative `require('./foo.js')` / `require("./bar")` specifiers from JS source.
+fn extract_relative_requires(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = source;
+    while let Some(idx) = rest.find("require(") {
+        let after = rest[idx + "require(".len()..].trim_start();
+        let quote = after.chars().next();
+        if let Some(q @ ('\'' | '"')) = quote {
+            let inner = &after[1..];
+            if let Some(end_idx) = inner.find(q) {
+                let spec = inner[..end_idx].trim();
+                if spec.starts_with("./") || spec.starts_with("../") {
+                    out.push(spec.to_string());
+                }
+                rest = &inner[end_idx + 1..];
+                continue;
+            }
+        }
+        rest = &rest[idx + "require(".len()..];
+    }
+    out
+}
+
+/// Resolves a relative specifier like `./libRyujinx.js` against `base_dir`,
+/// checking `.js`, `.cjs`, `.mjs`, and `.json` extension fallbacks (for example
+/// `libYuzu.js` imports `./libRyujinx.js` while upstream stores `libRyujinx.cjs`).
+fn resolve_sibling_module(base_dir: &Path, spec: &str) -> Option<(String, PathBuf)> {
+    let clean = spec.trim_start_matches("./");
+    if clean.contains("..") || clean.starts_with("libLoader") {
+        return None;
+    }
+    let direct = base_dir.join(clean);
+    let stem = clean
+        .strip_suffix(".js")
+        .or_else(|| clean.strip_suffix(".cjs"))
+        .or_else(|| clean.strip_suffix(".mjs"))
+        .unwrap_or(clean);
+
+    let candidates = [
+        (format!("./{clean}"), direct),
+        (format!("./{stem}.js"), base_dir.join(format!("{stem}.js"))),
+        (format!("./{stem}.cjs"), base_dir.join(format!("{stem}.cjs"))),
+        (format!("./{stem}.mjs"), base_dir.join(format!("{stem}.mjs"))),
+        (format!("./{stem}.json"), base_dir.join(format!("{stem}.json"))),
+    ];
+    for (_, cand) in candidates {
+        if cand.is_file() {
+            let canonical_key = format!(
+                "./{}",
+                cand.file_name()?.to_string_lossy()
+            );
+            return Some((canonical_key, cand));
+        }
+    }
+    None
+}
+
+/// Composes a self-contained Frida script combining `FRIDA17_COMPAT_PRELUDE`,
+/// an in-memory CommonJS `require()` registry for any referenced sibling `lib*.js`
+/// helpers, and the target game script.
 pub fn compose_frida_bundle(script_path: &Path) -> Result<String, String> {
     let body = std::fs::read_to_string(script_path)
         .map_err(|e| format!("Failed reading Agent script {}: {e}", script_path.display()))?;
-    Ok(format!("{FRIDA17_COMPAT_PRELUDE}\n// --- Target Script ---\n{body}\n"))
+
+    let mut modules: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+
+    if let Some(base_dir) = script_path.parent() {
+        let mut queue: VecDeque<String> = extract_relative_requires(&body).into_iter().collect();
+        while let Some(spec) = queue.pop_front() {
+            if aliases.contains_key(&spec) {
+                continue;
+            }
+            if let Some((canonical_key, resolved_path)) = resolve_sibling_module(base_dir, &spec) {
+                aliases.insert(spec.clone(), canonical_key.clone());
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    modules.entry(canonical_key)
+                {
+                    if let Ok(mod_src) = std::fs::read_to_string(&resolved_path) {
+                        let is_json = resolved_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                        if !is_json {
+                            for child_spec in extract_relative_requires(&mod_src) {
+                                queue.push_back(child_spec);
+                            }
+                        }
+                        entry.insert((mod_src, is_json));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut bundle = String::with_capacity(FRIDA17_COMPAT_PRELUDE.len() + body.len() + 4096);
+    bundle.push_str(FRIDA17_COMPAT_PRELUDE);
+    bundle.push_str("\n(function () {\n  var __kyaruMods = Object.create(null);\n  var __kyaruAliases = ");
+    let aliases_json = serde_json::to_string(&aliases).unwrap_or_else(|_| "{}".into());
+    bundle.push_str(&aliases_json);
+    bundle.push_str(";\n");
+
+    for (key, (src, is_json)) in &modules {
+        let key_lit = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into());
+        if *is_json {
+            let json_text = serde_json::to_string(src).unwrap_or_else(|_| "\"{}\"".into());
+            bundle.push_str(&format!(
+                "  __kyaruMods[{key_lit}] = function (_exports, _require, module) {{ module.exports = JSON.parse({json_text}); }};\n"
+            ));
+        } else {
+            bundle.push_str(&format!(
+                "  __kyaruMods[{key_lit}] = function (exports, require, module, __filename, __dirname) {{\n{src}\n  }};\n"
+            ));
+        }
+    }
+
+    bundle.push_str(
+        r#"  var __kyaruCache = Object.create(null);
+  var __kyaruMainModule = { id: '<main>', filename: '<main>', path: '.', exports: {}, parent: null };
+  function __kyaruMakeRequire(parentMod) {
+    return function (spec) {
+      var norm = typeof spec === 'string' && spec.indexOf('./') !== 0 && spec.indexOf('/') === -1
+        ? ('./' + spec)
+        : spec;
+      var key = __kyaruAliases[spec] || __kyaruAliases[norm] || norm;
+      if (!Object.prototype.hasOwnProperty.call(__kyaruMods, key)) {
+        var stem = String(key).replace(/\.(c|m)?js$/i, '');
+        if (Object.prototype.hasOwnProperty.call(__kyaruMods, stem + '.js')) key = stem + '.js';
+        else if (Object.prototype.hasOwnProperty.call(__kyaruMods, stem + '.cjs')) key = stem + '.cjs';
+        else if (Object.prototype.hasOwnProperty.call(__kyaruMods, stem + '.mjs')) key = stem + '.mjs';
+      }
+      if (Object.prototype.hasOwnProperty.call(__kyaruCache, key)) {
+        return __kyaruCache[key].exports;
+      }
+      var factory = __kyaruMods[key];
+      if (typeof factory !== 'function') {
+        throw new Error('Cannot find bundled Agent module: ' + spec);
+      }
+      var mod = { id: key, filename: key, path: '.', exports: {}, parent: parentMod || __kyaruMainModule };
+      __kyaruCache[key] = mod;
+      factory.call(mod.exports, mod.exports, __kyaruMakeRequire(mod), mod, key, '.');
+      return mod.exports;
+    };
+  }
+  globalThis.require = __kyaruMakeRequire(__kyaruMainModule);
+})();
+"#,
+    );
+
+    bundle.push_str("\n// --- Target Script ---\n");
+    bundle.push_str(&body);
+    bundle.push('\n');
+    Ok(bundle)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::play::engine_store::package_dir;
 
     #[test]
-    fn parses_agent_script_platform_and_ranks_candidates() {
+    fn parses_agent_script_platform_and_ranks_layered_candidates() {
         let (plat, title) = parse_script_metadata("NS_0100123456789ABC_Tsukihime_Remake.js");
         assert_eq!(plat.as_deref(), Some("Switch"));
         assert_eq!(title, "Tsukihime Remake");
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let scripts_dir = package_dir(dir.path(), EnginePackageId::AgentScripts);
-        std::fs::create_dir_all(&scripts_dir).unwrap();
-        std::fs::write(scripts_dir.join("PC_Steam_SubaHibi.js"), "// a").unwrap();
-        std::fs::write(scripts_dir.join("NS_0100000000000001_Fate.js"), "// b").unwrap();
-        std::fs::write(scripts_dir.join("libLoader.js"), "// skip").unwrap();
+        let app_dir = tempfile::tempdir().expect("tempdir");
+        let res_dir = tempfile::tempdir().expect("resdir");
+        let bundled_scripts = res_dir.path().join("texthook").join("agent_scripts");
+        std::fs::create_dir_all(&bundled_scripts).unwrap();
+        std::fs::write(bundled_scripts.join("PC_Steam_SubaHibi.js"), "// bundled").unwrap();
+        std::fs::write(bundled_scripts.join("NS_0100000000000001_Fate.js"), "// b").unwrap();
+        std::fs::write(bundled_scripts.join("libLoader.js"), "// skip").unwrap();
 
-        let hits = search_agent_scripts(dir.path(), Some("suba"), Some("SubaHibi.exe"), 20);
+        let res_vec = vec![res_dir.path().to_path_buf()];
+        let hits = search_agent_scripts(
+            app_dir.path(),
+            &res_vec,
+            Some("suba"),
+            Some("SubaHibi.exe"),
+            20,
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].file_name, "PC_Steam_SubaHibi.js");
         assert_eq!(hits[0].platform.as_deref(), Some("PC"));
+
+        // User override replaces same-named built-in script while keeping non-overridden built-ins.
+        let override_dir = package_dir(app_dir.path(), EnginePackageId::AgentScripts);
+        std::fs::create_dir_all(&override_dir).unwrap();
+        std::fs::write(override_dir.join("PC_Steam_SubaHibi.js"), "// override").unwrap();
+        let all_hits = search_agent_scripts(app_dir.path(), &res_vec, None, None, 20);
+        assert_eq!(all_hits.len(), 2);
+        let suba = all_hits
+            .iter()
+            .find(|e| e.file_name == "PC_Steam_SubaHibi.js")
+            .unwrap();
+        assert!(suba.path.starts_with(override_dir.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn composes_frida_bundle_with_transitive_cjs_sibling_modules() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("libRyujinx.cjs"),
+            "module.exports = { setHook: function (cfg) { return cfg; } };",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("libYuzu.js"),
+            "if (module.parent === null) throw 'bad';\nconst r = require('./libRyujinx.js');\nmodule.exports = r;",
+        )
+        .unwrap();
+        let target = dir.path().join("NS_0100000000000001_Test.js");
+        std::fs::write(
+            &target,
+            "const { setHook } = require('./libYuzu.js');\nconst h = trans.send(s => s, '200+');\nsetHook({ a: h.bind_(null, 1, 'main') });",
+        )
+        .unwrap();
+
+        let bundle = compose_frida_bundle(&target).expect("compose bundle");
+        assert!(bundle.contains("__kyaruMods[\"./libYuzu.js\"]"));
+        assert!(bundle.contains("__kyaruMods[\"./libRyujinx.cjs\"]"));
+        assert!(bundle.contains("Function.prototype, 'bind_'"));
+        assert!(bundle.contains("readUtf32StringLE"));
     }
 }
+

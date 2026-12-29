@@ -1,6 +1,7 @@
 {
   "name": "kyaru",
   "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +14,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri",
-    "icons": "tauri icon src-tauri/icons/icon-manifest.json"
+    "icons": "tauri icon src-tauri/icons/icon-manifest.json",
+    "stage:texthook": "node scripts/stage-bundled-texthook.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.13.6",

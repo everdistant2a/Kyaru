@@ -236,4 +236,12 @@ Kyaru is inspired by and integrates with many wonderful projects from the Japane
 - **[Hachidori](https://github.com/bee-san/hachidori)** & **[Yomitan](https://github.com/yomidevs/yomitan)** — Power the built-in dictionary engine and dictionary archive format.
 - **[AnkiConnect](https://github.com/FooSoft/anki-connect)** — Powers Anki card creation, media updates, and review stats.
 - **[Videoclip](https://github.com/Ajatt-Tools/videoclip)** & **[mpv_sponsorblock](https://github.com/po5/mpv_sponsorblock)** — Curated video player plugins on desktop.
+- **[LunaTranslator / LunaHook](https://github.com/HIllya51/LunaTranslator)**, **[Frida](https://github.com/frida/frida)**, **[0xDC00/scripts](https://github.com/0xDC00/scripts)** & **[Kimochi](https://github.com/KimochiApp/kimochi)** — Power built-in game text hooking, Agent emulator/VN scripts, and Play overlay workflows.
 - **[Jiten.moe](https://jiten.moe)** & **[Jimaku.cc](https://jimaku.cc)** — Provide Japanese media metadata, volume character counts, and subtitle search.
+
+---
+
+## License
+
+Kyaru is free software distributed under the terms of the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license terms and bundled component notices.
+

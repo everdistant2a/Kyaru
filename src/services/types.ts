@@ -1031,13 +1031,14 @@ export interface AppServices {
     cb: (req: ConnectDictLookupRequestEvent) => void,
   ): () => void;
 
-  // Play — Game Hooking, On-Demand Engine Manager & Workbench (M9a)
+  // Play — Game Hooking, Built-In & Layered Engine Manager & Workbench (M9a)
   listPlayShelf(): Promise<PlayShelfGame[]>;
   savePlayGameProfile(input: SaveGameProfileInput): Promise<GameLaunchProfile>;
   deletePlayGameProfile(workUid: string): Promise<void>;
   getPlayEnginesOverview(): Promise<HookEnginesOverview>;
   installPlayEngine(packageId: EnginePackageId): Promise<EnginePackageStatus>;
   uninstallPlayEngine(packageId: EnginePackageId): Promise<EnginePackageStatus>;
+  cancelPlayEngineInstall(): Promise<boolean>;
   listRunningGameProcesses(): Promise<RunningGameProcess[]>;
   searchPlayAgentScripts(
     query?: string,
@@ -1078,6 +1079,9 @@ export interface AppServices {
   subscribePlaySession?(cb: (snap: PlaySessionSnapshot) => void): () => void;
   subscribePlayLines?(cb: (line: PlayLineEvent) => void): () => void;
   subscribePlayOverlay?(cb: (snap: OverlayStateSnapshot) => void): () => void;
+  subscribePlayEngineProgress?(
+    cb: (ev: EngineDownloadProgressEvent) => void,
+  ): () => void;
 }
 
 export type MediaAssetKind = "epub" | "manga" | "video" | "audio";
@@ -3978,17 +3982,32 @@ export interface PlayShelfGame {
   lastPlayedAtMs: number | null;
 }
 
+export type PackageInstallSource =
+  | "builtin"
+  | "user_override"
+  | "not_installed";
+
 export interface EnginePackageStatus {
   id: EnginePackageId;
   name: string;
   license: string;
   installed: boolean;
+  source: PackageInstallSource;
+  bundledAvailable: boolean;
   version: string | null;
   pinnedVersion: string;
   installDir: string;
   hasRollback: boolean;
   fileCount: number;
   installedAtMs: number | null;
+}
+
+export interface EngineDownloadProgressEvent {
+  packageId: EnginePackageId;
+  phase: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message: string | null;
 }
 
 export interface HookEnginesOverview {

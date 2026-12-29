@@ -4,8 +4,8 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Local-first Japanese immersion tracker, linguistic engine, and media player"
 arch=('x86_64')
-url="https://github.com/kyaru-app/kyaru"
-license=('MIT')
+url="https://github.com/everdistant2a/Kyaru"
+license=('GPL-3.0-or-later')
 depends=(
   'webkit2gtk-4.1'
   'gtk3'
@@ -23,6 +23,7 @@ optdepends=(
   'ffmpeg: Watch cue audio/AVIF mining and Videoclip plugin'
   'yt-dlp: YouTube import and streaming'
   'python: SponsorBlock MPV plugin'
+  'wine: Windows Visual Novel launching and LunaHook/Agent Wine hooking'
 )
 options=('!lto' '!debug')
 source=('kyaru.desktop')
@@ -47,6 +48,14 @@ build() {
     npm install --no-audit --no-fund
   fi
 
+  if [ ! -f "${src_root}/src-tauri/resources/texthook/luna_hook/LunaHost64.dll" ]; then
+    if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+      node scripts/stage-bundled-texthook.mjs --target linux-x64
+    else
+      node scripts/stage-bundled-texthook.mjs --target linux-x64 --skip-helper
+    fi
+  fi
+
   export CARGO_HOME="${CARGO_HOME:-${srcdir}/cargo-home}"
   npx tauri build --no-bundle
 }
@@ -57,6 +66,16 @@ package() {
 
   install -Dm755 "${src_root}/src-tauri/target/release/kyaru" "${pkgdir}/usr/bin/kyaru"
   install -Dm644 "${srcdir}/kyaru.desktop" "${pkgdir}/usr/share/applications/kyaru.desktop"
+  install -Dm644 "${src_root}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${src_root}/THIRD_PARTY_NOTICES.md" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.md"
+
+  if [ -d "${src_root}/src-tauri/resources/texthook" ]; then
+    install -dm755 "${pkgdir}/usr/lib/kyaru"
+    cp -a "${src_root}/src-tauri/resources/texthook" "${pkgdir}/usr/lib/kyaru/texthook"
+    if [ -f "${pkgdir}/usr/lib/kyaru/texthook/frida_native/frida-inject" ]; then
+      chmod 755 "${pkgdir}/usr/lib/kyaru/texthook/frida_native/frida-inject"
+    fi
+  fi
 
   install -Dm644 "${src_root}/src-tauri/icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/kyaru.png"
   install -Dm644 "${src_root}/src-tauri/icons/64x64.png" "${pkgdir}/usr/share/icons/hicolor/64x64/apps/kyaru.png"

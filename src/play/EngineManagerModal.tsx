@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type {
   AppServices,
+  EngineDownloadProgressEvent,
   EnginePackageId,
   EnginePackageStatus,
   HookEnginesOverview,
@@ -41,6 +42,41 @@ function describePackageRole(id: EnginePackageId): string {
   }
 }
 
+function getInstallButtonLabel(pkg: EnginePackageStatus): string {
+  if (!pkg.installed) return "Download";
+  if (pkg.id === "agent_scripts") return "Update Scripts";
+  if (pkg.source === "builtin") return "Check Update";
+  return "Reinstall Update";
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatProgressStatus(ev: EngineDownloadProgressEvent | null): string {
+  if (!ev) return "Starting download…";
+  if (ev.phase === "extracting") {
+    return ev.message ?? "Extracting…";
+  }
+  if (ev.phase === "completed") {
+    return ev.message ?? "Finalizing…";
+  }
+  if (ev.totalBytes !== null && ev.totalBytes > 0) {
+    const pct = Math.min(
+      100,
+      Math.round((ev.downloadedBytes / ev.totalBytes) * 100),
+    );
+    return `${formatBytes(ev.downloadedBytes)} / ${formatBytes(ev.totalBytes)} (${pct}%)`;
+  }
+  if (ev.downloadedBytes > 0) {
+    return `${formatBytes(ev.downloadedBytes)} downloaded…`;
+  }
+  return ev.message ?? "Downloading…";
+}
+
 export function EngineManagerModal({
   open,
   services,
@@ -50,28 +86,63 @@ export function EngineManagerModal({
   const [overview, setOverview] = useState<HookEnginesOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyPkgId, setBusyPkgId] = useState<EnginePackageId | null>(null);
+  const [progress, setProgress] = useState<EngineDownloadProgressEvent | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadOverview = useCallback(async () => {
+    if (!mountedRef.current) return;
     setLoading(true);
     setError(null);
     try {
       const next = await services.getPlayEnginesOverview();
-      setOverview(next);
+      if (mountedRef.current) {
+        setOverview(next);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [services]);
 
   useEffect(() => {
     if (!open) return;
+    setNotice(null);
     void loadOverview();
   }, [open, loadOverview]);
 
   useEffect(() => {
-    if (!open || busyPkgId !== null) return;
+    if (!open) {
+      setProgress(null);
+      return;
+    }
+    const unsub = services.subscribePlayEngineProgress?.((ev) => {
+      if (mountedRef.current) {
+        setProgress(ev);
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [open, services]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -80,7 +151,7 @@ export function EngineManagerModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, busyPkgId, onClose]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -89,15 +160,39 @@ export function EngineManagerModal({
   const handleInstall = async (pkg: EnginePackageStatus) => {
     if (blocked || busyPkgId !== null) return;
     setBusyPkgId(pkg.id);
+    setProgress(null);
     setError(null);
+    setNotice(null);
     try {
       await services.installPlayEngine(pkg.id);
+      if (!mountedRef.current) return;
       await loadOverview();
+      if (!mountedRef.current) return;
       onChanged?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/cancell?ed/i.test(msg)) {
+        setError(null);
+        setNotice("Download cancelled");
+      } else {
+        setError(msg);
+      }
     } finally {
-      setBusyPkgId(null);
+      if (mountedRef.current) {
+        setBusyPkgId(null);
+        setProgress(null);
+      }
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      await services.cancelPlayEngineInstall();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
@@ -105,14 +200,20 @@ export function EngineManagerModal({
     if (blocked || busyPkgId !== null) return;
     setBusyPkgId(pkg.id);
     setError(null);
+    setNotice(null);
     try {
       await services.uninstallPlayEngine(pkg.id);
+      if (!mountedRef.current) return;
       await loadOverview();
+      if (!mountedRef.current) return;
       onChanged?.();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyPkgId(null);
+      if (mountedRef.current) {
+        setBusyPkgId(null);
+      }
     }
   };
 
@@ -123,7 +224,7 @@ export function EngineManagerModal({
       aria-modal="true"
       aria-labelledby="engine-manager-modal-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget && busyPkgId === null) {
+        if (e.target === e.currentTarget) {
           onClose();
         }
       }}
@@ -142,16 +243,16 @@ export function EngineManagerModal({
                 Hook Engine Manager
               </h2>
               <p className="text-xs text-[var(--m3-on-surface-variant)]">
-                Install and update game text hooking runtimes on demand.
+                LunaHook and Frida Agent ship built-in; refresh community scripts
+                or download optional local OCR models.
               </p>
             </div>
           </div>
           <button
             type="button"
-            disabled={busyPkgId !== null}
             onClick={onClose}
             aria-label="Close hook engines modal"
-            className="rounded-full p-1.5 text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] disabled:opacity-40 cursor-pointer"
+            className="rounded-full p-1.5 text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -220,6 +321,15 @@ export function EngineManagerModal({
             </div>
           )}
 
+          {notice && !error && (
+            <div
+              role="status"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 py-2.5 text-xs text-[var(--m3-on-surface-variant)]"
+            >
+              {notice}
+            </div>
+          )}
+
           {loading && !overview ? (
             <div className="flex items-center justify-center gap-2 py-10 text-xs text-[var(--m3-on-surface-variant)]">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -230,6 +340,29 @@ export function EngineManagerModal({
               {(overview?.packages ?? []).map((pkg) => {
                 const isBusy = busyPkgId === pkg.id;
                 const anyBusy = busyPkgId !== null;
+                const canResetOrUninstall =
+                  pkg.source === "user_override" ||
+                  (pkg.installed && !pkg.bundledAvailable);
+                const isResetToBuiltin =
+                  pkg.source === "user_override" && pkg.bundledAvailable;
+                const pkgProgress =
+                  isBusy && progress && progress.packageId === pkg.id
+                    ? progress
+                    : null;
+                const progressPct =
+                  pkgProgress &&
+                  pkgProgress.totalBytes !== null &&
+                  pkgProgress.totalBytes > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          (pkgProgress.downloadedBytes /
+                            pkgProgress.totalBytes) *
+                            100,
+                        ),
+                      )
+                    : null;
+
                 return (
                   <div
                     key={pkg.id}
@@ -244,10 +377,15 @@ export function EngineManagerModal({
                         <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--m3-on-surface-variant)]">
                           {pkg.license}
                         </span>
-                        {pkg.installed ? (
+                        {pkg.source === "builtin" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            <CheckCircle2 className="h-3 w-3" />
+                            <span>Built-in</span>
+                          </span>
+                        ) : pkg.source === "user_override" ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)]">
                             <CheckCircle2 className="h-3 w-3" />
-                            <span>Installed</span>
+                            <span>Updated override</span>
                           </span>
                         ) : (
                           <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
@@ -285,6 +423,32 @@ export function EngineManagerModal({
                           </>
                         )}
                       </div>
+
+                      {isBusy && (
+                        <div className="mt-2 space-y-1">
+                          <div
+                            role="progressbar"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={progressPct ?? undefined}
+                            className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--m3-surface-high)]"
+                          >
+                            <div
+                              className={`h-full rounded-full bg-[var(--m3-primary)] transition-all ${
+                                progressPct === null ? "w-2/3 animate-pulse" : ""
+                              }`}
+                              style={
+                                progressPct !== null
+                                  ? { width: `${progressPct}%` }
+                                  : undefined
+                              }
+                            />
+                          </div>
+                          <div className="text-[11px] font-mono tabular-nums text-[var(--m3-on-surface-variant)]">
+                            {formatProgressStatus(pkgProgress)}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-2">
@@ -299,21 +463,38 @@ export function EngineManagerModal({
                         ) : (
                           <Download className="h-3.5 w-3.5" />
                         )}
-                        <span>
-                          {pkg.installed ? "Update" : "Install / Update"}
-                        </span>
+                        <span>{getInstallButtonLabel(pkg)}</span>
                       </button>
 
-                      {pkg.installed && (
+                      {isBusy ? (
                         <button
                           type="button"
-                          disabled={blocked || anyBusy}
-                          onClick={() => void handleUninstall(pkg)}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+                          onClick={() => void handleCancel()}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Uninstall</span>
+                          <X className="h-3.5 w-3.5" />
+                          <span>Cancel</span>
                         </button>
+                      ) : (
+                        canResetOrUninstall && (
+                          <button
+                            type="button"
+                            disabled={blocked || anyBusy}
+                            onClick={() => void handleUninstall(pkg)}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+                          >
+                            {isResetToBuiltin ? (
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {isResetToBuiltin
+                                ? "Reset to Built-in"
+                                : "Uninstall"}
+                            </span>
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -326,9 +507,8 @@ export function EngineManagerModal({
         <div className="flex items-center justify-end border-t border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-5 py-3.5">
           <button
             type="button"
-            disabled={busyPkgId !== null}
             onClick={onClose}
-            className="h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-40 cursor-pointer"
+            className="h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
           >
             Done
           </button>

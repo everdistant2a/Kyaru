@@ -2,6 +2,7 @@
 name = "kyaru"
 version = "0.1.0"
 description = "Kyaru — local-first Japanese immersion tracker and linguistic intelligence engine"
+license = "GPL-3.0-or-later"
 edition = "2021"
 default-run = "kyaru"
 
