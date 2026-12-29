@@ -113,7 +113,12 @@ export function YoutubeChatSidebar({
   const [replayBuffer, setReplayBuffer] = useState<YoutubeChatMessage[]>([]);
 
   const [autoScroll, setAutoScroll] = useState(true);
+  const autoScrollRef = useRef(true);
+  autoScrollRef.current = autoScroll;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
 
   const seenIdsRef = useRef<Set<string>>(new Set());
   const continuationRef = useRef<string | null>(null);
@@ -133,6 +138,9 @@ export function YoutubeChatSidebar({
     setSession(null);
     setLiveMessages([]);
     setReplayBuffer([]);
+    setAutoScroll(true);
+    autoScrollRef.current = true;
+    lastScrollTopRef.current = 0;
     seenIdsRef.current = new Set();
     continuationRef.current = null;
     replayMaxOffsetRef.current = -1;
@@ -364,28 +372,74 @@ export function YoutubeChatSidebar({
     return eligible;
   }, [currentTime, liveMessages, replayBuffer, session?.isReplay]);
 
-  // Auto-scroll to bottom when new messages arrive
-  useEffect(() => {
-    if (!autoScroll) return;
+  const lastMessageId =
+    visibleMessages.length > 0
+      ? visibleMessages[visibleMessages.length - 1].id
+      : null;
+
+  const scrollToBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    programmaticScrollRef.current = true;
     el.scrollTop = el.scrollHeight;
-  }, [autoScroll, visibleMessages.length]);
+    lastScrollTopRef.current = el.scrollTop;
+    // Clear on next animation frame after any browser-dispatched scroll event settles.
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        if (autoScrollRef.current && scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+          lastScrollTopRef.current = scrollContainerRef.current.scrollTop;
+        }
+        programmaticScrollRef.current = false;
+      });
+    } else {
+      programmaticScrollRef.current = false;
+    }
+  }, []);
+
+  // Auto-scroll to bottom whenever a new message arrives (including after the
+  // ring buffer hits MAX_LIVE_MESSAGES / MAX_REPLAY_VISIBLE where `.length` stops changing).
+  useEffect(() => {
+    if (!autoScroll || !open) return;
+    scrollToBottom();
+  }, [autoScroll, lastMessageId, open, scrollToBottom]);
+
+  // Keep pinned to the bottom when emoji images load or wrapped text expands height.
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === "undefined") return;
+    const content = contentRef.current;
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      if (autoScrollRef.current) {
+        scrollToBottom();
+      }
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [open, scrollToBottom]);
 
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    if (programmaticScrollRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAutoScroll(distFromBottom <= 48);
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    if (distFromBottom <= 48) {
+      if (!autoScrollRef.current) setAutoScroll(true);
+    } else if (scrolledUp) {
+      if (autoScrollRef.current) setAutoScroll(false);
+    }
   }, []);
 
   const handleJumpToLatest = useCallback(() => {
+    autoScrollRef.current = true;
     setAutoScroll(true);
-    const el = scrollContainerRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, []);
+    scrollToBottom();
+  }, [scrollToBottom]);
 
   const renderRun = (
     run: YoutubeChatRun,
@@ -447,7 +501,7 @@ export function YoutubeChatSidebar({
   return (
     <aside
       data-testid="youtube-chat-sidebar"
-      className="flex h-full w-80 shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-xs text-[var(--m3-on-surface)] lg:w-96"
+      className="flex h-full min-h-0 w-80 shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-xs text-[var(--m3-on-surface)] lg:w-96"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
         {tabsSlot ? (
@@ -505,9 +559,11 @@ export function YoutubeChatSidebar({
       <div className="relative flex-1 min-h-0">
         <div
           ref={scrollContainerRef}
+          data-testid="youtube-chat-scroll-container"
           onScroll={handleScroll}
-          className="h-full overflow-y-auto px-2.5 py-2 space-y-1.5"
+          className="h-full overflow-y-auto px-2.5 py-2"
         >
+          <div ref={contentRef} className="space-y-1.5">
           {loading && visibleMessages.length === 0 && (
             <div className="flex flex-col items-center justify-center gap-2 py-10 text-[var(--m3-on-surface-variant)]">
               <Loader2 className="h-5 w-5 animate-spin text-[var(--m3-primary)]" />
@@ -611,6 +667,7 @@ export function YoutubeChatSidebar({
               {session?.isReplay ? "End of chat replay" : "Live chat ended"}
             </div>
           )}
+          </div>
         </div>
 
         {!autoScroll && (
