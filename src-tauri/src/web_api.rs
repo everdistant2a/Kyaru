@@ -67,6 +67,7 @@ pub(crate) struct AppState {
     pub(crate) webnovels: crate::webnovel::WebnovelController,
     pub(crate) media_servers: crate::media_server::MediaServerController,
     pub(crate) connect: crate::connect::ConnectController,
+    pub(crate) play: crate::play::PlayController,
     pub(crate) local_media_server: crate::media_stream_server::LocalMediaStreamServer,
     pub(crate) telemetry: TelemetryRuntime,
     pub(crate) sync: crate::sync::SyncController,
@@ -322,6 +323,13 @@ pub fn build_router_with_connect(
             media_servers.clone(),
         )
         .with_connect(connect.clone());
+    let play = crate::play::PlayController::new(
+        app_data_root.clone(),
+        Vec::new(),
+        db.clone(),
+        telemetry.clone(),
+    );
+    connect.attach_play_controller(play.clone());
     let state = AppState {
         db,
         covers,
@@ -331,6 +339,7 @@ pub fn build_router_with_connect(
         webnovels,
         media_servers,
         connect,
+        play,
         local_media_server,
         telemetry,
         sync,
@@ -947,6 +956,114 @@ pub fn build_router_with_connect(
             .route(
                 "/api/v1/connect/host/dictionary/respond",
                 post(respond_connect_dictionary_lookup_handler),
+            )
+            // Play — Game Hooking, Engine Manager & Workbench (M9a)
+            .route("/api/v1/play/shelf", get(list_play_shelf_handler))
+            .route(
+                "/api/v1/play/profiles/{work_uid}",
+                put(save_play_game_profile_handler).delete(delete_play_game_profile_handler),
+            )
+            .route("/api/v1/play/engines", get(get_play_engines_overview_handler))
+            .route(
+                "/api/v1/play/engines/{package_id}/install",
+                post(install_play_engine_handler),
+            )
+            .route(
+                "/api/v1/play/engines/{package_id}",
+                delete(uninstall_play_engine_handler),
+            )
+            .route(
+                "/api/v1/play/processes",
+                get(list_running_game_processes_handler),
+            )
+            .route(
+                "/api/v1/play/agent-scripts",
+                get(search_play_agent_scripts_handler),
+            )
+            .route("/api/v1/play/session", get(get_play_session_snapshot_handler))
+            .route(
+                "/api/v1/play/session/start",
+                post(start_play_hook_session_handler),
+            )
+            .route(
+                "/api/v1/play/session/stop",
+                post(stop_play_hook_session_handler),
+            )
+            .route(
+                "/api/v1/play/session/select-thread",
+                post(select_play_hook_thread_handler),
+            )
+            .route(
+                "/api/v1/play/session/hcode",
+                post(insert_play_manual_hcode_handler),
+            )
+            .route(
+                "/api/v1/play/session/ingest",
+                post(ingest_play_hook_text_handler),
+            )
+            .route(
+                "/api/v1/play/capture-sources",
+                get(list_play_capture_sources_handler),
+            )
+            .route(
+                "/api/v1/play/session/auto-pick",
+                post(auto_pick_play_hook_thread_handler),
+            )
+            .route(
+                "/api/v1/play/session/ocr-observe",
+                post(ingest_play_ocr_observation_handler),
+            )
+            .route(
+                "/api/v1/play/overlay",
+                get(get_play_overlay_state_handler),
+            )
+            .route(
+                "/api/v1/play/overlay/config",
+                put(update_play_overlay_config_handler),
+            )
+            .route(
+                "/api/v1/play/overlay/toggle",
+                post(toggle_play_overlay_handler),
+            )
+            .route(
+                "/api/v1/play/overlay/align",
+                post(align_play_overlay_ocr_handler),
+            )
+            .route(
+                "/api/v1/play/snapshots",
+                get(list_play_line_snapshots_handler),
+            )
+            .route(
+                "/api/v1/play/mine",
+                post(mine_play_line_handler),
+            )
+            .route(
+                "/api/v1/play/pause",
+                post(set_play_lookup_pause_handler),
+            )
+            .route(
+                "/api/v1/play/remote/catalog",
+                get(list_remote_play_catalog_handler),
+            )
+            .route(
+                "/api/v1/play/remote/status",
+                get(get_remote_play_status_handler),
+            )
+            .route(
+                "/api/v1/play/remote/start",
+                post(start_remote_play_session_handler),
+            )
+            .route(
+                "/api/v1/play/remote/stop",
+                post(stop_remote_play_session_handler),
+            )
+            .route(
+                "/api/v1/play/remote/input",
+                post(send_remote_play_input_handler),
+            )
+            .route(
+                "/api/v1/play/remote/fallback",
+                post(fallback_remote_play_to_tls_ws_handler),
             );
     }
 
@@ -5110,6 +5227,419 @@ async fn respond_connect_dictionary_lookup_handler(
 ) -> Result<Json<crate::connect::ConnectAck>, ApiError> {
     state.connect.respond_dictionary_lookup(input)?;
     Ok(Json(crate::connect::ConnectAck { ok: true }))
+}
+
+// =========================================================================
+// Play — Game Hooking, Engine Manager & Workbench HTTP Handlers (M9a)
+// =========================================================================
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentScriptsQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    process_hint: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectThreadBody {
+    thread_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManualHcodeBody {
+    code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IngestHookTextBody {
+    text: String,
+    #[serde(default)]
+    thread_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrLinesBody {
+    lines: Vec<crate::play::OcrLine>,
+}
+
+fn parse_engine_package_id(raw: &str) -> Result<crate::play::EnginePackageId, ApiError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "luna_hook" => Ok(crate::play::EnginePackageId::LunaHook),
+        "frida_native" => Ok(crate::play::EnginePackageId::FridaNative),
+        "frida_wine" => Ok(crate::play::EnginePackageId::FridaWine),
+        "agent_scripts" => Ok(crate::play::EnginePackageId::AgentScripts),
+        "ocr_vocr6" => Ok(crate::play::EnginePackageId::OcrVocr6),
+        "ocr_meiki" => Ok(crate::play::EnginePackageId::OcrMeiki),
+        _ => Err(ApiError(DbError::Validation(format!(
+            "Unknown engine package '{raw}'"
+        )))),
+    }
+}
+
+async fn list_play_shelf_handler(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::play::PlayShelfGame>>, ApiError> {
+    let shelf = state.play.list_play_shelf(state.allow_lan).await?;
+    Ok(Json(shelf))
+}
+
+async fn save_play_game_profile_handler(
+    State(state): State<AppState>,
+    Path(work_uid): Path<String>,
+    Json(mut input): Json<crate::play::SaveGameProfileInput>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Modifying local game launch profiles is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    input.work_uid = work_uid;
+    match state.play.save_game_profile(input).await {
+        Ok(profile) => (StatusCode::OK, Json(profile)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn delete_play_game_profile_handler(
+    State(state): State<AppState>,
+    Path(work_uid): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Deleting local game launch profiles is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.delete_game_profile(&work_uid) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn get_play_engines_overview_handler(
+    State(state): State<AppState>,
+) -> Json<crate::play::HookEnginesOverview> {
+    Json(state.play.get_engines_overview(state.allow_lan))
+}
+
+async fn install_play_engine_handler(
+    State(state): State<AppState>,
+    Path(package_id): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Installing local hook engines is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let id = match parse_engine_package_id(&package_id) {
+        Ok(id) => id,
+        Err(err) => return err.into_response(),
+    };
+    match state.play.install_engine(id).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn uninstall_play_engine_handler(
+    State(state): State<AppState>,
+    Path(package_id): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Uninstalling local hook engines is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let id = match parse_engine_package_id(&package_id) {
+        Ok(id) => id,
+        Err(err) => return err.into_response(),
+    };
+    match state.play.uninstall_engine(id) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn list_running_game_processes_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Listing host processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.list_running_processes())).into_response()
+}
+
+async fn search_play_agent_scripts_handler(
+    State(state): State<AppState>,
+    Query(q): Query<AgentScriptsQuery>,
+) -> Response {
+    let mut entries = state.play.search_agent_scripts(
+        q.q.as_deref(),
+        q.process_hint.as_deref(),
+        q.limit.unwrap_or(50),
+    );
+    if state.allow_lan {
+        for e in &mut entries {
+            e.path = e.file_name.clone();
+        }
+    }
+    (StatusCode::OK, Json(entries)).into_response()
+}
+
+async fn get_play_session_snapshot_handler(
+    State(state): State<AppState>,
+) -> Json<crate::play::PlaySessionSnapshot> {
+    Json(state.play.session_snapshot())
+}
+
+async fn start_play_hook_session_handler(
+    State(state): State<AppState>,
+    Json(input): Json<crate::play::StartPlayHookInput>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Starting local process hooks is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.start_hook_session(input).await {
+        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn stop_play_hook_session_handler(
+    State(state): State<AppState>,
+) -> Result<Json<crate::play::PlaySessionSnapshot>, ApiError> {
+    let snap = state.play.stop_hook_session().await?;
+    Ok(Json(snap))
+}
+
+async fn select_play_hook_thread_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SelectThreadBody>,
+) -> Result<Json<crate::play::PlaySessionSnapshot>, ApiError> {
+    let snap = state.play.select_thread(&body.thread_key)?;
+    Ok(Json(snap))
+}
+
+async fn insert_play_manual_hcode_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ManualHcodeBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Injecting manual H-codes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.insert_manual_hcode(&body.code) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn ingest_play_hook_text_handler(
+    State(state): State<AppState>,
+    Json(body): Json<IngestHookTextBody>,
+) -> Result<Json<Option<crate::play::PlayLineEvent>>, ApiError> {
+    let key = body
+        .thread_key
+        .unwrap_or_else(|| "external:http".to_string());
+    let ev = state
+        .play
+        .ingest_hook_thread_text(0, &key, 0, "External", "", 0, 0, &body.text)
+        .await?;
+    Ok(Json(ev))
+}
+
+async fn list_play_capture_sources_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Listing host capture windows is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.list_capture_sources())).into_response()
+}
+
+async fn auto_pick_play_hook_thread_handler(
+    State(state): State<AppState>,
+    Json(body): Json<OcrLinesBody>,
+) -> Result<Json<Option<crate::play::ThreadPickResult>>, ApiError> {
+    let pick = state.play.auto_pick_thread_from_ocr(body.lines)?;
+    Ok(Json(pick))
+}
+
+async fn ingest_play_ocr_observation_handler(
+    State(state): State<AppState>,
+    Json(body): Json<OcrLinesBody>,
+) -> Result<Json<Option<crate::play::PlayLineEvent>>, ApiError> {
+    let ev = state.play.ingest_ocr_observation(body.lines).await?;
+    Ok(Json(ev))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToggleOverlayBody {
+    #[serde(default)]
+    visible: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPauseBody {
+    paused: bool,
+}
+
+async fn get_play_overlay_state_handler(
+    State(state): State<AppState>,
+) -> Json<crate::play::OverlayStateSnapshot> {
+    Json(state.play.get_overlay_state())
+}
+
+async fn update_play_overlay_config_handler(
+    State(state): State<AppState>,
+    Json(patch): Json<crate::play::UpdateOverlayConfigInput>,
+) -> Json<crate::play::OverlayStateSnapshot> {
+    Json(state.play.update_overlay_config(patch))
+}
+
+async fn toggle_play_overlay_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ToggleOverlayBody>,
+) -> Json<crate::play::OverlayStateSnapshot> {
+    Json(state.play.toggle_overlay(body.visible))
+}
+
+async fn align_play_overlay_ocr_handler(
+    State(state): State<AppState>,
+    Json(body): Json<OcrLinesBody>,
+) -> Json<crate::play::OverlayStateSnapshot> {
+    Json(state.play.align_overlay_with_ocr(body.lines))
+}
+
+async fn list_play_line_snapshots_handler(
+    State(state): State<AppState>,
+    Query(q): Query<SnapshotsQuery>,
+) -> Json<Vec<crate::play::LineSnapshotEntry>> {
+    Json(state.play.list_line_snapshots(q.limit.unwrap_or(50)))
+}
+
+async fn mine_play_line_handler(
+    State(state): State<AppState>,
+    Json(input): Json<crate::play::MinePlayLineInput>,
+) -> Result<Json<crate::play::MinePlayLineResult>, ApiError> {
+    let res = state.play.mine_play_line(input).await?;
+    Ok(Json(res))
+}
+
+async fn set_play_lookup_pause_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetPauseBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Pausing host game processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.set_lookup_pause(body.paused) {
+        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FallbackTlsWsBody {
+    reason: String,
+}
+
+async fn list_remote_play_catalog_handler(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<crate::connect::RemotePlayCatalogItem>>, ApiError> {
+    let items = state.connect.list_remote_play_catalog().await?;
+    Ok(Json(items))
+}
+
+async fn get_remote_play_status_handler(
+    State(state): State<AppState>,
+) -> Json<crate::connect::RemotePlaySessionState> {
+    Json(state.connect.get_remote_play_status())
+}
+
+async fn start_remote_play_session_handler(
+    State(state): State<AppState>,
+    Json(input): Json<crate::connect::StartRemotePlayInput>,
+) -> Json<crate::connect::RemotePlaySessionState> {
+    Json(state.connect.start_remote_play_session(input, None))
+}
+
+async fn stop_remote_play_session_handler(
+    State(state): State<AppState>,
+) -> Json<crate::connect::RemotePlaySessionState> {
+    Json(state.connect.stop_remote_play_session())
+}
+
+async fn send_remote_play_input_handler(
+    State(state): State<AppState>,
+    Json(event): Json<crate::connect::RemotePlayInputEvent>,
+) -> Json<crate::connect::RemotePlaySessionState> {
+    Json(state.connect.send_remote_play_input(event))
+}
+
+async fn fallback_remote_play_to_tls_ws_handler(
+    State(state): State<AppState>,
+    Json(body): Json<FallbackTlsWsBody>,
+) -> Json<crate::connect::RemotePlaySessionState> {
+    Json(state.connect.fallback_remote_play_to_tls_ws(&body.reason))
 }
 
 #[cfg(test)]

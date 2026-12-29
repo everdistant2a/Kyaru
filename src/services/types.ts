@@ -1030,6 +1030,54 @@ export interface AppServices {
   subscribeConnectDictLookupRequests?(
     cb: (req: ConnectDictLookupRequestEvent) => void,
   ): () => void;
+
+  // Play — Game Hooking, On-Demand Engine Manager & Workbench (M9a)
+  listPlayShelf(): Promise<PlayShelfGame[]>;
+  savePlayGameProfile(input: SaveGameProfileInput): Promise<GameLaunchProfile>;
+  deletePlayGameProfile(workUid: string): Promise<void>;
+  getPlayEnginesOverview(): Promise<HookEnginesOverview>;
+  installPlayEngine(packageId: EnginePackageId): Promise<EnginePackageStatus>;
+  uninstallPlayEngine(packageId: EnginePackageId): Promise<EnginePackageStatus>;
+  listRunningGameProcesses(): Promise<RunningGameProcess[]>;
+  searchPlayAgentScripts(
+    query?: string,
+    processHint?: string,
+    limit?: number,
+  ): Promise<AgentScriptEntry[]>;
+  getPlaySessionSnapshot(): Promise<PlaySessionSnapshot>;
+  startPlayHookSession(input: StartPlayHookInput): Promise<PlaySessionSnapshot>;
+  stopPlayHookSession(): Promise<PlaySessionSnapshot>;
+  selectPlayHookThread(threadKey: string): Promise<PlaySessionSnapshot>;
+  insertPlayManualHcode(code: string): Promise<void>;
+  ingestPlayHookText(
+    text: string,
+    threadKey?: string,
+  ): Promise<PlayLineEvent | null>;
+  listPlayCaptureSources(): Promise<CaptureSourceInfo[]>;
+  autoPickPlayHookThread(lines: OcrLine[]): Promise<ThreadPickResult | null>;
+  ingestPlayOcrObservation(lines: OcrLine[]): Promise<PlayLineEvent | null>;
+  getPlayOverlayState(): Promise<OverlayStateSnapshot>;
+  updatePlayOverlayConfig(
+    patch: UpdateOverlayConfigInput,
+  ): Promise<OverlayStateSnapshot>;
+  togglePlayOverlay(visible?: boolean): Promise<OverlayStateSnapshot>;
+  alignPlayOverlayOcr(lines: OcrLine[]): Promise<OverlayStateSnapshot>;
+  listPlayLineSnapshots(limit?: number): Promise<LineSnapshotEntry[]>;
+  minePlayLine(input: MinePlayLineInput): Promise<MinePlayLineResult>;
+  setPlayLookupPause(paused: boolean): Promise<OverlayStateSnapshot>;
+  listRemotePlayCatalog(): Promise<RemotePlayCatalogItem[]>;
+  getRemotePlayStatus(): Promise<RemotePlaySessionState>;
+  startRemotePlaySession(
+    input: StartRemotePlayInput,
+  ): Promise<RemotePlaySessionState>;
+  stopRemotePlaySession(): Promise<RemotePlaySessionState>;
+  sendRemotePlayInput(
+    event: RemotePlayInputEvent,
+  ): Promise<RemotePlaySessionState>;
+  fallbackRemotePlayToTlsWs(reason: string): Promise<RemotePlaySessionState>;
+  subscribePlaySession?(cb: (snap: PlaySessionSnapshot) => void): () => void;
+  subscribePlayLines?(cb: (line: PlayLineEvent) => void): () => void;
+  subscribePlayOverlay?(cb: (snap: OverlayStateSnapshot) => void): () => void;
 }
 
 export type MediaAssetKind = "epub" | "manga" | "video" | "audio";
@@ -3806,4 +3854,383 @@ export interface DownloadConnectVideoResult {
   subtitleAssetUri: string | null;
   bytesDownloaded: number;
 }
+
+// =========================================================================
+// Play — Game Hooking, On-Demand Engine Manager & Workbench (M9a)
+// =========================================================================
+
+export type HookEngineKind = "luna" | "agent" | "ocr" | "websocket" | "clipboard";
+
+export type GameLauncherKind =
+  | "native"
+  | "wine"
+  | "proton"
+  | "steam"
+  | "emulator";
+
+export type EnginePackageId =
+  | "luna_hook"
+  | "frida_native"
+  | "frida_wine"
+  | "agent_scripts"
+  | "ocr_vocr6"
+  | "ocr_meiki";
+
+export type PlaySessionPhase = "idle" | "starting" | "attached" | "error";
+
+export interface NormalizedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CaptureSourceInfo {
+  id: string;
+  title: string;
+  appClass: string;
+  pid: number | null;
+  width: number;
+  height: number;
+  backend: string;
+}
+
+export interface OcrLine {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  confidence: number;
+}
+
+export interface ThreadPickResult {
+  key: string;
+  score: number;
+  matchedChars: number;
+  effectiveChars: number;
+  inLargestBlock: boolean;
+}
+
+export interface HookSignature {
+  hookcode: string;
+  ctxLow16: number;
+  ctx2Low16: number;
+}
+
+export interface GameLaunchProfile {
+  workUid: string;
+  exePath: string;
+  workingDir: string;
+  launcherKind: GameLauncherKind;
+  winePrefix: string | null;
+  protonPath: string | null;
+  steamAppId: string | null;
+  launchArgs: string[];
+  preferredEngine: HookEngineKind;
+  savedHookSignature: HookSignature | null;
+  manualHcode: string | null;
+  agentScriptPath: string | null;
+  websocketUrl: string | null;
+  revisionWindowMs: number;
+  codepage: number;
+  autoAttach: boolean;
+  gamescopeUpscale: boolean;
+  localeEmulator: boolean;
+  ocrRegionNorm: NormalizedRect | null;
+  ocrBinarize: boolean;
+  lastPlayedAtMs: number | null;
+  updatedAtMs: number;
+}
+
+export interface SaveGameProfileInput {
+  workUid: string;
+  exePath?: string;
+  workingDir?: string;
+  launcherKind?: GameLauncherKind;
+  winePrefix?: string | null;
+  protonPath?: string | null;
+  steamAppId?: string | null;
+  launchArgs?: string[];
+  preferredEngine?: HookEngineKind;
+  savedHookSignature?: HookSignature | null;
+  manualHcode?: string | null;
+  agentScriptPath?: string | null;
+  websocketUrl?: string | null;
+  revisionWindowMs?: number;
+  codepage?: number;
+  autoAttach?: boolean;
+  gamescopeUpscale?: boolean;
+  localeEmulator?: boolean;
+  ocrRegionNorm?: NormalizedRect | null;
+  ocrBinarize?: boolean;
+}
+
+export interface PlayShelfGame {
+  workUid: string;
+  title: string;
+  variant: string;
+  subcategory: string;
+  trackingStatus: string;
+  coverBlobSha256: string | null;
+  profile: GameLaunchProfile | null;
+  bound: boolean;
+  lastPlayedAtMs: number | null;
+}
+
+export interface EnginePackageStatus {
+  id: EnginePackageId;
+  name: string;
+  license: string;
+  installed: boolean;
+  version: string | null;
+  pinnedVersion: string;
+  installDir: string;
+  hasRollback: boolean;
+  fileCount: number;
+  installedAtMs: number | null;
+}
+
+export interface HookEnginesOverview {
+  packages: EnginePackageStatus[];
+  helperAvailable: boolean;
+  helperPath: string | null;
+  activeSessionBlocksUpdates: boolean;
+}
+
+export interface RunningGameProcess {
+  pid: number;
+  ppid: number;
+  name: string;
+  exePath: string | null;
+  bits: number | null;
+  isWine: boolean;
+  winePrefix: string | null;
+  emulatorPlatform: string | null;
+}
+
+export interface AgentScriptEntry {
+  path: string;
+  fileName: string;
+  title: string;
+  platform: string | null;
+  custom: boolean;
+  score: number;
+}
+
+export interface PlayHookThread {
+  key: string;
+  pid: number;
+  name: string;
+  hookcode: string;
+  ctxLow16: number;
+  ctx2Low16: number;
+  latestText: string;
+  sampleCount: number;
+  likelyNoise: boolean;
+  hasJapanese: boolean;
+  updatedAtMs: number;
+}
+
+export interface PlayLineEvent {
+  lineId: string;
+  workUid: string | null;
+  threadKey: string;
+  text: string;
+  source: string;
+  timestampMs: number;
+}
+
+export interface PlaySessionSnapshot {
+  generation: number;
+  phase: PlaySessionPhase;
+  workUid: string | null;
+  workTitle: string | null;
+  engine: HookEngineKind | null;
+  pid: number | null;
+  selectedThreadKey: string | null;
+  threads: PlayHookThread[];
+  recentLines: PlayLineEvent[];
+  preloadedModules: string[];
+  statusMessage: string | null;
+  lastError: string | null;
+  signatureAutoSaved: boolean;
+  captureSourceId: string | null;
+  ocrRegionNorm: NormalizedRect | null;
+  ocrBinarize: boolean;
+  witnessVouchedAtMs: number | null;
+  witnessMissedClicks: number;
+  autoPickNote: string | null;
+}
+
+export interface StartPlayHookInput {
+  workUid?: string | null;
+  engine?: HookEngineKind;
+  pid?: number | null;
+  bits?: number | null;
+  agentScriptPath?: string | null;
+  manualHcode?: string | null;
+  websocketUrl?: string | null;
+  revisionWindowMs?: number;
+  codepage?: number;
+  captureSourceId?: string | null;
+  ocrRegionNorm?: NormalizedRect | null;
+  ocrBinarize?: boolean;
+}
+
+export type OverlayMode = "floating_card" | "in_place_aligned";
+export type GamepadMode = "game" | "lookup";
+
+export interface OverlayConfig {
+  mode: OverlayMode;
+  opacity: number;
+  fontSizePx: number;
+  maxWidthPx: number;
+  clickThrough: boolean;
+  autoPauseOnLookup: boolean;
+  showFurigana: boolean;
+  gamepadMode: GamepadMode;
+  cardRectNorm: NormalizedRect;
+}
+
+export interface UpdateOverlayConfigInput {
+  mode?: OverlayMode;
+  opacity?: number;
+  fontSizePx?: number;
+  maxWidthPx?: number;
+  clickThrough?: boolean;
+  autoPauseOnLookup?: boolean;
+  showFurigana?: boolean;
+  gamepadMode?: GamepadMode;
+  cardRectNorm?: NormalizedRect;
+}
+
+export interface GlyphAlignmentSpan {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  confidence: number;
+  sourceLineIndex: number;
+}
+
+export interface OverlayPlatformStatus {
+  os: string;
+  compositor: string;
+  layerShellAvailable: boolean;
+  gamescopeDetected: boolean;
+  nonActivatingSupported: boolean;
+  windowTitle: string;
+}
+
+export interface OverlayStateSnapshot {
+  visible: boolean;
+  config: OverlayConfig;
+  currentLineId: string | null;
+  currentText: string;
+  alignedSpans: GlyphAlignmentSpan[];
+  lookupPaused: boolean;
+  gamescopeLeaseUntilMs: number | null;
+  platform: OverlayPlatformStatus;
+}
+
+export interface LineSnapshotEntry {
+  lineId: string;
+  workUid: string | null;
+  threadKey: string;
+  text: string;
+  source: string;
+  timestampMs: number;
+  hasScreenshot: boolean;
+  hasAudio: boolean;
+  audioDurationMs: number;
+  screenshotDataUrl?: string;
+  audioWavBase64?: string;
+}
+
+export interface MinePlayLineInput {
+  lineId?: string | null;
+  expression?: string | null;
+  reading?: string | null;
+  ankiNoteId?: number | null;
+  includeAudio?: boolean;
+  includeScreenshot?: boolean;
+}
+
+export interface MinePlayLineResult {
+  lineId: string;
+  workUid: string | null;
+  sentence: string;
+  expression: string | null;
+  reading: string | null;
+  hasAudio: boolean;
+  audioDurationMs: number;
+  hasScreenshot: boolean;
+  audioWavBase64?: string;
+  screenshotDataUrl?: string;
+  telemetryRecorded: boolean;
+  minedAtMs: number;
+}
+
+export type RemotePlayTransport = "webrtc" | "tls_ws_h264";
+export type RemotePlayInputPolicy = "window_only" | "bring_to_front";
+export type RemotePlayQuality =
+  | "low_720p30"
+  | "balanced_720p60"
+  | "high_1080p60";
+
+export interface RemotePlayEncoderInfo {
+  codec: string;
+  hardwareAccelerated: boolean;
+  ffmpegAvailable: boolean;
+}
+
+export interface RemotePlayCatalogItem {
+  workUid: string;
+  title: string;
+  variant: string;
+  subcategory: string;
+  coverBlobSha256: string | null;
+  preferredEngine: HookEngineKind;
+  bound: boolean;
+  lastPlayedAtMs: number | null;
+}
+
+export interface StartRemotePlayInput {
+  workUid?: string | null;
+  workTitle?: string | null;
+  quality?: RemotePlayQuality;
+  preferredTransport?: RemotePlayTransport;
+  inputPolicy?: RemotePlayInputPolicy;
+}
+
+export type RemotePlayInputEvent =
+  | { kind: "tap"; xNorm: number; yNorm: number; button?: string }
+  | { kind: "move"; xNorm: number; yNorm: number }
+  | { kind: "scroll"; dx: number; dy: number }
+  | { kind: "key"; key: string; down: boolean }
+  | { kind: "gamepad_button"; button: string; down: boolean }
+  | { kind: "gamepad_axis"; axis: string; value: number }
+  | { kind: "advance_line" };
+
+export interface RemotePlaySessionState {
+  active: boolean;
+  sessionId: string | null;
+  workUid: string | null;
+  workTitle: string | null;
+  transport: RemotePlayTransport;
+  quality: RemotePlayQuality;
+  width: number;
+  height: number;
+  fps: number;
+  bitrateKbps: number;
+  inputPolicy: RemotePlayInputPolicy;
+  encoder: RemotePlayEncoderInfo;
+  clientDeviceId: string | null;
+  startedAtMs: number | null;
+  inputEventsReceived: number;
+  fallbackReason: string | null;
+}
+
 

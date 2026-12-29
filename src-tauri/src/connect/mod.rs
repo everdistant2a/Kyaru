@@ -4,6 +4,7 @@ pub mod mdns;
 pub mod media_client;
 pub mod media_host;
 pub mod pairing;
+pub mod play_stream;
 pub mod routes;
 pub mod server;
 pub mod sync_client;
@@ -44,6 +45,11 @@ pub use config::{
     PairingTicketInfo, PendingPairingRequest, StoredConnectState, StoredPairedClient,
     StoredPairedHost, CONNECT_PROTOCOL_VERSION, CONNECT_WATCH_CATALOG_SETTING_KEY,
     DEFAULT_CONNECT_PORT, DEFAULT_HEARTBEAT_SECONDS,
+};
+pub use play_stream::{
+    RemotePlayCatalogItem, RemotePlayEncoderInfo, RemotePlayHostManager, RemotePlayInputEvent,
+    RemotePlayInputPolicy, RemotePlayQuality, RemotePlaySessionState, RemotePlayTransport,
+    RemotePlayWsMessage, StartRemotePlayInput,
 };
 use dictionary_bridge::{ConnectDictionaryLookupWireReq, DictionaryBridge};
 use mdns::{discover_lan_hosts, MdnsAdvertiser};
@@ -90,6 +96,8 @@ struct ConnectRuntime {
     dict_bridge: DictionaryBridge,
     host_sync: HostSyncStore,
     mdns: MdnsAdvertiser,
+    play: Mutex<Option<crate::play::PlayController>>,
+    remote_play: RemotePlayHostManager,
     server: tokio::sync::Mutex<Option<RunningConnectServer>>,
     server_bind_addr: Mutex<Option<String>>,
     pending_client_pairs: Mutex<HashMap<String, ClientPendingPair>>,
@@ -145,6 +153,8 @@ impl ConnectController {
                 dict_bridge: DictionaryBridge::new(),
                 host_sync,
                 mdns: MdnsAdvertiser::new(),
+                play: Mutex::new(None),
+                remote_play: RemotePlayHostManager::new(),
                 server: tokio::sync::Mutex::new(None),
                 server_bind_addr: Mutex::new(None),
                 pending_client_pairs: Mutex::new(HashMap::new()),
@@ -157,6 +167,57 @@ impl ConnectController {
                 test_loopback_mode: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub fn attach_play_controller(&self, play: crate::play::PlayController) {
+        if let Ok(mut g) = self.inner.play.lock() {
+            *g = Some(play);
+        }
+    }
+
+    pub(crate) fn play_controller(&self) -> Option<crate::play::PlayController> {
+        self.inner.play.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn remote_play(&self) -> &RemotePlayHostManager {
+        &self.inner.remote_play
+    }
+
+    pub async fn list_remote_play_catalog(&self) -> Result<Vec<RemotePlayCatalogItem>, DbError> {
+        let Some(play) = self.play_controller() else {
+            return Ok(Vec::new());
+        };
+        let shelf = play.list_play_shelf(true).await?;
+        Ok(shelf.into_iter().map(RemotePlayCatalogItem::from).collect())
+    }
+
+    pub fn get_remote_play_status(&self) -> RemotePlaySessionState {
+        self.inner.remote_play.status()
+    }
+
+    pub fn start_remote_play_session(
+        &self,
+        input: StartRemotePlayInput,
+        client_device_id: Option<String>,
+    ) -> RemotePlaySessionState {
+        self.inner
+            .remote_play
+            .start_session(input, client_device_id)
+    }
+
+    pub fn stop_remote_play_session(&self) -> RemotePlaySessionState {
+        if let Some(play) = self.play_controller() {
+            let _ = play.set_lookup_pause(false);
+        }
+        self.inner.remote_play.stop_session()
+    }
+
+    pub fn send_remote_play_input(&self, event: RemotePlayInputEvent) -> RemotePlaySessionState {
+        self.inner.remote_play.record_input(&event)
+    }
+
+    pub fn fallback_remote_play_to_tls_ws(&self, reason: &str) -> RemotePlaySessionState {
+        self.inner.remote_play.fallback_to_tls_ws(reason)
     }
 
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {

@@ -1058,6 +1058,207 @@ export function createAutoWebServices(options?: {
         unsub?.();
       };
     },
+    listPlayShelf: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayShelf();
+      }),
+    savePlayGameProfile: (input) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.savePlayGameProfile(input);
+      }),
+    deletePlayGameProfile: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.deletePlayGameProfile(workUid);
+      }),
+    getPlayEnginesOverview: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayEnginesOverview();
+      }),
+    installPlayEngine: (packageId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.installPlayEngine(packageId);
+      }),
+    uninstallPlayEngine: (packageId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.uninstallPlayEngine(packageId);
+      }),
+    listRunningGameProcesses: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listRunningGameProcesses();
+      }),
+    searchPlayAgentScripts: (query, processHint, limit) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.searchPlayAgentScripts(query, processHint, limit);
+      }),
+    getPlaySessionSnapshot: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlaySessionSnapshot();
+      }),
+    startPlayHookSession: (input) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.startPlayHookSession(input);
+      }),
+    stopPlayHookSession: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.stopPlayHookSession();
+      }),
+    selectPlayHookThread: (threadKey) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.selectPlayHookThread(threadKey);
+      }),
+    insertPlayManualHcode: (code) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.insertPlayManualHcode(code);
+      }),
+    ingestPlayHookText: (text, threadKey) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.ingestPlayHookText(text, threadKey);
+      }),
+    listPlayCaptureSources: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayCaptureSources();
+      }),
+    autoPickPlayHookThread: (lines) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.autoPickPlayHookThread(lines);
+      }),
+    ingestPlayOcrObservation: (lines) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.ingestPlayOcrObservation(lines);
+      }),
+    getPlayOverlayState: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayOverlayState();
+      }),
+    updatePlayOverlayConfig: (patch) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.updatePlayOverlayConfig(patch);
+      }),
+    togglePlayOverlay: (visible) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.togglePlayOverlay(visible);
+      }),
+    alignPlayOverlayOcr: (lines) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.alignPlayOverlayOcr(lines);
+      }),
+    listPlayLineSnapshots: (limit) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayLineSnapshots(limit);
+      }),
+    minePlayLine: (input) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.minePlayLine(input);
+      }),
+    setPlayLookupPause: (paused) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayLookupPause(paused);
+      }),
+    listRemotePlayCatalog: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listRemotePlayCatalog();
+      }),
+    getRemotePlayStatus: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getRemotePlayStatus();
+      }),
+    startRemotePlaySession: (input) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.startRemotePlaySession(input);
+      }),
+    stopRemotePlaySession: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.stopRemotePlaySession();
+      }),
+    sendRemotePlayInput: (event) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.sendRemotePlayInput(event);
+      }),
+    fallbackRemotePlayToTlsWs: (reason) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.fallbackRemotePlayToTlsWs(reason);
+      }),
+    subscribePlaySession: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlaySession?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayLines: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayLines?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayOverlay: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayOverlay?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
   };
 }
 

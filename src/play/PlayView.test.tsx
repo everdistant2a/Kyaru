@@ -1,0 +1,606 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { createMockServices } from "../services/mock";
+import type { PlaySessionSnapshot } from "../services/types";
+import { PlayView } from "./PlayView";
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("PlayView", () => {
+  it("renders the stat-free Play shelf and calls onTitleChange('Play')", async () => {
+    const services = createMockServices();
+    const onTitleChange = vi.fn();
+
+    render(<PlayView services={services} onTitleChange={onTitleChange} />);
+
+    expect(onTitleChange).toHaveBeenCalledWith("Play");
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Play" })).toBeTruthy();
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+      expect(screen.getByText("ペルソナ5 ザ・ロイヤル")).toBeTruthy();
+    });
+
+    expect(screen.getByText("Visual Novel")).toBeTruthy();
+    expect(screen.getByText("Game")).toBeTruthy();
+    expect(screen.queryByText(/CPH|chars\/hr|hours logged/i)).toBeNull();
+  });
+
+  it("opens Hook Engines modal, displays all 6 packages including VOCR6 and MeikiOCR, and installs LunaHook on demand", async () => {
+    const services = createMockServices();
+    const installSpy = vi.spyOn(services, "installPlayEngine");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Engines/i }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Hook Engine Manager/i,
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("LunaHook")).toBeTruthy();
+      expect(
+        within(dialog).getByText("Agent Scripts (0xDC00/scripts)"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("Frida (Native Agent Runtime)"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("Frida (Wine/Proton Agent Runtime)"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("VOCR6 (Visual Novel Local OCR)"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("MeikiOCR (Japanese Box Detector)"),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(/VOCR6 local Visual Novel OCR model/i),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(/MeikiOCR Japanese text box detector/i),
+      ).toBeTruthy();
+      expect(within(dialog).getByText("kyaru-hook-helper.exe")).toBeTruthy();
+      expect(within(dialog).getByText("GPL-3.0")).toBeTruthy();
+      expect(within(dialog).getAllByText("MIT").length).toBeGreaterThanOrEqual(
+        3,
+      );
+    });
+
+    const lunaCard = dialog.querySelector(
+      '[data-engine-package="luna_hook"]',
+    ) as HTMLElement;
+    expect(lunaCard).toBeTruthy();
+
+    fireEvent.click(
+      within(lunaCard).getByRole("button", { name: /Install \/ Update/i }),
+    );
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("luna_hook");
+      expect(within(lunaCard).getByText("Installed")).toBeTruthy();
+      expect(
+        within(lunaCard).getByRole("button", { name: /Uninstall/i }),
+      ).toBeTruthy();
+    });
+  });
+
+  it("starts a hook session in HookWorkbench, filters likely-noise threads, and renders ingested Japanese dialogue", async () => {
+    const services = createMockServices();
+
+    const baseStart = services.startPlayHookSession.bind(services);
+    vi.spyOn(services, "startPlayHookSession").mockImplementation(
+      async (input) => {
+        const snap = await baseStart(input);
+        const enriched: PlaySessionSnapshot = {
+          ...snap,
+          preloadedModules: ["TextractorHook.dll"],
+          signatureAutoSaved: true,
+          threads: [
+            ...snap.threads,
+            {
+              key: "4242:noise:9999:0",
+              pid: 4242,
+              name: "GetGlyphOutlineA",
+              hookcode: "HA-4@9999",
+              ctxLow16: 0x9999,
+              ctx2Low16: 0,
+              latestText: "0001_debug_ui_frame",
+              sampleCount: 12,
+              likelyNoise: true,
+              hasJapanese: false,
+              updatedAtMs: Date.now(),
+            },
+          ],
+        };
+        return enriched;
+      },
+    );
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    // Click Play / Hook on STEINS;GATE card
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Wait for running process list to load
+    await waitFor(() => {
+      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+    });
+
+    // Attach / Start session
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(workbench).getByText("Auto-saved")).toBeTruthy();
+      expect(within(workbench).getByText(/TextractorHook\.dll/)).toBeTruthy();
+      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+    });
+
+    // Noise thread is hidden by default
+    expect(within(workbench).queryByText("GetGlyphOutlineA")).toBeNull();
+    expect(within(workbench).getByText(/1 noise hidden/i)).toBeTruthy();
+
+    // Toggle "Show likely noise" on
+    fireEvent.click(
+      within(workbench).getByLabelText(/Show likely noise/i),
+    );
+    expect(within(workbench).getByText("GetGlyphOutlineA")).toBeTruthy();
+
+    // Ingest a Japanese dialogue line
+    const ingestInput = within(workbench).getByLabelText(
+      /Test \/ External Dialogue Line/i,
+    );
+    const dialogueLine = "「エル・プサイ・コングルゥ……やはり機関の陰謀か。」";
+    fireEvent.change(ingestInput, { target: { value: dialogueLine } });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Ingest Line/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(workbench).getByText(dialogueLine)).toBeTruthy();
+    });
+  });
+
+  it("starts an OCR Mode session with a capture window and ingests an OCR observation line", async () => {
+    const services = createMockServices();
+    const startSpy = vi.spyOn(services, "startPlayHookSession");
+    const ingestOcrSpy = vi.spyOn(services, "ingestPlayOcrObservation");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Switch to OCR Mode
+    fireEvent.click(within(workbench).getByRole("button", { name: /OCR Mode/i }));
+
+    // Wait for capture sources to populate
+    const captureSelect = await within(workbench).findByLabelText(
+      /Capture Window/i,
+    );
+    await waitFor(() => {
+      expect(
+        within(captureSelect).getByText(/Ryujinx — Tsukihime/i),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(captureSelect, { target: { value: "hypr:0x5150" } });
+    fireEvent.click(
+      within(workbench).getByLabelText(/Binarize text for OCR/i),
+    );
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+    );
+
+    await waitFor(() => {
+      expect(startSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          engine: "ocr",
+          captureSourceId: "hypr:0x5150",
+          ocrBinarize: true,
+        }),
+      );
+      expect(
+        within(workbench).getByText(/OCR Mode active \(hypr:0x5150\)/i),
+      ).toBeTruthy();
+    });
+
+    // Feed an OCR observation line
+    const ocrInput = within(workbench).getByLabelText(
+      /Test \/ OCR Observation Line/i,
+    );
+    const ocrLine = "「これが選択の結果だというのか……」";
+    fireEvent.change(ocrInput, { target: { value: ocrLine } });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Ingest OCR Line/i }),
+    );
+
+    await waitFor(() => {
+      expect(ingestOcrSpy).toHaveBeenCalledWith([
+        expect.objectContaining({ text: ocrLine }),
+      ]);
+      expect(within(workbench).getByText(ocrLine)).toBeTruthy();
+      expect(within(workbench).getByText("kyaru:ocr")).toBeTruthy();
+    });
+  });
+
+  it("triggers Auto-Pick Thread and renders the OCR Witness Vouched badge and note", async () => {
+    const services = createMockServices();
+    const autoPickSpy = vi.spyOn(services, "autoPickPlayHookThread");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await waitFor(() => {
+      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+    );
+
+    const autoPickBtn = await within(workbench).findByRole("button", {
+      name: /Auto-Pick Thread/i,
+    });
+    fireEvent.click(autoPickBtn);
+
+    await waitFor(() => {
+      expect(autoPickSpy).toHaveBeenCalled();
+      expect(
+        within(workbench).getByText("OCR Witness Vouched"),
+      ).toBeTruthy();
+      expect(
+        within(workbench).getByText(/Auto-picked thread 4242:main:1234:0/i),
+      ).toBeTruthy();
+    });
+  });
+
+  it("creates and binds a new game with OCR Mode crop region and binarize option, displays the badge, and allows unbinding", async () => {
+    const services = createMockServices();
+    const saveSpy = vi.spyOn(services, "savePlayGameProfile");
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Game/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: /Add Game to Play Shelf/i,
+    });
+
+    fireEvent.change(within(dialog).getByLabelText(/Game Title/i), {
+      target: { value: "素晴らしき日々" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Executable Path/i), {
+      target: { value: "/games/SubaHibi/BGI.exe" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Preferred Hook Engine/i), {
+      target: { value: "ocr" },
+    });
+
+    expect(
+      within(dialog).getByText(/OCR Dialogue Crop \(Normalized 0–1\)/i),
+    ).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText(/Crop Y/i), {
+      target: { value: "0.72" },
+    });
+    fireEvent.click(within(dialog).getByLabelText(/Binarize text for OCR/i));
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add Game/i }));
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          preferredEngine: "ocr",
+          ocrBinarize: true,
+          ocrRegionNorm: {
+            x: 0.05,
+            y: 0.72,
+            width: 0.9,
+            height: 0.28,
+          },
+        }),
+      );
+      expect(screen.getByText("素晴らしき日々")).toBeTruthy();
+    });
+
+    const newCard = document.querySelectorAll("[data-play-work-uid]");
+    const subahibiCard = Array.from(newCard).find((el) =>
+      el.textContent?.includes("素晴らしき日々"),
+    ) as HTMLElement;
+    expect(subahibiCard).toBeTruthy();
+    expect(within(subahibiCard).getByText("OCR Mode")).toBeTruthy();
+
+    // Unbind profile
+    fireEvent.click(
+      within(subahibiCard).getByRole("button", { name: /Unbind/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(subahibiCard).getByText("Unbound")).toBeTruthy();
+    });
+  });
+
+  it("opens Play Overlay, switches Floating Card vs In-Place Aligned, toggles Game ↔ Lookup and Auto-pause on lookup", async () => {
+    const services = createMockServices();
+    const toggleOverlaySpy = vi.spyOn(services, "togglePlayOverlay");
+    const updateConfigSpy = vi.spyOn(services, "updatePlayOverlayConfig");
+    const alignSpy = vi.spyOn(services, "alignPlayOverlayOcr");
+    const lookupPauseSpy = vi.spyOn(services, "setPlayLookupPause");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+    await waitFor(() => {
+      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+    });
+
+    // Ingest a Japanese dialogue line so the overlay displays clickable spans
+    const ingestInput = within(workbench).getByLabelText(
+      /Test \/ External Dialogue Line/i,
+    );
+    const dialogueLine = "今日は本当にいい天気だね";
+    fireEvent.change(ingestInput, { target: { value: dialogueLine } });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Ingest Line/i }),
+    );
+    await waitFor(() => {
+      expect(within(workbench).getByText(dialogueLine)).toBeTruthy();
+    });
+
+    // Open Play Overlay
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Show Overlay/i }),
+    );
+
+    const overlay = await within(workbench).findByRole("region", {
+      name: /Play Overlay/i,
+    });
+    expect(toggleOverlaySpy).toHaveBeenCalledWith(undefined);
+    expect(within(overlay).getByText("Kyaru — Overlay")).toBeTruthy();
+    expect(within(overlay).getByText("hyprland")).toBeTruthy();
+    expect(
+      overlay.querySelector('[data-overlay-mode="floating_card"]'),
+    ).toBeTruthy();
+
+    // Toggle Auto-pause on lookup
+    fireEvent.click(
+      within(overlay).getByLabelText(/Auto-pause on lookup/i),
+    );
+    await waitFor(() => {
+      expect(updateConfigSpy).toHaveBeenCalledWith({
+        autoPauseOnLookup: true,
+      });
+    });
+
+    // Clicking a Japanese segment in Floating Card triggers lookup pause & inline lookup trigger
+    const floatingCard = overlay.querySelector(
+      '[data-overlay-mode="floating_card"]',
+    ) as HTMLElement;
+    const clickableSeg = within(floatingCard).getAllByRole("button")[0];
+    fireEvent.click(clickableSeg);
+
+    await waitFor(() => {
+      expect(lookupPauseSpy).toHaveBeenCalledWith(true);
+      expect(
+        within(overlay).getByRole("region", {
+          name: /Overlay Lookup Trigger/i,
+        }),
+      ).toBeTruthy();
+    });
+
+    // Toggle Gamepad Mode (Game Mode -> Lookup Mode)
+    fireEvent.click(
+      within(overlay).getByRole("button", { name: /Game Mode/i }),
+    );
+    await waitFor(() => {
+      expect(updateConfigSpy).toHaveBeenCalledWith({ gamepadMode: "lookup" });
+      expect(
+        within(overlay).getByRole("button", { name: /Lookup Mode/i }),
+      ).toBeTruthy();
+      expect(
+        within(workbench).getByRole("button", {
+          name: /Game ↔ Lookup: Lookup/i,
+        }),
+      ).toBeTruthy();
+    });
+
+    // Switch to In-Place Aligned and trigger Align with OCR
+    fireEvent.click(
+      within(overlay).getByRole("button", { name: /In-Place Aligned/i }),
+    );
+    await waitFor(() => {
+      expect(updateConfigSpy).toHaveBeenCalledWith({
+        mode: "in_place_aligned",
+      });
+      expect(
+        overlay.querySelector('[data-overlay-mode="in_place_aligned"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(overlay).getByRole("button", { name: /Align with OCR/i }),
+    );
+    await waitFor(() => {
+      expect(alignSpy).toHaveBeenCalled();
+      const alignedStage = overlay.querySelector(
+        '[data-overlay-mode="in_place_aligned"]',
+      ) as HTMLElement;
+      expect(within(alignedStage).getByText(dialogueLine)).toBeTruthy();
+    });
+  });
+
+  it("mines a line from the snapshot ring via the per-line Mine button and Shift+M and shows confirmation toast", async () => {
+    const services = createMockServices();
+    const mineSpy = vi.spyOn(services, "minePlayLine");
+    const listSnapshotsSpy = vi.spyOn(services, "listPlayLineSnapshots");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+    await waitFor(() => {
+      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+    );
+    await waitFor(() => {
+      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+    });
+
+    // Ingest two lines: first via hook (hasAudio), second via OCR (hasScreenshot)
+    const ingestInput = within(workbench).getByLabelText(
+      /Test \/ External Dialogue Line/i,
+    );
+    const firstLine = "「これが選択の結果だというのか」";
+    fireEvent.change(ingestInput, { target: { value: firstLine } });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Ingest Line/i }),
+    );
+    await waitFor(() => {
+      expect(within(workbench).getByText(firstLine)).toBeTruthy();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+
+    const secondLine = "「世界線が変動した……！」";
+    fireEvent.change(ingestInput, { target: { value: secondLine } });
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Ingest Line/i }),
+    );
+    await waitFor(() => {
+      expect(within(workbench).getByText(secondLine)).toBeTruthy();
+      expect(listSnapshotsSpy).toHaveBeenCalledWith(20);
+    });
+
+    // Mine the first line specifically via its per-line Mine button
+    const firstLineCard = workbench.querySelectorAll("[data-play-line-id]");
+    const targetCard = Array.from(firstLineCard).find((el) =>
+      el.textContent?.includes(firstLine),
+    ) as HTMLElement;
+    expect(targetCard).toBeTruthy();
+    const targetLineId = targetCard.getAttribute("data-play-line-id");
+    expect(targetLineId).toBeTruthy();
+
+    fireEvent.click(
+      within(targetCard).getByRole("button", { name: /^Mine line/i }),
+    );
+
+    await waitFor(() => {
+      expect(mineSpy).toHaveBeenCalledWith({ lineId: targetLineId });
+      const toast = within(workbench).getByRole("status", {
+        name: /Mined line confirmation/i,
+      });
+      expect(within(toast).getByText(firstLine)).toBeTruthy();
+      expect(within(toast).getByText(/Audio/i)).toBeTruthy();
+    });
+
+    // Open overlay and press Shift+M while not focused in an input
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Show Overlay/i }),
+    );
+    await within(workbench).findByRole("region", { name: /Play Overlay/i });
+    (document.activeElement as HTMLElement | null)?.blur?.();
+
+    fireEvent.keyDown(window, { key: "M", shiftKey: true });
+
+    await waitFor(() => {
+      expect(mineSpy).toHaveBeenCalledWith({});
+      const toast = within(workbench).getByRole("status", {
+        name: /Mined line confirmation/i,
+      });
+      expect(within(toast).getByText(secondLine)).toBeTruthy();
+    });
+  });
+});

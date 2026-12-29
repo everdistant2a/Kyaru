@@ -1736,6 +1736,168 @@ export function createWebServices(baseUrl = ""): AppServices {
     subscribeConnectDictLookupRequests() {
       return () => {};
     },
+    listPlayShelf() {
+      return requestJson(api("/play/shelf"));
+    },
+    savePlayGameProfile(input) {
+      return requestJson(
+        api(`/play/profiles/${encodeURIComponent(input.workUid)}`),
+        {
+          method: "PUT",
+          body: JSON.stringify(input),
+        },
+      );
+    },
+    async deletePlayGameProfile(workUid) {
+      await requestJson(
+        api(`/play/profiles/${encodeURIComponent(workUid)}`),
+        { method: "DELETE" },
+      );
+    },
+    getPlayEnginesOverview() {
+      return requestJson(api("/play/engines"));
+    },
+    installPlayEngine(packageId) {
+      return requestJson(
+        api(`/play/engines/${encodeURIComponent(packageId)}/install`),
+        { method: "POST" },
+      );
+    },
+    uninstallPlayEngine(packageId) {
+      return requestJson(
+        api(`/play/engines/${encodeURIComponent(packageId)}`),
+        { method: "DELETE" },
+      );
+    },
+    listRunningGameProcesses() {
+      return requestJson(api("/play/processes"));
+    },
+    searchPlayAgentScripts(query, processHint, limit) {
+      const qs = new URLSearchParams();
+      if (query) qs.set("q", query);
+      if (processHint) qs.set("processHint", processHint);
+      if (limit) qs.set("limit", String(limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return requestJson(api(`/play/agent-scripts${suffix}`));
+    },
+    getPlaySessionSnapshot() {
+      return requestJson(api("/play/session"));
+    },
+    startPlayHookSession(input) {
+      return requestJson(api("/play/session/start"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    stopPlayHookSession() {
+      return requestJson(api("/play/session/stop"), { method: "POST" });
+    },
+    selectPlayHookThread(threadKey) {
+      return requestJson(api("/play/session/select-thread"), {
+        method: "POST",
+        body: JSON.stringify({ threadKey }),
+      });
+    },
+    async insertPlayManualHcode(code) {
+      await requestJson(api("/play/session/hcode"), {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      });
+    },
+    ingestPlayHookText(text, threadKey) {
+      return requestJson(api("/play/session/ingest"), {
+        method: "POST",
+        body: JSON.stringify({ text, threadKey: threadKey ?? null }),
+      });
+    },
+    listPlayCaptureSources() {
+      return requestJson(api("/play/capture-sources"));
+    },
+    autoPickPlayHookThread(lines) {
+      return requestJson(api("/play/session/auto-pick"), {
+        method: "POST",
+        body: JSON.stringify({ lines }),
+      });
+    },
+    ingestPlayOcrObservation(lines) {
+      return requestJson(api("/play/session/ocr-observe"), {
+        method: "POST",
+        body: JSON.stringify({ lines }),
+      });
+    },
+    getPlayOverlayState() {
+      return requestJson(api("/play/overlay"));
+    },
+    updatePlayOverlayConfig(patch) {
+      return requestJson(api("/play/overlay/config"), {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      });
+    },
+    togglePlayOverlay(visible) {
+      return requestJson(api("/play/overlay/toggle"), {
+        method: "POST",
+        body: JSON.stringify({ visible: visible ?? null }),
+      });
+    },
+    alignPlayOverlayOcr(lines) {
+      return requestJson(api("/play/overlay/align"), {
+        method: "POST",
+        body: JSON.stringify({ lines }),
+      });
+    },
+    listPlayLineSnapshots(limit) {
+      const qs = limit !== undefined ? `?limit=${encodeURIComponent(limit)}` : "";
+      return requestJson(api(`/play/snapshots${qs}`));
+    },
+    minePlayLine(input) {
+      return requestJson(api("/play/mine"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    setPlayLookupPause(paused) {
+      return requestJson(api("/play/pause"), {
+        method: "POST",
+        body: JSON.stringify({ paused }),
+      });
+    },
+    listRemotePlayCatalog() {
+      return requestJson(api("/play/remote/catalog"));
+    },
+    getRemotePlayStatus() {
+      return requestJson(api("/play/remote/status"));
+    },
+    startRemotePlaySession(input) {
+      return requestJson(api("/play/remote/start"), {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    stopRemotePlaySession() {
+      return requestJson(api("/play/remote/stop"), { method: "POST" });
+    },
+    sendRemotePlayInput(event) {
+      return requestJson(api("/play/remote/input"), {
+        method: "POST",
+        body: JSON.stringify(event),
+      });
+    },
+    fallbackRemotePlayToTlsWs(reason) {
+      return requestJson(api("/play/remote/fallback"), {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+    },
+    subscribePlaySession() {
+      return () => {};
+    },
+    subscribePlayLines() {
+      return () => {};
+    },
+    subscribePlayOverlay() {
+      return () => {};
+    },
   };
 }
 

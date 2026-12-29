@@ -271,6 +271,185 @@ export function createMockServices(): AppServices {
   const mockConnectDictListeners = new Set<
     (req: import("./types").ConnectDictLookupRequestEvent) => void
   >();
+  const mockPlayProfiles = new Map<
+    string,
+    import("./types").GameLaunchProfile
+  >();
+  const mockPlayEngines = new Map<
+    import("./types").EnginePackageId,
+    import("./types").EnginePackageStatus
+  >([
+    [
+      "luna_hook",
+      {
+        id: "luna_hook",
+        name: "LunaHook",
+        license: "GPL-3.0",
+        installed: false,
+        version: null,
+        pinnedVersion: "12.1.4.9",
+        installDir: "/mock/texthook/luna_hook",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
+      "agent_scripts",
+      {
+        id: "agent_scripts",
+        name: "Agent Scripts (0xDC00/scripts)",
+        license: "MIT",
+        installed: false,
+        version: null,
+        pinnedVersion: "main",
+        installDir: "/mock/texthook/agent_scripts",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
+      "frida_native",
+      {
+        id: "frida_native",
+        name: "Frida (Native Agent Runtime)",
+        license: "wxWindows Library Licence 3.1",
+        installed: false,
+        version: null,
+        pinnedVersion: "17.27.4",
+        installDir: "/mock/texthook/frida_native",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
+      "frida_wine",
+      {
+        id: "frida_wine",
+        name: "Frida (Wine/Proton Agent Runtime)",
+        license: "wxWindows Library Licence 3.1",
+        installed: false,
+        version: null,
+        pinnedVersion: "16.7.19",
+        installDir: "/mock/texthook/frida_wine",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
+      "ocr_vocr6",
+      {
+        id: "ocr_vocr6",
+        name: "VOCR6 (Visual Novel Local OCR)",
+        license: "MIT",
+        installed: false,
+        version: null,
+        pinnedVersion: "6.0-L",
+        installDir: "/mock/texthook/ocr_vocr6",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
+      "ocr_meiki",
+      {
+        id: "ocr_meiki",
+        name: "MeikiOCR (Japanese Box Detector)",
+        license: "MIT",
+        installed: false,
+        version: null,
+        pinnedVersion: "0.1",
+        installDir: "/mock/texthook/ocr_meiki",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+  ]);
+  let mockPlaySession: import("./types").PlaySessionSnapshot = {
+    generation: 0,
+    phase: "idle",
+    workUid: null,
+    workTitle: null,
+    engine: null,
+    pid: null,
+    selectedThreadKey: null,
+    threads: [],
+    recentLines: [],
+    preloadedModules: [],
+    statusMessage: null,
+    lastError: null,
+    signatureAutoSaved: false,
+    captureSourceId: null,
+    ocrRegionNorm: null,
+    ocrBinarize: false,
+    witnessVouchedAtMs: null,
+    witnessMissedClicks: 0,
+    autoPickNote: null,
+  };
+  const mockPlaySessionListeners = new Set<
+    (snap: import("./types").PlaySessionSnapshot) => void
+  >();
+  const mockPlayLineListeners = new Set<
+    (line: import("./types").PlayLineEvent) => void
+  >();
+  let mockPlayOverlay: import("./types").OverlayStateSnapshot = {
+    visible: false,
+    config: {
+      mode: "floating_card",
+      opacity: 0.88,
+      fontSizePx: 26,
+      maxWidthPx: 920,
+      clickThrough: true,
+      autoPauseOnLookup: false,
+      showFurigana: true,
+      gamepadMode: "game",
+      cardRectNorm: { x: 0.1, y: 0.74, width: 0.8, height: 0.2 },
+    },
+    currentLineId: null,
+    currentText: "",
+    alignedSpans: [],
+    lookupPaused: false,
+    gamescopeLeaseUntilMs: null,
+    platform: {
+      os: "linux",
+      compositor: "hyprland",
+      layerShellAvailable: true,
+      gamescopeDetected: false,
+      nonActivatingSupported: true,
+      windowTitle: "Kyaru — Overlay",
+    },
+  };
+  const mockPlayOverlayListeners = new Set<
+    (snap: import("./types").OverlayStateSnapshot) => void
+  >();
+  const mockPlaySnapshots: import("./types").LineSnapshotEntry[] = [];
+  let mockRemotePlayState: import("./types").RemotePlaySessionState = {
+    active: false,
+    sessionId: null,
+    workUid: null,
+    workTitle: null,
+    transport: "webrtc",
+    quality: "balanced_720p60",
+    width: 1280,
+    height: 720,
+    fps: 60,
+    bitrateKbps: 5000,
+    inputPolicy: "window_only",
+    encoder: {
+      codec: "h264_vaapi",
+      hardwareAccelerated: true,
+      ffmpegAvailable: true,
+    },
+    clientDeviceId: null,
+    startedAtMs: null,
+    inputEventsReceived: 0,
+    fallbackReason: null,
+  };
 
   const buildMockConnectStatus = (): import("./types").ConnectStatus => {
     const activeHost =
@@ -9861,6 +10040,577 @@ export function createMockServices(): AppServices {
       mockConnectDictListeners.add(cb);
       return () => {
         mockConnectDictListeners.delete(cb);
+      };
+    },
+    async listPlayShelf() {
+      return Array.from(works.values())
+        .filter((w) => w.category === "Playing" && w.status === "Active")
+        .map((w) => {
+          const profile = mockPlayProfiles.get(w.uid) ?? null;
+          return {
+            workUid: w.uid,
+            title: w.title,
+            variant: w.variant,
+            subcategory: w.subcategory,
+            trackingStatus: w.trackingStatus,
+            coverBlobSha256: w.coverBlobSha256,
+            profile,
+            bound: Boolean(
+              profile &&
+                (profile.exePath || profile.steamAppId || profile.websocketUrl),
+            ),
+            lastPlayedAtMs: profile?.lastPlayedAtMs ?? null,
+          };
+        });
+    },
+    async savePlayGameProfile(input) {
+      const existing = mockPlayProfiles.get(input.workUid);
+      const next: import("./types").GameLaunchProfile = {
+        workUid: input.workUid,
+        exePath: input.exePath ?? existing?.exePath ?? "",
+        workingDir: input.workingDir ?? existing?.workingDir ?? "",
+        launcherKind: input.launcherKind ?? existing?.launcherKind ?? "native",
+        winePrefix:
+          input.winePrefix !== undefined
+            ? input.winePrefix
+            : (existing?.winePrefix ?? null),
+        protonPath:
+          input.protonPath !== undefined
+            ? input.protonPath
+            : (existing?.protonPath ?? null),
+        steamAppId:
+          input.steamAppId !== undefined
+            ? input.steamAppId
+            : (existing?.steamAppId ?? null),
+        launchArgs: input.launchArgs ?? existing?.launchArgs ?? [],
+        preferredEngine:
+          input.preferredEngine ?? existing?.preferredEngine ?? "luna",
+        savedHookSignature:
+          input.savedHookSignature !== undefined
+            ? input.savedHookSignature
+            : (existing?.savedHookSignature ?? null),
+        manualHcode:
+          input.manualHcode !== undefined
+            ? input.manualHcode
+            : (existing?.manualHcode ?? null),
+        agentScriptPath:
+          input.agentScriptPath !== undefined
+            ? input.agentScriptPath
+            : (existing?.agentScriptPath ?? null),
+        websocketUrl:
+          input.websocketUrl !== undefined
+            ? input.websocketUrl
+            : (existing?.websocketUrl ?? null),
+        revisionWindowMs:
+          input.revisionWindowMs ?? existing?.revisionWindowMs ?? 250,
+        codepage: input.codepage ?? existing?.codepage ?? 932,
+        autoAttach: input.autoAttach ?? existing?.autoAttach ?? true,
+        gamescopeUpscale:
+          input.gamescopeUpscale ?? existing?.gamescopeUpscale ?? false,
+        localeEmulator:
+          input.localeEmulator ?? existing?.localeEmulator ?? false,
+        ocrRegionNorm:
+          input.ocrRegionNorm !== undefined
+            ? input.ocrRegionNorm
+            : (existing?.ocrRegionNorm ?? null),
+        ocrBinarize: input.ocrBinarize ?? existing?.ocrBinarize ?? false,
+        lastPlayedAtMs: existing?.lastPlayedAtMs ?? null,
+        updatedAtMs: Date.now(),
+      };
+      mockPlayProfiles.set(input.workUid, next);
+      return next;
+    },
+    async deletePlayGameProfile(workUid) {
+      mockPlayProfiles.delete(workUid);
+    },
+    async getPlayEnginesOverview() {
+      return {
+        packages: Array.from(mockPlayEngines.values()),
+        helperAvailable: true,
+        helperPath: "/mock/texthook/kyaru-hook-helper.exe",
+        activeSessionBlocksUpdates:
+          mockPlaySession.phase === "starting" ||
+          mockPlaySession.phase === "attached",
+      };
+    },
+    async installPlayEngine(packageId) {
+      const cur = mockPlayEngines.get(packageId);
+      const updated: import("./types").EnginePackageStatus = {
+        id: packageId,
+        name: cur?.name ?? packageId,
+        license: cur?.license ?? "MIT",
+        installed: true,
+        version: cur?.pinnedVersion ?? "1.0.0",
+        pinnedVersion: cur?.pinnedVersion ?? "1.0.0",
+        installDir: `/mock/texthook/${packageId}`,
+        hasRollback: cur?.installed ?? false,
+        fileCount: packageId === "agent_scripts" ? 420 : 5,
+        installedAtMs: Date.now(),
+      };
+      mockPlayEngines.set(packageId, updated);
+      return updated;
+    },
+    async uninstallPlayEngine(packageId) {
+      const cur = mockPlayEngines.get(packageId);
+      const updated: import("./types").EnginePackageStatus = {
+        id: packageId,
+        name: cur?.name ?? packageId,
+        license: cur?.license ?? "MIT",
+        installed: false,
+        version: null,
+        pinnedVersion: cur?.pinnedVersion ?? "1.0.0",
+        installDir: `/mock/texthook/${packageId}`,
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      };
+      mockPlayEngines.set(packageId, updated);
+      return updated;
+    },
+    async listRunningGameProcesses() {
+      return [
+        {
+          pid: 4242,
+          ppid: 4100,
+          name: "SubaHibi.exe",
+          exePath: "C:\\Games\\SubaHibi\\BGI.exe",
+          bits: 32,
+          isWine: true,
+          winePrefix: "/home/user/.steam/compatdata/1234/pfx",
+          emulatorPlatform: null,
+        },
+        {
+          pid: 5150,
+          ppid: 1,
+          name: "ryujinx",
+          exePath: "/usr/bin/ryujinx",
+          bits: 64,
+          isWine: false,
+          winePrefix: null,
+          emulatorPlatform: "ns",
+        },
+      ];
+    },
+    async listPlayCaptureSources() {
+      return [
+        {
+          id: "hypr:0x4242",
+          title: "SubaHibi — Wonderful Everyday",
+          appClass: "subahibi.exe",
+          pid: 4242,
+          width: 1280,
+          height: 720,
+          backend: "hyprland",
+        },
+        {
+          id: "hypr:0x5150",
+          title: "Ryujinx — Tsukihime",
+          appClass: "ryujinx",
+          pid: 5150,
+          width: 1920,
+          height: 1080,
+          backend: "hyprland",
+        },
+      ];
+    },
+    async searchPlayAgentScripts(query) {
+      const all: import("./types").AgentScriptEntry[] = [
+        {
+          path: "/mock/texthook/agent_scripts/PC_Steam_SubaHibi.js",
+          fileName: "PC_Steam_SubaHibi.js",
+          title: "Steam SubaHibi",
+          platform: "PC",
+          custom: false,
+          score: 80,
+        },
+        {
+          path: "/mock/texthook/agent_scripts/NS_0100123456789ABC_Tsukihime.js",
+          fileName: "NS_0100123456789ABC_Tsukihime.js",
+          title: "Tsukihime",
+          platform: "Switch",
+          custom: false,
+          score: 60,
+        },
+      ];
+      const q = (query ?? "").trim().toLowerCase();
+      return q
+        ? all.filter(
+            (s) =>
+              s.title.toLowerCase().includes(q) ||
+              s.fileName.toLowerCase().includes(q),
+          )
+        : all;
+    },
+    async getPlaySessionSnapshot() {
+      return { ...mockPlaySession };
+    },
+    async startPlayHookSession(input) {
+      const work = input.workUid ? (works.get(input.workUid) ?? null) : null;
+      const engine = input.engine ?? "luna";
+      const isOcr = engine === "ocr";
+      mockPlaySession = {
+        generation: mockPlaySession.generation + 1,
+        phase: "attached",
+        workUid: input.workUid ?? null,
+        workTitle: work?.title ?? null,
+        engine,
+        pid: input.pid ?? (isOcr ? null : 4242),
+        selectedThreadKey: isOcr ? "ocr:dialogue" : "4242:main:1234:0",
+        threads: isOcr
+          ? []
+          : [
+              {
+                key: "4242:main:1234:0",
+                pid: input.pid ?? 4242,
+                name: "Dialogue",
+                hookcode: "HB0@1234",
+                ctxLow16: 0x1234,
+                ctx2Low16: 0,
+                latestText: "「おはよう、今日もいい天気だね。」",
+                sampleCount: 1,
+                likelyNoise: false,
+                hasJapanese: true,
+                updatedAtMs: Date.now(),
+              },
+            ],
+        recentLines: [],
+        preloadedModules: [],
+        statusMessage: isOcr
+          ? `OCR Mode active${input.captureSourceId ? ` (${input.captureSourceId})` : ""}`
+          : `Attached ${engine} session`,
+        lastError: null,
+        signatureAutoSaved: false,
+        captureSourceId: input.captureSourceId ?? null,
+        ocrRegionNorm:
+          input.ocrRegionNorm ??
+          (isOcr ? { x: 0.05, y: 0.68, width: 0.9, height: 0.28 } : null),
+        ocrBinarize: input.ocrBinarize ?? false,
+        witnessVouchedAtMs: null,
+        witnessMissedClicks: 0,
+        autoPickNote: null,
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return { ...mockPlaySession };
+    },
+    async stopPlayHookSession() {
+      mockPlaySession = {
+        ...mockPlaySession,
+        phase: "idle",
+        statusMessage: null,
+        lastError: null,
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return { ...mockPlaySession };
+    },
+    async selectPlayHookThread(threadKey) {
+      mockPlaySession = {
+        ...mockPlaySession,
+        selectedThreadKey: threadKey,
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return { ...mockPlaySession };
+    },
+    async insertPlayManualHcode() {},
+    async ingestPlayHookText(text, threadKey) {
+      const cleaned = text.trim();
+      if (!cleaned) return null;
+      const line: import("./types").PlayLineEvent = {
+        lineId: `mock-line-${Date.now()}`,
+        workUid: mockPlaySession.workUid,
+        threadKey: threadKey ?? mockPlaySession.selectedThreadKey ?? "external",
+        text: cleaned,
+        source: mockPlaySession.engine === "ocr" ? "kyaru:ocr" : "kyaru:hook",
+        timestampMs: Date.now(),
+      };
+      mockPlaySession = {
+        ...mockPlaySession,
+        recentLines: [...mockPlaySession.recentLines.slice(-199), line],
+      };
+      mockPlaySnapshots.push({
+        lineId: line.lineId,
+        workUid: line.workUid,
+        threadKey: line.threadKey,
+        text: line.text,
+        source: line.source,
+        timestampMs: line.timestampMs,
+        hasScreenshot: false,
+        hasAudio: true,
+        audioDurationMs: 1450,
+      });
+      if (mockPlaySnapshots.length > 50) mockPlaySnapshots.shift();
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        currentLineId: line.lineId,
+        currentText: line.text,
+        alignedSpans: [],
+      };
+      for (const cb of mockPlayLineListeners) cb(line);
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return line;
+    },
+    async autoPickPlayHookThread(lines) {
+      const joined = lines.map((l) => l.text).join("");
+      const candidate =
+        mockPlaySession.threads.find(
+          (t) =>
+            !t.likelyNoise &&
+            (joined.includes(t.latestText) || t.latestText.includes(joined)),
+        ) ?? mockPlaySession.threads[0];
+      if (!candidate) return null;
+      const now = Date.now();
+      mockPlaySession = {
+        ...mockPlaySession,
+        selectedThreadKey: candidate.key,
+        witnessVouchedAtMs: now,
+        autoPickNote: `Auto-picked thread ${candidate.key}`,
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return {
+        key: candidate.key,
+        score: 48,
+        matchedChars: candidate.latestText.length,
+        effectiveChars: candidate.latestText.length,
+        inLargestBlock: true,
+      };
+    },
+    async ingestPlayOcrObservation(lines) {
+      const joined = lines
+        .map((l) => l.text.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (!joined) return null;
+      const line: import("./types").PlayLineEvent = {
+        lineId: `mock-ocr-${Date.now()}`,
+        workUid: mockPlaySession.workUid,
+        threadKey: "ocr:dialogue",
+        text: joined,
+        source: "kyaru:ocr",
+        timestampMs: Date.now(),
+      };
+      mockPlaySession = {
+        ...mockPlaySession,
+        recentLines: [...mockPlaySession.recentLines.slice(-199), line],
+      };
+      mockPlaySnapshots.push({
+        lineId: line.lineId,
+        workUid: line.workUid,
+        threadKey: line.threadKey,
+        text: line.text,
+        source: line.source,
+        timestampMs: line.timestampMs,
+        hasScreenshot: true,
+        hasAudio: false,
+        audioDurationMs: 0,
+      });
+      if (mockPlaySnapshots.length > 50) mockPlaySnapshots.shift();
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        currentLineId: line.lineId,
+        currentText: line.text,
+        alignedSpans: lines.map((l, idx) => ({
+          text: l.text,
+          x: l.x,
+          y: l.y,
+          width: l.width,
+          height: l.height,
+          confidence: l.confidence,
+          sourceLineIndex: idx,
+        })),
+      };
+      for (const cb of mockPlayLineListeners) cb(line);
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return line;
+    },
+    async getPlayOverlayState() {
+      return { ...mockPlayOverlay };
+    },
+    async updatePlayOverlayConfig(patch) {
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        config: {
+          ...mockPlayOverlay.config,
+          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+          ...(patch.opacity !== undefined ? { opacity: patch.opacity } : {}),
+          ...(patch.fontSizePx !== undefined
+            ? { fontSizePx: patch.fontSizePx }
+            : {}),
+          ...(patch.maxWidthPx !== undefined
+            ? { maxWidthPx: patch.maxWidthPx }
+            : {}),
+          ...(patch.clickThrough !== undefined
+            ? { clickThrough: patch.clickThrough }
+            : {}),
+          ...(patch.autoPauseOnLookup !== undefined
+            ? { autoPauseOnLookup: patch.autoPauseOnLookup }
+            : {}),
+          ...(patch.showFurigana !== undefined
+            ? { showFurigana: patch.showFurigana }
+            : {}),
+          ...(patch.gamepadMode !== undefined
+            ? { gamepadMode: patch.gamepadMode }
+            : {}),
+          ...(patch.cardRectNorm !== undefined
+            ? { cardRectNorm: patch.cardRectNorm }
+            : {}),
+        },
+        lookupPaused:
+          patch.autoPauseOnLookup === false
+            ? false
+            : mockPlayOverlay.lookupPaused,
+      };
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return { ...mockPlayOverlay };
+    },
+    async togglePlayOverlay(visible) {
+      const next = visible ?? !mockPlayOverlay.visible;
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        visible: next,
+        lookupPaused: next ? mockPlayOverlay.lookupPaused : false,
+      };
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return { ...mockPlayOverlay };
+    },
+    async alignPlayOverlayOcr(lines) {
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        alignedSpans: lines.map((l, idx) => ({
+          text: l.text,
+          x: l.x,
+          y: l.y,
+          width: l.width,
+          height: l.height,
+          confidence: l.confidence,
+          sourceLineIndex: idx,
+        })),
+      };
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return { ...mockPlayOverlay };
+    },
+    async listPlayLineSnapshots(limit = 50) {
+      return [...mockPlaySnapshots].reverse().slice(0, limit);
+    },
+    async minePlayLine(input) {
+      const entry = input.lineId
+        ? mockPlaySnapshots.find((s) => s.lineId === input.lineId)
+        : mockPlaySnapshots[mockPlaySnapshots.length - 1];
+      if (!entry) {
+        throw new Error("No dialogue line available in snapshot ring to mine");
+      }
+      return {
+        lineId: entry.lineId,
+        workUid: entry.workUid,
+        sentence: entry.text,
+        expression: input.expression?.trim() || null,
+        reading: input.reading?.trim() || null,
+        hasAudio: (input.includeAudio ?? true) && entry.hasAudio,
+        audioDurationMs: entry.audioDurationMs,
+        hasScreenshot: (input.includeScreenshot ?? true) && entry.hasScreenshot,
+        telemetryRecorded: Boolean(entry.workUid),
+        minedAtMs: Date.now(),
+      };
+    },
+    async setPlayLookupPause(paused) {
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        lookupPaused: paused && mockPlayOverlay.config.autoPauseOnLookup,
+      };
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return { ...mockPlayOverlay };
+    },
+    async listRemotePlayCatalog() {
+      return Array.from(works.values())
+        .filter((w) => w.category === "Playing" && w.status === "Active")
+        .map((w) => {
+          const p = mockPlayProfiles.get(w.uid);
+          return {
+            workUid: w.uid,
+            title: w.title,
+            variant: w.variant,
+            subcategory: w.subcategory,
+            coverBlobSha256: w.coverBlobSha256 ?? null,
+            preferredEngine: p?.preferredEngine ?? "luna",
+            bound: Boolean(p && (p.exePath || p.steamAppId || p.websocketUrl)),
+            lastPlayedAtMs: p?.lastPlayedAtMs ?? null,
+          };
+        });
+    },
+    async getRemotePlayStatus() {
+      return { ...mockRemotePlayState };
+    },
+    async startRemotePlaySession(input) {
+      const quality = input.quality ?? "balanced_720p60";
+      const dims =
+        quality === "high_1080p60"
+          ? { width: 1920, height: 1080, fps: 60, bitrateKbps: 10000 }
+          : quality === "low_720p30"
+            ? { width: 1280, height: 720, fps: 30, bitrateKbps: 2500 }
+            : { width: 1280, height: 720, fps: 60, bitrateKbps: 5000 };
+      mockRemotePlayState = {
+        active: true,
+        sessionId: `mock-remote-${Date.now()}`,
+        workUid: input.workUid ?? null,
+        workTitle: input.workTitle ?? null,
+        transport: input.preferredTransport ?? "webrtc",
+        quality,
+        ...dims,
+        inputPolicy: input.inputPolicy ?? "window_only",
+        encoder: {
+          codec: "h264_vaapi",
+          hardwareAccelerated: true,
+          ffmpegAvailable: true,
+        },
+        clientDeviceId: "mock-mobile-client",
+        startedAtMs: Date.now(),
+        inputEventsReceived: 0,
+        fallbackReason: null,
+      };
+      return { ...mockRemotePlayState };
+    },
+    async stopRemotePlaySession() {
+      mockRemotePlayState = {
+        ...mockRemotePlayState,
+        active: false,
+        sessionId: null,
+        clientDeviceId: null,
+        startedAtMs: null,
+        fallbackReason: null,
+      };
+      return { ...mockRemotePlayState };
+    },
+    async sendRemotePlayInput() {
+      mockRemotePlayState = {
+        ...mockRemotePlayState,
+        inputEventsReceived: mockRemotePlayState.inputEventsReceived + 1,
+      };
+      return { ...mockRemotePlayState };
+    },
+    async fallbackRemotePlayToTlsWs(reason) {
+      mockRemotePlayState = {
+        ...mockRemotePlayState,
+        transport: "tls_ws_h264",
+        fallbackReason: reason,
+      };
+      return { ...mockRemotePlayState };
+    },
+    subscribePlaySession(cb) {
+      mockPlaySessionListeners.add(cb);
+      return () => {
+        mockPlaySessionListeners.delete(cb);
+      };
+    },
+    subscribePlayLines(cb) {
+      mockPlayLineListeners.add(cb);
+      return () => {
+        mockPlayLineListeners.delete(cb);
+      };
+    },
+    subscribePlayOverlay(cb) {
+      mockPlayOverlayListeners.add(cb);
+      return () => {
+        mockPlayOverlayListeners.delete(cb);
       };
     },
   };

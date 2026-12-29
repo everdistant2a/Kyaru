@@ -3558,6 +3558,249 @@ pub async fn respond_connect_dictionary_lookup_cmd(
     Ok(crate::connect::ConnectAck { ok: true })
 }
 
+// =========================================================================
+// Play — Game Hooking, Engine Manager & Workbench (M9a)
+// =========================================================================
+
+#[tauri::command]
+pub async fn list_play_shelf_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::PlayShelfGame>, DbError> {
+    play.list_play_shelf(false).await
+}
+
+#[tauri::command]
+pub async fn save_play_game_profile_cmd(
+    play: State<'_, crate::play::PlayController>,
+    input: crate::play::SaveGameProfileInput,
+) -> Result<crate::play::GameLaunchProfile, DbError> {
+    play.save_game_profile(input).await
+}
+
+#[tauri::command]
+pub async fn delete_play_game_profile_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<(), DbError> {
+    play.delete_game_profile(&work_uid)
+}
+
+#[tauri::command]
+pub async fn get_play_engines_overview_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::HookEnginesOverview, DbError> {
+    Ok(play.get_engines_overview(false))
+}
+
+#[tauri::command]
+pub async fn install_play_engine_cmd(
+    play: State<'_, crate::play::PlayController>,
+    package_id: crate::play::EnginePackageId,
+) -> Result<crate::play::EnginePackageStatus, DbError> {
+    play.install_engine(package_id).await
+}
+
+#[tauri::command]
+pub async fn uninstall_play_engine_cmd(
+    play: State<'_, crate::play::PlayController>,
+    package_id: crate::play::EnginePackageId,
+) -> Result<crate::play::EnginePackageStatus, DbError> {
+    play.uninstall_engine(package_id)
+}
+
+#[tauri::command]
+pub async fn list_running_game_processes_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::RunningGameProcess>, DbError> {
+    Ok(play.list_running_processes())
+}
+
+#[tauri::command]
+pub async fn search_play_agent_scripts_cmd(
+    play: State<'_, crate::play::PlayController>,
+    query: Option<String>,
+    process_hint: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::play::AgentScriptEntry>, DbError> {
+    Ok(play.search_agent_scripts(
+        query.as_deref(),
+        process_hint.as_deref(),
+        limit.unwrap_or(50),
+    ))
+}
+
+#[tauri::command]
+pub async fn get_play_session_snapshot_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    Ok(play.session_snapshot())
+}
+
+#[tauri::command]
+pub async fn start_play_hook_session_cmd(
+    play: State<'_, crate::play::PlayController>,
+    input: crate::play::StartPlayHookInput,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    play.start_hook_session(input).await
+}
+
+#[tauri::command]
+pub async fn stop_play_hook_session_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    play.stop_hook_session().await
+}
+
+#[tauri::command]
+pub async fn select_play_hook_thread_cmd(
+    play: State<'_, crate::play::PlayController>,
+    thread_key: String,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    play.select_thread(&thread_key)
+}
+
+#[tauri::command]
+pub async fn insert_play_manual_hcode_cmd(
+    play: State<'_, crate::play::PlayController>,
+    code: String,
+) -> Result<(), DbError> {
+    play.insert_manual_hcode(&code)
+}
+
+#[tauri::command]
+pub async fn ingest_play_hook_text_cmd(
+    play: State<'_, crate::play::PlayController>,
+    text: String,
+    thread_key: Option<String>,
+) -> Result<Option<crate::play::PlayLineEvent>, DbError> {
+    let key = thread_key.unwrap_or_else(|| "external:manual".to_string());
+    play.ingest_hook_thread_text(0, &key, 0, "External", "", 0, 0, &text)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_play_capture_sources_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::CaptureSourceInfo>, DbError> {
+    Ok(play.list_capture_sources())
+}
+
+#[tauri::command]
+pub async fn auto_pick_play_hook_thread_cmd(
+    play: State<'_, crate::play::PlayController>,
+    lines: Vec<crate::play::OcrLine>,
+) -> Result<Option<crate::play::ThreadPickResult>, DbError> {
+    play.auto_pick_thread_from_ocr(lines)
+}
+
+#[tauri::command]
+pub async fn ingest_play_ocr_observation_cmd(
+    play: State<'_, crate::play::PlayController>,
+    lines: Vec<crate::play::OcrLine>,
+) -> Result<Option<crate::play::PlayLineEvent>, DbError> {
+    play.ingest_ocr_observation(lines).await
+}
+
+#[tauri::command]
+pub async fn get_play_overlay_state_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    Ok(play.get_overlay_state())
+}
+
+#[tauri::command]
+pub async fn update_play_overlay_config_cmd(
+    play: State<'_, crate::play::PlayController>,
+    patch: crate::play::UpdateOverlayConfigInput,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    Ok(play.update_overlay_config(patch))
+}
+
+#[tauri::command]
+pub async fn toggle_play_overlay_cmd(
+    play: State<'_, crate::play::PlayController>,
+    visible: Option<bool>,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    Ok(play.toggle_overlay(visible))
+}
+
+#[tauri::command]
+pub async fn align_play_overlay_ocr_cmd(
+    play: State<'_, crate::play::PlayController>,
+    lines: Vec<crate::play::OcrLine>,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    Ok(play.align_overlay_with_ocr(lines))
+}
+
+#[tauri::command]
+pub async fn list_play_line_snapshots_cmd(
+    play: State<'_, crate::play::PlayController>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::play::LineSnapshotEntry>, DbError> {
+    Ok(play.list_line_snapshots(limit.unwrap_or(50)))
+}
+
+#[tauri::command]
+pub async fn mine_play_line_cmd(
+    play: State<'_, crate::play::PlayController>,
+    input: crate::play::MinePlayLineInput,
+) -> Result<crate::play::MinePlayLineResult, DbError> {
+    play.mine_play_line(input).await
+}
+
+#[tauri::command]
+pub async fn set_play_lookup_pause_cmd(
+    play: State<'_, crate::play::PlayController>,
+    paused: bool,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    play.set_lookup_pause(paused)
+}
+
+#[tauri::command]
+pub async fn list_remote_play_catalog_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+) -> Result<Vec<crate::connect::RemotePlayCatalogItem>, DbError> {
+    connect.list_remote_play_catalog().await
+}
+
+#[tauri::command]
+pub async fn get_remote_play_status_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+) -> Result<crate::connect::RemotePlaySessionState, DbError> {
+    Ok(connect.get_remote_play_status())
+}
+
+#[tauri::command]
+pub async fn start_remote_play_session_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+    input: crate::connect::StartRemotePlayInput,
+) -> Result<crate::connect::RemotePlaySessionState, DbError> {
+    Ok(connect.start_remote_play_session(input, None))
+}
+
+#[tauri::command]
+pub async fn stop_remote_play_session_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+) -> Result<crate::connect::RemotePlaySessionState, DbError> {
+    Ok(connect.stop_remote_play_session())
+}
+
+#[tauri::command]
+pub async fn send_remote_play_input_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+    event: crate::connect::RemotePlayInputEvent,
+) -> Result<crate::connect::RemotePlaySessionState, DbError> {
+    Ok(connect.send_remote_play_input(event))
+}
+
+#[tauri::command]
+pub async fn fallback_remote_play_to_tls_ws_cmd(
+    connect: State<'_, crate::connect::ConnectController>,
+    reason: String,
+) -> Result<crate::connect::RemotePlaySessionState, DbError> {
+    Ok(connect.fallback_remote_play_to_tls_ws(&reason))
+}
+
 #[cfg(test)]
 mod external_url_tests {
     use super::validate_external_browser_url;

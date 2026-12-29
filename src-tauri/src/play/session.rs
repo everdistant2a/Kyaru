@@ -1,0 +1,2006 @@
+//! Generation-tagged Play hook session controller (`PlayController`).
+//!
+//! Coordinates:
+//! - Device-local game profiles (`profiles.json`) merged with synced `Playing` works
+//! - Active hook sessions (`LunaHook` via `kyaru-hook-helper.exe`, `Agent` via
+//!   `frida-inject`, external `ws://` texthooker, or manual test/clipboard feed)
+//! - Thread discovery with noise filtering & 3-line auto-save of `HookSignature`
+//! - Live broadcast of `PlaySessionSnapshot` + `PlayLineEvent`s to Tauri/Web UI
+//! - Automatic `ReadingEventInput` telemetry ingestion into `TelemetryRuntime`
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Child;
+use tokio::sync::{broadcast, mpsc};
+use uuid::Uuid;
+
+use crate::db::error::DbError;
+use crate::db::models::MediaCategory;
+use crate::db::DbHandle;
+use crate::telemetry::runtime::{MiningEventInput, ReadingEventInput, TelemetryRuntime};
+
+use super::agent::{compose_frida_bundle, search_agent_scripts, AgentScriptEntry, AGENT_EVENT_PREFIX};
+use super::audio_ring::{
+    LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
+};
+use super::capture::{list_capture_sources, CaptureSourceInfo, NormalizedRect};
+use super::clean::{
+    clean_hook_text, contains_japanese, extract_cumulative_delta, is_likely_noise_thread,
+    RevisionWindow,
+};
+use super::engine_store::{
+    download_and_install_package, get_engines_overview, locate_hook_helper, package_dir,
+    uninstall_package, EnginePackageId, EnginePackageStatus, HookEnginesOverview,
+};
+use super::ocr::{group_ocr_lines_into_blocks, OcrLine};
+use super::overlay::{
+    align_hook_to_ocr_boxes, detect_overlay_platform, GamepadMode, GlyphAlignmentSpan,
+    OverlayConfig, OverlayStateSnapshot, UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
+};
+use super::pause_guard::PauseGuard;
+use super::pick::{
+    rank_candidates_against_blocks, ThreadCandidate, ThreadPickResult, WitnessAction,
+    WitnessTracker,
+};
+use super::profiles::{
+    apply_profile_update, load_profiles, save_profiles, GameLaunchProfile, HookEngineKind,
+    HookSignature, PlayShelfGame, SaveGameProfileInput,
+};
+use super::wine::{list_running_game_processes, unix_path_to_wine_z, RunningGameProcess};
+
+const MAX_RECENT_LINES: usize = 200;
+const AUTO_SAVE_LINE_THRESHOLD: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaySessionPhase {
+    #[default]
+    Idle,
+    Starting,
+    Attached,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayHookThread {
+    pub key: String,
+    pub pid: u32,
+    pub name: String,
+    pub hookcode: String,
+    pub ctx_low16: u16,
+    pub ctx2_low16: u16,
+    pub latest_text: String,
+    pub sample_count: u64,
+    pub likely_noise: bool,
+    pub has_japanese: bool,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayLineEvent {
+    pub line_id: String,
+    pub work_uid: Option<String>,
+    pub thread_key: String,
+    pub text: String,
+    pub source: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaySessionSnapshot {
+    pub generation: u64,
+    pub phase: PlaySessionPhase,
+    pub work_uid: Option<String>,
+    pub work_title: Option<String>,
+    pub engine: Option<HookEngineKind>,
+    pub pid: Option<u32>,
+    pub selected_thread_key: Option<String>,
+    pub threads: Vec<PlayHookThread>,
+    pub recent_lines: Vec<PlayLineEvent>,
+    pub preloaded_modules: Vec<String>,
+    pub status_message: Option<String>,
+    pub last_error: Option<String>,
+    pub signature_auto_saved: bool,
+    pub capture_source_id: Option<String>,
+    pub ocr_region_norm: Option<NormalizedRect>,
+    pub ocr_binarize: bool,
+    pub witness_vouched_at_ms: Option<i64>,
+    pub witness_missed_clicks: u32,
+    pub auto_pick_note: Option<String>,
+}
+
+impl Default for PlaySessionSnapshot {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            phase: PlaySessionPhase::Idle,
+            work_uid: None,
+            work_title: None,
+            engine: None,
+            pid: None,
+            selected_thread_key: None,
+            threads: Vec::new(),
+            recent_lines: Vec::new(),
+            preloaded_modules: Vec::new(),
+            status_message: None,
+            last_error: None,
+            signature_auto_saved: false,
+            capture_source_id: None,
+            ocr_region_norm: None,
+            ocr_binarize: false,
+            witness_vouched_at_ms: None,
+            witness_missed_clicks: 0,
+            auto_pick_note: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPlayHookInput {
+    #[serde(default)]
+    pub work_uid: Option<String>,
+    #[serde(default)]
+    pub engine: Option<HookEngineKind>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub bits: Option<u32>,
+    #[serde(default)]
+    pub agent_script_path: Option<String>,
+    #[serde(default)]
+    pub manual_hcode: Option<String>,
+    #[serde(default)]
+    pub websocket_url: Option<String>,
+    #[serde(default)]
+    pub revision_window_ms: Option<u32>,
+    #[serde(default)]
+    pub codepage: Option<u32>,
+    #[serde(default)]
+    pub capture_source_id: Option<String>,
+    #[serde(default)]
+    pub ocr_region_norm: Option<NormalizedRect>,
+    #[serde(default)]
+    pub ocr_binarize: Option<bool>,
+}
+
+struct ActiveRuntime {
+    generation: u64,
+    phase: PlaySessionPhase,
+    work_uid: Option<String>,
+    work_title: Option<String>,
+    engine: Option<HookEngineKind>,
+    pid: Option<u32>,
+    selected_thread_key: Option<String>,
+    threads: BTreeMap<String, PlayHookThread>,
+    thread_last_box: BTreeMap<String, String>,
+    recent_lines: VecDeque<PlayLineEvent>,
+    preloaded_modules: Vec<String>,
+    status_message: Option<String>,
+    last_error: Option<String>,
+    revision_window: RevisionWindow,
+    selected_distinct_lines: u32,
+    signature_auto_saved: bool,
+    capture_source_id: Option<String>,
+    ocr_region_norm: Option<NormalizedRect>,
+    ocr_binarize: bool,
+    witness: WitnessTracker,
+    auto_pick_note: Option<String>,
+    overlay_visible: bool,
+    overlay_config: OverlayConfig,
+    aligned_spans: Vec<GlyphAlignmentSpan>,
+    gamescope_lease_until_ms: Option<i64>,
+    line_ring: LineSnapshotRing,
+    audio_ring: PcmAudioRing,
+    pause_guard: PauseGuard,
+    helper_stdin_tx: Option<mpsc::UnboundedSender<String>>,
+    child: Option<Child>,
+}
+
+impl Default for ActiveRuntime {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            phase: PlaySessionPhase::Idle,
+            work_uid: None,
+            work_title: None,
+            engine: None,
+            pid: None,
+            selected_thread_key: None,
+            threads: BTreeMap::new(),
+            thread_last_box: BTreeMap::new(),
+            recent_lines: VecDeque::with_capacity(MAX_RECENT_LINES),
+            preloaded_modules: Vec::new(),
+            status_message: None,
+            last_error: None,
+            revision_window: RevisionWindow::new(250),
+            selected_distinct_lines: 0,
+            signature_auto_saved: false,
+            capture_source_id: None,
+            ocr_region_norm: None,
+            ocr_binarize: false,
+            witness: WitnessTracker::default(),
+            auto_pick_note: None,
+            overlay_visible: false,
+            overlay_config: OverlayConfig::default(),
+            aligned_spans: Vec::new(),
+            gamescope_lease_until_ms: None,
+            line_ring: LineSnapshotRing::default(),
+            audio_ring: PcmAudioRing::default(),
+            pause_guard: PauseGuard::new(),
+            helper_stdin_tx: None,
+            child: None,
+        }
+    }
+}
+
+impl ActiveRuntime {
+    fn snapshot(&self) -> PlaySessionSnapshot {
+        let mut threads: Vec<PlayHookThread> = self.threads.values().cloned().collect();
+        threads.sort_by(|a, b| {
+            a.likely_noise
+                .cmp(&b.likely_noise)
+                .then_with(|| b.has_japanese.cmp(&a.has_japanese))
+                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+        });
+        PlaySessionSnapshot {
+            generation: self.generation,
+            phase: self.phase,
+            work_uid: self.work_uid.clone(),
+            work_title: self.work_title.clone(),
+            engine: self.engine,
+            pid: self.pid,
+            selected_thread_key: self.selected_thread_key.clone(),
+            threads,
+            recent_lines: self.recent_lines.iter().cloned().collect(),
+            preloaded_modules: self.preloaded_modules.clone(),
+            status_message: self.status_message.clone(),
+            last_error: self.last_error.clone(),
+            signature_auto_saved: self.signature_auto_saved,
+            capture_source_id: self.capture_source_id.clone(),
+            ocr_region_norm: self.ocr_region_norm,
+            ocr_binarize: self.ocr_binarize,
+            witness_vouched_at_ms: self.witness.vouched_at_ms,
+            witness_missed_clicks: self.witness.missed_clicks,
+            auto_pick_note: self.auto_pick_note.clone(),
+        }
+    }
+
+    fn overlay_snapshot(&self) -> OverlayStateSnapshot {
+        let latest = self.recent_lines.back();
+        OverlayStateSnapshot {
+            visible: self.overlay_visible,
+            config: self.overlay_config.clone(),
+            current_line_id: latest.map(|l| l.line_id.clone()),
+            current_text: latest.map(|l| l.text.clone()).unwrap_or_default(),
+            aligned_spans: self.aligned_spans.clone(),
+            lookup_paused: self.pause_guard.is_paused(),
+            gamescope_lease_until_ms: self.gamescope_lease_until_ms,
+            platform: detect_overlay_platform(),
+        }
+    }
+}
+
+struct PlayInner {
+    app_data_dir: PathBuf,
+    resource_dirs: Vec<PathBuf>,
+    db: DbHandle,
+    telemetry: TelemetryRuntime,
+    profiles: Mutex<BTreeMap<String, GameLaunchProfile>>,
+    runtime: Mutex<ActiveRuntime>,
+    state_tx: broadcast::Sender<PlaySessionSnapshot>,
+    line_tx: broadcast::Sender<PlayLineEvent>,
+    overlay_tx: broadcast::Sender<OverlayStateSnapshot>,
+}
+
+#[derive(Clone)]
+pub struct PlayController {
+    inner: Arc<PlayInner>,
+}
+
+impl PlayController {
+    pub fn new(
+        app_data_dir: PathBuf,
+        resource_dirs: Vec<PathBuf>,
+        db: DbHandle,
+        telemetry: TelemetryRuntime,
+    ) -> Self {
+        let profiles = load_profiles(&app_data_dir);
+        let (state_tx, _) = broadcast::channel(64);
+        let (line_tx, _) = broadcast::channel(256);
+        let (overlay_tx, _) = broadcast::channel(64);
+        Self {
+            inner: Arc::new(PlayInner {
+                app_data_dir,
+                resource_dirs,
+                db,
+                telemetry,
+                profiles: Mutex::new(profiles),
+                runtime: Mutex::new(ActiveRuntime::default()),
+                state_tx,
+                line_tx,
+                overlay_tx,
+            }),
+        }
+    }
+
+    pub fn subscribe_state(&self) -> broadcast::Receiver<PlaySessionSnapshot> {
+        self.inner.state_tx.subscribe()
+    }
+
+    pub fn subscribe_lines(&self) -> broadcast::Receiver<PlayLineEvent> {
+        self.inner.line_tx.subscribe()
+    }
+
+    pub fn subscribe_overlay(&self) -> broadcast::Receiver<OverlayStateSnapshot> {
+        self.inner.overlay_tx.subscribe()
+    }
+
+    pub fn is_session_active(&self) -> bool {
+        let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(rt.phase, PlaySessionPhase::Starting | PlaySessionPhase::Attached)
+    }
+
+    pub fn session_snapshot(&self) -> PlaySessionSnapshot {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot()
+    }
+
+    fn broadcast_snapshot(&self) {
+        let snap = self.session_snapshot();
+        let _ = self.inner.state_tx.send(snap);
+    }
+
+    fn broadcast_overlay(&self) {
+        let snap = self.get_overlay_state();
+        let _ = self.inner.overlay_tx.send(snap);
+    }
+
+    /// Lists all active `Playing` works merged with device-local launch profiles.
+    pub async fn list_play_shelf(&self, allow_lan: bool) -> Result<Vec<PlayShelfGame>, DbError> {
+        let works = self
+            .inner
+            .db
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT uid, title, variant, subcategory, tracking_status, cover_blob_sha256, updated_at
+                     FROM works
+                     WHERE category = 'Playing' AND status = 'Active'
+                     ORDER BY updated_at DESC, title COLLATE NOCASE ASC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .await?;
+
+        let profiles = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let mut shelf: Vec<PlayShelfGame> = works
+            .into_iter()
+            .map(|(uid, title, variant, subcategory, tracking_status, cover)| {
+                let raw_profile = profiles.get(&uid).cloned();
+                let bound = raw_profile.as_ref().is_some_and(|p| {
+                    !p.exe_path.is_empty()
+                        || p.steam_app_id.is_some()
+                        || p.websocket_url.is_some()
+                });
+                let last_played_at_ms = raw_profile.as_ref().and_then(|p| p.last_played_at_ms);
+                let profile = raw_profile.map(|p| {
+                    if allow_lan {
+                        p.redacted_for_lan()
+                    } else {
+                        p
+                    }
+                });
+                PlayShelfGame {
+                    work_uid: uid,
+                    title,
+                    variant,
+                    subcategory,
+                    tracking_status,
+                    cover_blob_sha256: cover,
+                    profile,
+                    bound,
+                    last_played_at_ms,
+                }
+            })
+            .collect();
+
+        shelf.sort_by(|a, b| {
+            b.last_played_at_ms
+                .cmp(&a.last_played_at_ms)
+                .then_with(|| b.bound.cmp(&a.bound))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        Ok(shelf)
+    }
+
+    pub async fn save_game_profile(
+        &self,
+        input: SaveGameProfileInput,
+    ) -> Result<GameLaunchProfile, DbError> {
+        let uid = input.work_uid.trim().to_string();
+        if uid.is_empty() {
+            return Err(DbError::Validation("workUid is required".into()));
+        }
+        // Confirm work exists.
+        let check_uid = uid.clone();
+        let exists = self
+            .inner
+            .db
+            .read(move |conn| {
+                let found: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM works WHERE uid = ?1",
+                        params![check_uid],
+                        |row| row.get(0),
+                    )
+                    .ok();
+                Ok(found.is_some())
+            })
+            .await?;
+        if !exists {
+            return Err(DbError::NotFound(format!("Work '{uid}' not found")));
+        }
+
+        let mut guard = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let existing = guard.get(&uid).cloned();
+        let updated = apply_profile_update(existing, input)?;
+        guard.insert(uid, updated.clone());
+        save_profiles(&self.inner.app_data_dir, &guard)?;
+        Ok(updated)
+    }
+
+    pub fn delete_game_profile(&self, work_uid: &str) -> Result<(), DbError> {
+        let mut guard = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.remove(work_uid.trim());
+        save_profiles(&self.inner.app_data_dir, &guard)?;
+        Ok(())
+    }
+
+    pub fn get_engines_overview(&self, allow_lan: bool) -> HookEnginesOverview {
+        get_engines_overview(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            self.is_session_active(),
+            allow_lan,
+        )
+    }
+
+    pub async fn install_engine(
+        &self,
+        id: EnginePackageId,
+    ) -> Result<EnginePackageStatus, DbError> {
+        download_and_install_package(&self.inner.app_data_dir, id, self.is_session_active()).await
+    }
+
+    pub fn uninstall_engine(&self, id: EnginePackageId) -> Result<EnginePackageStatus, DbError> {
+        uninstall_package(&self.inner.app_data_dir, id, self.is_session_active())
+    }
+
+    pub fn list_running_processes(&self) -> Vec<RunningGameProcess> {
+        list_running_game_processes()
+    }
+
+    pub fn list_capture_sources(&self) -> Vec<CaptureSourceInfo> {
+        list_capture_sources()
+    }
+
+    pub fn search_agent_scripts(
+        &self,
+        query: Option<&str>,
+        process_hint: Option<&str>,
+        limit: usize,
+    ) -> Vec<AgentScriptEntry> {
+        search_agent_scripts(&self.inner.app_data_dir, query, process_hint, limit)
+    }
+
+    /// Starts a text-hook session (`LunaHook`, `Agent`, `Ocr`, `Websocket`, or `Clipboard`).
+    pub async fn start_hook_session(
+        &self,
+        input: StartPlayHookInput,
+    ) -> Result<PlaySessionSnapshot, DbError> {
+        // Stop any existing session first cleanly.
+        let _ = self.stop_hook_session().await;
+
+        let profile = input.work_uid.as_deref().and_then(|uid| {
+            self.inner
+                .profiles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(uid)
+                .cloned()
+        });
+
+        let work_title = if let Some(uid) = input.work_uid.clone() {
+            self.inner
+                .db
+                .read(move |conn| {
+                    conn.query_row(
+                        "SELECT title FROM works WHERE uid = ?1",
+                        params![uid],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .map(Some)
+                    .or(Ok(None))
+                })
+                .await
+                .unwrap_or(None)
+        } else {
+            None
+        };
+
+        let engine = input
+            .engine
+            .or_else(|| profile.as_ref().map(|p| p.preferred_engine))
+            .unwrap_or(HookEngineKind::Luna);
+        let revision_ms = input
+            .revision_window_ms
+            .or_else(|| profile.as_ref().map(|p| p.revision_window_ms))
+            .unwrap_or(250);
+        let codepage = input
+            .codepage
+            .or_else(|| profile.as_ref().map(|p| p.codepage))
+            .unwrap_or(932);
+        let ocr_region_norm = input
+            .ocr_region_norm
+            .or_else(|| profile.as_ref().and_then(|p| p.ocr_region_norm))
+            .map(|r| r.clamped())
+            .or_else(|| {
+                if engine == HookEngineKind::Ocr {
+                    Some(NormalizedRect::default_vn_dialogue())
+                } else {
+                    None
+                }
+            });
+        let ocr_binarize = input
+            .ocr_binarize
+            .or_else(|| profile.as_ref().map(|p| p.ocr_binarize))
+            .unwrap_or(false);
+
+        let generation = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.generation = rt.generation.wrapping_add(1).max(1);
+            rt.phase = PlaySessionPhase::Starting;
+            rt.work_uid = input.work_uid.clone();
+            rt.work_title = work_title;
+            rt.engine = Some(engine);
+            rt.pid = input.pid;
+            rt.selected_thread_key = None;
+            rt.threads.clear();
+            rt.thread_last_box.clear();
+            rt.recent_lines.clear();
+            rt.preloaded_modules.clear();
+            rt.last_error = None;
+            rt.revision_window = RevisionWindow::new(u64::from(revision_ms));
+            rt.selected_distinct_lines = 0;
+            rt.signature_auto_saved = false;
+            rt.capture_source_id = input.capture_source_id.clone();
+            rt.ocr_region_norm = ocr_region_norm;
+            rt.ocr_binarize = ocr_binarize;
+            rt.witness = WitnessTracker::default();
+            rt.auto_pick_note = None;
+            rt.status_message = Some(format!("Starting {:?} hook session…", engine));
+            rt.generation
+        };
+        self.broadcast_snapshot();
+
+        if let Some(uid) = input.work_uid.as_deref() {
+            let mut guard = self
+                .inner
+                .profiles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = guard.get_mut(uid) {
+                p.last_played_at_ms = Some(chrono::Utc::now().timestamp_millis());
+                let _ = save_profiles(&self.inner.app_data_dir, &guard);
+            }
+        }
+
+        match engine {
+            HookEngineKind::Luna => {
+                let pid = input.pid.ok_or_else(|| {
+                    DbError::Validation("Select a running game PID to attach LunaHook.".into())
+                })?;
+                let luna_dir = package_dir(&self.inner.app_data_dir, EnginePackageId::LunaHook);
+                if !luna_dir.join("LunaHost64.dll").is_file() {
+                    self.mark_session_error(
+                        generation,
+                        "LunaHook is not installed yet. Click 'Install LunaHook' in Engine Manager first.",
+                    );
+                    return Err(DbError::Validation(
+                        "LunaHook is not installed yet. Download it from Engine Manager first."
+                            .into(),
+                    ));
+                }
+                let helper =
+                    locate_hook_helper(&self.inner.app_data_dir, &self.inner.resource_dirs)
+                        .ok_or_else(|| {
+                            let msg = "kyaru-hook-helper.exe was not found beside Kyaru. Build or place it in <app_data>/texthook/helper/.";
+                            self.mark_session_error(generation, msg);
+                            DbError::Validation(msg.into())
+                        })?;
+
+                let mut cmd = self.build_luna_helper_command(pid, &helper, &luna_dir, revision_ms, codepage)?;
+                let mut child = cmd.spawn().map_err(|e| {
+                    let msg = format!("Failed launching hook helper: {e}");
+                    self.mark_session_error(generation, &msg);
+                    DbError::Validation(msg)
+                })?;
+
+                let stdout = child.stdout.take();
+                let mut stdin = child.stdin.take();
+                let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                if let Some(mut child_stdin) = stdin.take() {
+                    tokio::spawn(async move {
+                        while let Some(line) = rx.recv().await {
+                            if child_stdin.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            if child_stdin.write_all(b"\n").await.is_err() {
+                                break;
+                            }
+                            let _ = child_stdin.flush().await;
+                        }
+                    });
+                }
+                let bits = input.bits.unwrap_or(64);
+                let _ = tx.send(
+                    serde_json::json!({
+                        "cmd": "attach",
+                        "pid": pid,
+                        "bits": bits,
+                        "pc_hooks": "auto",
+                    })
+                    .to_string(),
+                );
+                if let Some(hcode) = input
+                    .manual_hcode
+                    .or_else(|| profile.and_then(|p| p.manual_hcode))
+                {
+                    if !hcode.trim().is_empty() {
+                        let _ = tx.send(
+                            serde_json::json!({
+                                "cmd": "insert_hcode",
+                                "pid": pid,
+                                "code": hcode.trim(),
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
+
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.generation == generation {
+                        rt.helper_stdin_tx = Some(tx);
+                        rt.child = Some(child);
+                        rt.phase = PlaySessionPhase::Attached;
+                        rt.status_message = Some(format!("Attached LunaHook to PID {pid}"));
+                    }
+                }
+                if let Some(out) = stdout {
+                    let ctrl = self.clone();
+                    tokio::spawn(async move {
+                        ctrl.read_helper_stdout(generation, out).await;
+                    });
+                }
+                self.broadcast_snapshot();
+                Ok(self.session_snapshot())
+            }
+            HookEngineKind::Agent => {
+                let pid = input.pid.ok_or_else(|| {
+                    DbError::Validation("Select a running game or emulator PID for Agent.".into())
+                })?;
+                let script_path_str = input
+                    .agent_script_path
+                    .or_else(|| profile.and_then(|p| p.agent_script_path))
+                    .ok_or_else(|| {
+                        DbError::Validation("Select an Agent (.js) script first.".into())
+                    })?;
+                let script_path = PathBuf::from(&script_path_str);
+                let bundled = compose_frida_bundle(&script_path)
+                    .map_err(DbError::Validation)?;
+                let bundle_file = self
+                    .inner
+                    .app_data_dir
+                    .join("play")
+                    .join(format!("agent-bundle-{generation}.js"));
+                if let Some(parent) = bundle_file.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&bundle_file, bundled)?;
+
+                let frida_dir = package_dir(&self.inner.app_data_dir, EnginePackageId::FridaNative);
+                let frida_bin = if cfg!(windows) {
+                    frida_dir.join("frida-inject.exe")
+                } else {
+                    frida_dir.join("frida-inject")
+                };
+                if !frida_bin.is_file() {
+                    let msg = "Frida native runtime is not installed. Download it from Engine Manager first.";
+                    self.mark_session_error(generation, msg);
+                    return Err(DbError::Validation(msg.into()));
+                }
+
+                let mut cmd = crate::fs_utils::silent_tokio_command(&frida_bin);
+                cmd.args(["-p", &pid.to_string(), "-s"])
+                    .arg(&bundle_file)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped());
+                let mut child = cmd.spawn().map_err(|e| {
+                    let msg = format!("Failed launching frida-inject: {e}");
+                    self.mark_session_error(generation, &msg);
+                    DbError::Validation(msg)
+                })?;
+                let stderr = child.stderr.take();
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.generation == generation {
+                        rt.child = Some(child);
+                        rt.phase = PlaySessionPhase::Attached;
+                        rt.status_message = Some(format!(
+                            "Agent attached to PID {pid} ({})",
+                            script_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        ));
+                    }
+                }
+                if let Some(err_stream) = stderr {
+                    let ctrl = self.clone();
+                    tokio::spawn(async move {
+                        ctrl.read_agent_stderr(generation, err_stream).await;
+                    });
+                }
+                self.broadcast_snapshot();
+                Ok(self.session_snapshot())
+            }
+            HookEngineKind::Ocr => {
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.generation == generation {
+                        rt.phase = PlaySessionPhase::Attached;
+                        rt.selected_thread_key = Some("ocr:dialogue".into());
+                        rt.status_message = Some(match rt.capture_source_id.as_deref() {
+                            Some(src) => format!("OCR Mode active on capture source {src}"),
+                            None => "OCR Mode active — ready for game window frames".into(),
+                        });
+                    }
+                }
+                self.broadcast_snapshot();
+                Ok(self.session_snapshot())
+            }
+            HookEngineKind::Websocket | HookEngineKind::Clipboard => {
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.generation == generation {
+                        rt.phase = PlaySessionPhase::Attached;
+                        rt.status_message = Some(match engine {
+                            HookEngineKind::Websocket => format!(
+                                "Listening for external WebSocket texthooker lines{}",
+                                input
+                                    .websocket_url
+                                    .as_deref()
+                                    .map(|u| format!(" ({u})"))
+                                    .unwrap_or_default()
+                            ),
+                            HookEngineKind::Clipboard => {
+                                "Listening for clipboard dialogue lines".into()
+                            }
+                            _ => String::new(),
+                        });
+                    }
+                }
+                self.broadcast_snapshot();
+                Ok(self.session_snapshot())
+            }
+        }
+    }
+
+    fn build_luna_helper_command(
+        &self,
+        pid: u32,
+        helper: &std::path::Path,
+        luna_dir: &std::path::Path,
+        flush_ms: u32,
+        codepage: u32,
+    ) -> Result<tokio::process::Command, DbError> {
+        #[cfg(target_os = "linux")]
+        {
+            let ctx = super::wine::inspect_linux_wine_context(pid)
+                .map_err(DbError::Validation)?;
+            let mut cmd = crate::fs_utils::silent_tokio_command(&ctx.wine_binary);
+            cmd.env_clear();
+            for (k, v) in &ctx.env {
+                cmd.env(k, v);
+            }
+            cmd.arg(unix_path_to_wine_z(helper))
+                .arg("luna")
+                .arg("--dir")
+                .arg(unix_path_to_wine_z(luna_dir))
+                .arg("--flush-ms")
+                .arg(flush_ms.to_string())
+                .arg("--codepage")
+                .arg(codepage.to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            Ok(cmd)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            let mut cmd = crate::fs_utils::silent_tokio_command(helper);
+            cmd.arg("luna")
+                .arg("--dir")
+                .arg(luna_dir)
+                .arg("--flush-ms")
+                .arg(flush_ms.to_string())
+                .arg("--codepage")
+                .arg(codepage.to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            Ok(cmd)
+        }
+    }
+
+    fn mark_session_error(&self, generation: u64, msg: &str) {
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.generation == generation {
+                rt.phase = PlaySessionPhase::Error;
+                rt.last_error = Some(msg.to_string());
+            }
+        }
+        self.broadcast_snapshot();
+    }
+
+    async fn read_helper_stdout(&self, generation: u64, stdout: tokio::process::ChildStdout) {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            self.handle_helper_json_event(generation, &val).await;
+        }
+        // Flush any pending burst on exit.
+        self.flush_pending_line(generation).await;
+    }
+
+    async fn read_agent_stderr(&self, generation: u64, stderr: tokio::process::ChildStderr) {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Some(idx) = line.find(AGENT_EVENT_PREFIX) else {
+                continue;
+            };
+            let json_part = &line[idx + AGENT_EVENT_PREFIX.len()..];
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(json_part) else {
+                continue;
+            };
+            if val.get("event").and_then(|v| v.as_str()) == Some("text") {
+                if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
+                    let _ = self
+                        .ingest_hook_thread_text(
+                            generation,
+                            "agent:main",
+                            0,
+                            "Agent",
+                            "AGENT:script",
+                            0,
+                            0,
+                            text,
+                        )
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn handle_helper_json_event(&self, generation: u64, val: &serde_json::Value) {
+        let event = val.get("event").and_then(|v| v.as_str()).unwrap_or("");
+        match event {
+            "preloaded_modules" => {
+                let mods: Vec<String> = val
+                    .get("modules")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    if rt.generation == generation {
+                        rt.preloaded_modules = mods;
+                    }
+                }
+                self.broadcast_snapshot();
+            }
+            "thread" => {
+                let key = val.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                if key.is_empty() {
+                    return;
+                }
+                let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("Hook");
+                let hookcode = val.get("hookcode").and_then(|v| v.as_str()).unwrap_or("");
+                let ctx_low16 = val.get("ctxLow16").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                let ctx2_low16 = val.get("ctx2Low16").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+                self.register_thread(generation, key, pid, name, hookcode, ctx_low16, ctx2_low16);
+            }
+            "text" => {
+                let key = val.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if !key.is_empty() && !text.is_empty() {
+                    let _ = self
+                        .ingest_hook_thread_text(generation, key, pid, "Hook", "", 0, 0, text)
+                        .await;
+                }
+            }
+            "error" => {
+                let msg = val
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Hook helper error");
+                self.mark_session_error(generation, msg);
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_thread(
+        &self,
+        generation: u64,
+        key: &str,
+        pid: u32,
+        name: &str,
+        hookcode: &str,
+        ctx_low16: u16,
+        ctx2_low16: u16,
+    ) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let saved_sig = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.work_uid.as_deref().and_then(|uid| {
+                self.inner
+                    .profiles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(uid)
+                    .and_then(|p| p.saved_hook_signature.clone())
+            })
+        };
+
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.generation != generation {
+                return;
+            }
+            rt.threads
+                .entry(key.to_string())
+                .or_insert_with(|| PlayHookThread {
+                    key: key.to_string(),
+                    pid,
+                    name: name.to_string(),
+                    hookcode: hookcode.to_string(),
+                    ctx_low16,
+                    ctx2_low16,
+                    latest_text: String::new(),
+                    sample_count: 0,
+                    likely_noise: false,
+                    has_japanese: false,
+                    updated_at_ms: now,
+                });
+            // Auto-select if this thread matches the saved ASLR-invariant HookSignature.
+            if rt.selected_thread_key.is_none() {
+                if let Some(sig) = saved_sig {
+                    if sig.hookcode == hookcode
+                        && sig.ctx_low16 == ctx_low16
+                        && sig.ctx2_low16 == ctx2_low16
+                    {
+                        rt.selected_thread_key = Some(key.to_string());
+                        rt.status_message = Some(format!("Auto-selected saved hook: {name}"));
+                    }
+                }
+            }
+        }
+        self.broadcast_snapshot();
+    }
+
+    pub fn select_thread(&self, thread_key: &str) -> Result<PlaySessionSnapshot, DbError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if !rt.threads.contains_key(thread_key) {
+                return Err(DbError::NotFound(format!(
+                    "Hook thread '{thread_key}' not found"
+                )));
+            }
+            rt.selected_thread_key = Some(thread_key.to_string());
+            rt.selected_distinct_lines = 0;
+            rt.signature_auto_saved = false;
+            rt.witness.reset_for_selection(now);
+            rt.auto_pick_note = None;
+        }
+        self.broadcast_snapshot();
+        Ok(self.session_snapshot())
+    }
+
+    /// Evaluates OCR-detected screen lines against all active hook threads to
+    /// automatically pick or vouch for the true dialogue thread.
+    pub fn auto_pick_thread_from_ocr(
+        &self,
+        lines: Vec<OcrLine>,
+    ) -> Result<Option<ThreadPickResult>, DbError> {
+        let blocks = group_ocr_lines_into_blocks(&lines);
+        if blocks.is_empty() {
+            return Ok(None);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let picked = {
+            let mut rt_guard = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = &mut *rt_guard;
+            let candidates: Vec<ThreadCandidate<'_>> = rt
+                .threads
+                .values()
+                .filter(|t| !t.likely_noise && !t.latest_text.is_empty())
+                .map(|t| ThreadCandidate {
+                    key: t.key.as_str(),
+                    name: t.name.as_str(),
+                    hookcode: t.hookcode.as_str(),
+                    text: t.latest_text.as_str(),
+                    recent_burst: 0,
+                    sample_count: t.sample_count,
+                })
+                .collect();
+            let ranked = rank_candidates_against_blocks(&candidates, &blocks);
+            if let Some(selected_key) = rt.selected_thread_key.clone() {
+                let action = rt
+                    .witness
+                    .evaluate_witness(&selected_key, &candidates, &blocks, now);
+                match action {
+                    WitnessAction::SwitchThread(new_key) => {
+                        rt.selected_thread_key = Some(new_key.clone());
+                        rt.selected_distinct_lines = 0;
+                        rt.signature_auto_saved = false;
+                        rt.auto_pick_note =
+                            Some(format!("OCR Witness switched to better thread ({new_key})"));
+                        ranked.into_iter().find(|r| r.key == new_key)
+                    }
+                    WitnessAction::DropSelectedThread => {
+                        rt.selected_thread_key = None;
+                        rt.auto_pick_note = Some(
+                            "OCR Witness dropped silent thread after 3 unsure reads".into(),
+                        );
+                        None
+                    }
+                    WitnessAction::None | WitnessAction::RequestWitnessRead => {
+                        if rt.witness.vouched_at_ms == Some(now) {
+                            rt.auto_pick_note = Some("OCR Witness vouched active thread".into());
+                        }
+                        ranked.into_iter().find(|r| r.key == selected_key)
+                    }
+                }
+            } else if let Some(best) = ranked.into_iter().next() {
+                rt.selected_thread_key = Some(best.key.clone());
+                rt.selected_distinct_lines = 0;
+                rt.signature_auto_saved = false;
+                rt.witness.reset_for_selection(now);
+                rt.witness.vouched_at_ms = Some(now);
+                rt.auto_pick_note = Some(format!(
+                    "Auto-picked thread {} ({} matched chars)",
+                    best.key, best.matched_chars
+                ));
+                Some(best)
+            } else {
+                rt.auto_pick_note = Some("No hook thread matched the current OCR frame".into());
+                None
+            }
+        };
+        self.broadcast_snapshot();
+        Ok(picked)
+    }
+
+    /// Ingests an OCR frame observation in OCR Mode, grouping detected lines
+    /// into dialogue blocks and emitting the primary dialogue block as a line.
+    pub async fn ingest_ocr_observation(
+        &self,
+        lines: Vec<OcrLine>,
+    ) -> Result<Option<PlayLineEvent>, DbError> {
+        let blocks = group_ocr_lines_into_blocks(&lines);
+        let Some(primary) = blocks.first() else {
+            return Ok(None);
+        };
+        let generation = self
+            .inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation;
+        self.ingest_hook_thread_text(
+            generation,
+            "ocr:dialogue",
+            0,
+            "Local OCR",
+            "OCR:dialogue",
+            0,
+            0,
+            &primary.text,
+        )
+        .await
+    }
+
+    pub fn insert_manual_hcode(&self, code: &str) -> Result<(), DbError> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Err(DbError::Validation("Hook code cannot be empty".into()));
+        }
+        let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let pid = rt
+            .pid
+            .ok_or_else(|| DbError::Validation("No attached PID for manual hook code".into()))?;
+        let tx = rt
+            .helper_stdin_tx
+            .as_ref()
+            .ok_or_else(|| DbError::Validation("Active engine does not accept H-codes".into()))?;
+        tx.send(
+            serde_json::json!({
+                "cmd": "insert_hcode",
+                "pid": pid,
+                "code": trimmed,
+            })
+            .to_string(),
+        )
+        .map_err(|_| DbError::Validation("Hook helper channel closed".into()))?;
+        Ok(())
+    }
+
+    /// Feeds text from an active hook thread (or external WebSocket/OCR/test source),
+    /// updates thread previews, auto-saves the signature after 3 distinct lines,
+    /// and emits telemetry into `TelemetryRuntime`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ingest_hook_thread_text(
+        &self,
+        generation: u64,
+        thread_key: &str,
+        pid: u32,
+        name: &str,
+        hookcode: &str,
+        ctx_low16: u16,
+        ctx2_low16: u16,
+        raw_text: &str,
+    ) -> Result<Option<PlayLineEvent>, DbError> {
+        let cleaned = clean_hook_text(raw_text);
+        if cleaned.is_empty() {
+            return Ok(None);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+
+        let (should_emit, work_uid, engine_source, auto_save_sig) = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if generation != 0 && rt.generation != generation {
+                return Ok(None);
+            }
+            let prev_box = rt
+                .thread_last_box
+                .get(thread_key)
+                .cloned()
+                .unwrap_or_default();
+            let delta = extract_cumulative_delta(&prev_box, &cleaned);
+            rt.thread_last_box.insert(thread_key.to_string(), cleaned.clone());
+
+            let entry = rt
+                .threads
+                .entry(thread_key.to_string())
+                .or_insert_with(|| PlayHookThread {
+                    key: thread_key.to_string(),
+                    pid,
+                    name: name.to_string(),
+                    hookcode: hookcode.to_string(),
+                    ctx_low16,
+                    ctx2_low16,
+                    latest_text: String::new(),
+                    sample_count: 0,
+                    likely_noise: false,
+                    has_japanese: false,
+                    updated_at_ms: now,
+                });
+            entry.sample_count += 1;
+            entry.latest_text = delta.clone();
+            entry.has_japanese = entry.has_japanese || contains_japanese(&delta);
+            entry.likely_noise =
+                is_likely_noise_thread(&entry.name, &delta, entry.sample_count.min(100) as usize)
+                    && !entry.has_japanese;
+            entry.updated_at_ms = now;
+
+            // Auto-select single Agent/OCR/WebSocket stream if nothing is selected yet.
+            if rt.selected_thread_key.is_none()
+                && matches!(
+                    rt.engine,
+                    Some(
+                        HookEngineKind::Agent
+                            | HookEngineKind::Ocr
+                            | HookEngineKind::Websocket
+                            | HookEngineKind::Clipboard
+                    )
+                )
+            {
+                rt.selected_thread_key = Some(thread_key.to_string());
+            }
+
+            let is_selected = rt.selected_thread_key.as_deref() == Some(thread_key);
+            if !is_selected {
+                if rt.selected_thread_key.is_some()
+                    && rt.engine != Some(HookEngineKind::Ocr)
+                    && contains_japanese(&delta)
+                {
+                    if rt.witness.note_rival_line(now) == WitnessAction::RequestWitnessRead {
+                        rt.auto_pick_note =
+                            Some("Rival thread active — OCR witness check ready".into());
+                    }
+                }
+                (None, None, "kyaru:hook", None)
+            } else {
+                let mut ready = rt.revision_window.push(thread_key, &delta, now as u64);
+                // Immediate flush for non-typewriter / external or single-shot lines when window is idle.
+                if ready.is_none()
+                    && matches!(
+                        rt.engine,
+                        Some(
+                            HookEngineKind::Agent
+                                | HookEngineKind::Ocr
+                                | HookEngineKind::Websocket
+                                | HookEngineKind::Clipboard
+                        )
+                    )
+                {
+                    ready = rt.revision_window.flush();
+                }
+
+                let mut save_sig = None;
+                if let Some((_, ref emitted_text)) = ready {
+                    rt.witness.note_selected_line(emitted_text, now);
+                    rt.selected_distinct_lines += 1;
+                    if rt.selected_distinct_lines >= AUTO_SAVE_LINE_THRESHOLD
+                        && !rt.signature_auto_saved
+                    {
+                        let sig_candidate = rt.threads.get(thread_key).and_then(|t| {
+                            if t.hookcode.is_empty() || t.hookcode == "OCR:dialogue" {
+                                None
+                            } else {
+                                Some(HookSignature {
+                                    hookcode: t.hookcode.clone(),
+                                    ctx_low16: t.ctx_low16,
+                                    ctx2_low16: t.ctx2_low16,
+                                })
+                            }
+                        });
+                        if let Some(sig) = sig_candidate {
+                            rt.signature_auto_saved = true;
+                            save_sig = Some(sig);
+                        }
+                    }
+                }
+                let src = match rt.engine {
+                    Some(HookEngineKind::Agent) => "kyaru:agent",
+                    Some(HookEngineKind::Ocr) => "kyaru:ocr",
+                    Some(HookEngineKind::Websocket) => "kyaru:ws",
+                    _ => "kyaru:hook",
+                };
+                (ready, rt.work_uid.clone(), src, save_sig)
+            }
+        };
+
+        if let (Some(uid), Some(sig)) = (work_uid.as_deref(), auto_save_sig) {
+            let mut guard = self
+                .inner
+                .profiles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = guard.get_mut(uid) {
+                p.saved_hook_signature = Some(sig);
+                let _ = save_profiles(&self.inner.app_data_dir, &guard);
+            }
+        }
+
+        let Some((emitted_key, emitted_text)) = should_emit else {
+            self.broadcast_snapshot();
+            return Ok(None);
+        };
+
+        let event = self
+            .emit_finalized_line(work_uid, emitted_key, emitted_text, engine_source, now)
+            .await;
+        Ok(Some(event))
+    }
+
+    async fn flush_pending_line(&self, generation: u64) {
+        let pending = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.generation != generation {
+                return;
+            }
+            let src = match rt.engine {
+                Some(HookEngineKind::Agent) => "kyaru:agent",
+                Some(HookEngineKind::Ocr) => "kyaru:ocr",
+                Some(HookEngineKind::Websocket) => "kyaru:ws",
+                _ => "kyaru:hook",
+            };
+            rt.revision_window
+                .flush()
+                .map(|(k, text)| (rt.work_uid.clone(), k, text, src))
+        };
+        if let Some((work_uid, key, text, src)) = pending {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.emit_finalized_line(work_uid, key, text, src, now)
+                .await;
+        }
+    }
+
+    async fn emit_finalized_line(
+        &self,
+        work_uid: Option<String>,
+        thread_key: String,
+        text: String,
+        source: &str,
+        timestamp_ms: i64,
+    ) -> PlayLineEvent {
+        let line_id = Uuid::new_v4().to_string();
+        let line_event = PlayLineEvent {
+            line_id: line_id.clone(),
+            work_uid: work_uid.clone(),
+            thread_key: thread_key.clone(),
+            text: text.clone(),
+            source: source.to_string(),
+            timestamp_ms,
+        };
+        {
+            let mut rt_guard = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = &mut *rt_guard;
+            if rt.recent_lines.len() >= MAX_RECENT_LINES {
+                rt.recent_lines.pop_front();
+            }
+            rt.recent_lines.push_back(line_event.clone());
+            rt.line_ring.push(LineSnapshotEntry {
+                line_id: line_id.clone(),
+                work_uid: work_uid.clone(),
+                thread_key,
+                text: text.clone(),
+                source: source.to_string(),
+                timestamp_ms,
+                has_screenshot: false,
+                has_audio: false,
+                audio_duration_ms: 0,
+                screenshot_data_url: None,
+                audio_wav_base64: None,
+            });
+            rt.line_ring
+                .attach_audio_from_ring(&line_id, &rt.audio_ring, 400, 1200);
+            // Clear stale glyph alignment spans until the next OCR alignment pass.
+            rt.aligned_spans.clear();
+        }
+        let _ = self.inner.line_tx.send(line_event.clone());
+        self.broadcast_snapshot();
+        self.broadcast_overlay();
+
+        if let Some(uid) = work_uid {
+            let _ = self
+                .inner
+                .telemetry
+                .ingest_reading_events(vec![ReadingEventInput {
+                    event_uid: Some(line_id),
+                    work_uid: Some(uid),
+                    title: None,
+                    variant: None,
+                    category: Some(MediaCategory::Playing),
+                    subcategory: None,
+                    unit_uid: None,
+                    unit_number_label: None,
+                    raw_text: text,
+                    pages_delta: 0,
+                    media_position_ms: None,
+                    revision: 1,
+                    timestamp_ms: Some(timestamp_ms),
+                    source: Some(source.to_string()),
+                    external_line_id: None,
+                    anki_note_id: None,
+                    dedupe_consecutive: Some(true),
+                }])
+                .await;
+        }
+        line_event
+    }
+
+    pub fn get_overlay_state(&self) -> OverlayStateSnapshot {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .overlay_snapshot()
+    }
+
+    pub fn update_overlay_config(&self, patch: UpdateOverlayConfigInput) -> OverlayStateSnapshot {
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.overlay_config.apply_patch(patch);
+            if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
+                let _ = rt.pause_guard.resume_all();
+            }
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        snap
+    }
+
+    pub fn toggle_overlay(&self, visible: Option<bool>) -> OverlayStateSnapshot {
+        let now = chrono::Utc::now().timestamp_millis();
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let next = visible.unwrap_or(!rt.overlay_visible);
+            rt.overlay_visible = next;
+            if next {
+                if detect_overlay_platform().gamescope_detected {
+                    rt.gamescope_lease_until_ms = Some(now + GAMESCOPE_LEASE_MS);
+                }
+            } else {
+                rt.gamescope_lease_until_ms = None;
+                let _ = rt.pause_guard.resume_all();
+            }
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        snap
+    }
+
+    pub fn set_gamepad_mode(&self, mode: GamepadMode) -> OverlayStateSnapshot {
+        self.update_overlay_config(UpdateOverlayConfigInput {
+            gamepad_mode: Some(mode),
+            ..Default::default()
+        })
+    }
+
+    /// Computes In-Place Hook+OCR glyph alignment spans for the current line
+    /// against detected OCR screen boxes.
+    pub fn align_overlay_with_ocr(&self, lines: Vec<OcrLine>) -> OverlayStateSnapshot {
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let hook_text = rt
+                .recent_lines
+                .back()
+                .map(|l| l.text.as_str())
+                .unwrap_or("");
+            rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &lines);
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        snap
+    }
+
+    /// Lists up to `limit` most-recent entries from the 50-entry Line Snapshot Ring.
+    pub fn list_line_snapshots(&self, limit: usize) -> Vec<LineSnapshotEntry> {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .line_ring
+            .list_summaries(limit)
+    }
+
+    /// Mines a recent dialogue line (defaulting to the latest line in the 50-entry
+    /// snapshot ring) for `Shift+M` / remote mobile mining, returning attached audio
+    /// & screenshot payloads and recording a `MiningEvent` in telemetry.
+    pub async fn mine_play_line(
+        &self,
+        input: MinePlayLineInput,
+    ) -> Result<MinePlayLineResult, DbError> {
+        let entry = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let found = if let Some(ref id) = input.line_id {
+                rt.line_ring.get(id).cloned()
+            } else {
+                rt.line_ring.latest().cloned()
+            };
+            found.ok_or_else(|| {
+                DbError::NotFound("No dialogue line available in snapshot ring to mine".into())
+            })?
+        };
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let include_audio = input.include_audio.unwrap_or(true);
+        let include_screenshot = input.include_screenshot.unwrap_or(true);
+        let audio_wav_base64 = if include_audio {
+            entry.audio_wav_base64.clone()
+        } else {
+            None
+        };
+        let screenshot_data_url = if include_screenshot {
+            entry.screenshot_data_url.clone()
+        } else {
+            None
+        };
+        let has_audio = audio_wav_base64.is_some() || entry.has_audio;
+        let has_screenshot = screenshot_data_url.is_some() || entry.has_screenshot;
+
+        let expression = input
+            .expression
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let reading = input
+            .reading
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let mut telemetry_recorded = false;
+        if let Some(work_uid) = entry.work_uid.clone() {
+            let headword = expression
+                .clone()
+                .unwrap_or_else(|| entry.text.chars().take(24).collect());
+            if self
+                .inner
+                .telemetry
+                .ingest_mining(MiningEventInput {
+                    event_uid: None,
+                    work_uid: Some(work_uid),
+                    title: None,
+                    variant: None,
+                    category: Some(MediaCategory::Playing),
+                    unit_uid: None,
+                    unit_number_label: None,
+                    reading_event_uid: Some(entry.line_id.clone()),
+                    lookup_event_uid: None,
+                    anki_note_id: input.anki_note_id,
+                    headword,
+                    reading: reading.clone(),
+                    has_audio,
+                    has_screenshot,
+                    timestamp_ms: Some(now),
+                })
+                .await
+                .is_ok()
+            {
+                telemetry_recorded = true;
+            }
+        }
+
+        Ok(MinePlayLineResult {
+            line_id: entry.line_id,
+            work_uid: entry.work_uid,
+            sentence: entry.text,
+            expression,
+            reading,
+            has_audio,
+            audio_duration_ms: entry.audio_duration_ms,
+            has_screenshot,
+            audio_wav_base64,
+            screenshot_data_url,
+            telemetry_recorded,
+            mined_at_ms: now,
+        })
+    }
+
+    /// Pauses or resumes the hooked game process during dictionary lookup when
+    /// `auto_pause_on_lookup` is enabled. Always resumes when `paused == false`.
+    pub fn set_lookup_pause(&self, paused: bool) -> Result<OverlayStateSnapshot, DbError> {
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if !paused {
+                let _ = rt.pause_guard.resume_all();
+            } else if rt.overlay_config.auto_pause_on_lookup {
+                if let Some(pid) = rt.pid {
+                    rt.pause_guard
+                        .pause_pid(pid)
+                        .map_err(DbError::Validation)?;
+                }
+            }
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        Ok(snap)
+    }
+
+    pub async fn stop_hook_session(&self) -> Result<PlaySessionSnapshot, DbError> {
+        let (child_to_kill, stdin_tx, pid) = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = rt.pause_guard.resume_all();
+            let tx = rt.helper_stdin_tx.take();
+            let pid = rt.pid.take();
+            let child = rt.child.take();
+            rt.phase = PlaySessionPhase::Idle;
+            rt.status_message = None;
+            rt.last_error = None;
+            rt.aligned_spans.clear();
+            (child, tx, pid)
+        };
+        if let (Some(tx), Some(p)) = (stdin_tx, pid) {
+            let _ = tx.send(serde_json::json!({ "cmd": "detach", "pid": p }).to_string());
+            let _ = tx.send(serde_json::json!({ "cmd": "shutdown" }).to_string());
+        }
+        if let Some(mut child) = child_to_kill {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(600),
+                child.wait(),
+            )
+            .await;
+            let _ = child.start_kill();
+        }
+        self.broadcast_snapshot();
+        self.broadcast_overlay();
+        Ok(self.session_snapshot())
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop_hook_session().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::library::create_work;
+    use crate::db::models::CreateWorkInput;
+
+    #[tokio::test]
+    async fn session_tracks_threads_auto_saves_signature_and_ingests_telemetry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "SubaHibi",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+        ctrl.save_game_profile(SaveGameProfileInput {
+            work_uid: work.work.uid.clone(),
+            exe_path: Some("/games/SubaHibi.exe".into()),
+            working_dir: None,
+            launcher_kind: Some(super::super::profiles::GameLauncherKind::Wine),
+            wine_prefix: None,
+            proton_path: None,
+            steam_app_id: None,
+            launch_args: None,
+            preferred_engine: Some(HookEngineKind::Websocket),
+            saved_hook_signature: None,
+            manual_hcode: None,
+            agent_script_path: None,
+            websocket_url: Some(Some("ws://127.0.0.1:6677".into())),
+            revision_window_ms: Some(100),
+            codepage: None,
+            auto_attach: None,
+            gamescope_upscale: None,
+            locale_emulator: None,
+            ocr_region_norm: None,
+            ocr_binarize: None,
+        })
+        .await
+        .unwrap();
+
+        let shelf = ctrl.list_play_shelf(false).await.unwrap();
+        assert_eq!(shelf.len(), 1);
+        assert!(shelf[0].bound);
+
+        // LAN redaction strips host exe_path
+        let lan_shelf = ctrl.list_play_shelf(true).await.unwrap();
+        assert!(lan_shelf[0]
+            .profile
+            .as_ref()
+            .unwrap()
+            .exe_path
+            .is_empty());
+
+        let snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: Some(work.work.uid.clone()),
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(snap.phase, PlaySessionPhase::Attached);
+
+        for line in ["「おはよう」", "「今日はいい天気だね」", "「学校へ行こう」"] {
+            let ev = ctrl
+                .ingest_hook_thread_text(
+                    snap.generation,
+                    "100:abc:1234:5678",
+                    100,
+                    "BGI",
+                    "HB0@1234",
+                    0x1234,
+                    0x5678,
+                    line,
+                )
+                .await
+                .unwrap();
+            assert!(ev.is_some());
+        }
+
+        // After 3 distinct lines, HookSignature is auto-saved to profiles.json
+        let reloaded = load_profiles(dir.path());
+        let saved_sig = reloaded
+            .get(&work.work.uid)
+            .and_then(|p| p.saved_hook_signature.as_ref())
+            .expect("auto-saved signature");
+        assert_eq!(saved_sig.hookcode, "HB0@1234");
+        assert_eq!(saved_sig.ctx_low16, 0x1234);
+    }
+
+    #[tokio::test]
+    async fn auto_pick_selects_dialogue_thread_and_ocr_mode_emits_lines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+
+        // Register two candidate threads (nameplate + dialogue) under a manual session.
+        ctrl.register_thread(0, "100:name:1:1", 100, "TextOutA", "HA0@1", 1, 1);
+        ctrl.register_thread(0, "100:dlg:2:2", 100, "BGI", "HB0@2", 2, 2);
+        let _ = ctrl
+            .ingest_hook_thread_text(0, "100:name:1:1", 100, "TextOutA", "HA0@1", 1, 1, "水上由岐")
+            .await;
+        let _ = ctrl
+            .ingest_hook_thread_text(
+                0,
+                "100:dlg:2:2",
+                100,
+                "BGI",
+                "HB0@2",
+                2,
+                2,
+                "「今日は本当にいい天気だね、一緒に帰ろう。」",
+            )
+            .await;
+
+        let pick = ctrl
+            .auto_pick_thread_from_ocr(vec![
+                OcrLine {
+                    text: "水上由岐".into(),
+                    x: 80.0,
+                    y: 560.0,
+                    width: 120.0,
+                    height: 32.0,
+                    confidence: 0.95,
+                },
+                OcrLine {
+                    text: "「今日は本当にいい天気だね、一緒に帰ろう。」".into(),
+                    x: 80.0,
+                    y: 620.0,
+                    width: 720.0,
+                    height: 40.0,
+                    confidence: 0.99,
+                },
+            ])
+            .unwrap()
+            .expect("should pick dialogue thread");
+
+        assert_eq!(pick.key, "100:dlg:2:2");
+        assert!(pick.in_largest_block);
+        let snap = ctrl.session_snapshot();
+        assert_eq!(snap.selected_thread_key.as_deref(), Some("100:dlg:2:2"));
+        assert!(snap.witness_vouched_at_ms.is_some());
+
+        // Now start OCR Mode and emit an OCR observation.
+        let ocr_snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: None,
+                engine: Some(HookEngineKind::Ocr),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: None,
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: Some("hypr:0xabc".into()),
+                ocr_region_norm: None,
+                ocr_binarize: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(ocr_snap.phase, PlaySessionPhase::Attached);
+        assert!(ocr_snap.ocr_region_norm.is_some());
+        assert!(ocr_snap.ocr_binarize);
+
+        let ev = ctrl
+            .ingest_ocr_observation(vec![OcrLine {
+                text: "「夕焼けがきれいだね」".into(),
+                x: 100.0,
+                y: 640.0,
+                width: 480.0,
+                height: 36.0,
+                confidence: 0.98,
+            }])
+            .await
+            .unwrap()
+            .expect("should emit OCR line");
+        assert_eq!(ev.source, "kyaru:ocr");
+        assert_eq!(ev.text, "「夕焼けがきれいだね」");
+    }
+
+    #[tokio::test]
+    async fn overlay_alignment_snapshot_ring_and_mining_flow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "White Album 2",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+
+        let snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: Some(work.work.uid.clone()),
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+
+        let line = ctrl
+            .ingest_hook_thread_text(
+                snap.generation,
+                "ws:main",
+                0,
+                "WS",
+                "",
+                0,
+                0,
+                "届かない恋をしていても、映しだす日が来るかな。",
+            )
+            .await
+            .unwrap()
+            .expect("line emitted");
+
+        // Toggle overlay on, switch to InPlaceAligned & Lookup gamepad mode, align with OCR
+        let ov = ctrl.toggle_overlay(Some(true));
+        assert!(ov.visible);
+        assert_eq!(ov.current_line_id.as_deref(), Some(line.line_id.as_str()));
+
+        let ov = ctrl.update_overlay_config(UpdateOverlayConfigInput {
+            mode: Some(super::super::overlay::OverlayMode::InPlaceAligned),
+            gamepad_mode: Some(GamepadMode::Lookup),
+            ..Default::default()
+        });
+        assert_eq!(ov.config.mode, super::super::overlay::OverlayMode::InPlaceAligned);
+        assert_eq!(ov.config.gamepad_mode, GamepadMode::Lookup);
+
+        let ov = ctrl.align_overlay_with_ocr(vec![
+            OcrLine {
+                text: "届かない恋をしていても、".into(),
+                x: 100.0,
+                y: 600.0,
+                width: 540.0,
+                height: 36.0,
+                confidence: 0.97,
+            },
+            OcrLine {
+                text: "映しだす日が来るかな。".into(),
+                x: 100.0,
+                y: 644.0,
+                width: 500.0,
+                height: 36.0,
+                confidence: 0.96,
+            },
+        ]);
+        assert_eq!(ov.aligned_spans.len(), 2);
+
+        // Snapshot ring contains the line and mining succeeds + records telemetry
+        let snapshots = ctrl.list_line_snapshots(10);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].line_id, line.line_id);
+
+        let mined = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(line.line_id.clone()),
+                expression: Some("届く".into()),
+                reading: Some("とどく".into()),
+                anki_note_id: None,
+                include_audio: Some(true),
+                include_screenshot: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(mined.line_id, line.line_id);
+        assert_eq!(mined.expression.as_deref(), Some("届く"));
+        assert!(mined.telemetry_recorded);
+    }
+}

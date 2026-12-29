@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,6 +32,7 @@ use super::pairing::{
     is_direct_lan_request, PairPinWireReq, PairPollWireReq, PairRequestWireReq,
     PairRequestWireResp, TicketChallengeReq, TicketChallengeResp, TicketRedeemReq,
 };
+use super::play_stream::{RemotePlayInputEvent, RemotePlayWsMessage, StartRemotePlayInput};
 use super::routes::normalize_ip;
 use super::sync_host::HostSyncStore;
 use super::tls::build_server_config;
@@ -145,7 +147,7 @@ pub fn start_connect_tls_server(
                         });
                         let hyper_svc = TowerToHyperService::new(svc);
                         let _ = AutoHttpBuilder::new(TokioExecutor::new())
-                            .serve_connection(io, hyper_svc)
+                            .serve_connection_with_upgrades(io, hyper_svc)
                             .await;
                     });
                 }
@@ -197,6 +199,14 @@ fn build_connect_router(controller: ConnectController) -> Router {
             "/connect/v1/dictionary/lookup",
             post(dictionary_lookup_handler),
         )
+        // M10a: Remote Play over Kyaru Connect (WebRTC + TLS-WS fallback)
+        .route("/connect/v1/play/catalog", get(play_catalog_handler))
+        .route("/connect/v1/play/status", get(play_status_handler))
+        .route("/connect/v1/play/launch", post(play_launch_handler))
+        .route("/connect/v1/play/stop", post(play_stop_handler))
+        .route("/connect/v1/play/input", post(play_input_handler))
+        .route("/connect/v1/play/mine", post(play_mine_handler))
+        .route("/connect/v1/play/ws", get(play_ws_handler))
         .with_state(controller)
 }
 
@@ -641,5 +651,205 @@ async fn dictionary_lookup_handler(
     {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+async fn play_catalog_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    match ctrl.list_remote_play_catalog().await {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn play_status_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    (StatusCode::OK, Json(ctrl.get_remote_play_status())).into_response()
+}
+
+async fn play_launch_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    let device_id = match authenticate_request(&ctrl, &headers, peer_ip) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let input: StartRemotePlayInput = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")).into_response(),
+    };
+    let state = ctrl.start_remote_play_session(input, Some(device_id));
+    (StatusCode::OK, Json(state)).into_response()
+}
+
+async fn play_stop_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    (StatusCode::OK, Json(ctrl.stop_remote_play_session())).into_response()
+}
+
+async fn play_input_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    let bytes = match axum::body::to_bytes(req.into_body(), 32 * 1024).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let event: RemotePlayInputEvent = match serde_json::from_slice(&bytes) {
+        Ok(ev) => ev,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")).into_response(),
+    };
+    let state = ctrl.send_remote_play_input(event);
+    (StatusCode::OK, Json(state)).into_response()
+}
+
+async fn play_mine_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
+    let peer_ip = extract_peer_ip(req.extensions().get::<PeerSocketAddr>());
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    let Some(play) = ctrl.play_controller() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Host Play controller is not initialized",
+        )
+            .into_response();
+    };
+    let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let input: crate::play::MinePlayLineInput = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")).into_response(),
+    };
+    match play.mine_play_line(input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(crate::db::DbError::NotFound(m)) => (StatusCode::NOT_FOUND, m).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn play_ws_handler(
+    State(ctrl): State<ConnectController>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let peer_ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+    if let Err(resp) = authenticate_request(&ctrl, &headers, peer_ip) {
+        return resp;
+    }
+    ws.on_upgrade(move |socket| handle_play_ws_connection(ctrl, socket))
+}
+
+async fn handle_play_ws_connection(ctrl: ConnectController, mut socket: WebSocket) {
+    // Send initial status snapshot on connect.
+    if let Ok(json) = serde_json::to_string(&RemotePlayWsMessage::Status {
+        state: ctrl.get_remote_play_status(),
+    }) {
+        let _ = socket.send(Message::Text(json.into())).await;
+    }
+
+    let mut line_rx = ctrl.play_controller().map(|p| p.subscribe_lines());
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(Ok(msg)) = incoming else {
+                    break;
+                };
+                match msg {
+                    Message::Text(txt) => {
+                        if let Ok(parsed) = serde_json::from_str::<RemotePlayWsMessage>(txt.as_str()) {
+                            match parsed {
+                                RemotePlayWsMessage::Ping { ts_ms } => {
+                                    if let Ok(resp) = serde_json::to_string(&RemotePlayWsMessage::Pong { ts_ms }) {
+                                        let _ = socket.send(Message::Text(resp.into())).await;
+                                    }
+                                }
+                                RemotePlayWsMessage::FallbackToTlsWs { reason } => {
+                                    let state = ctrl.fallback_remote_play_to_tls_ws(&reason);
+                                    if let Ok(resp) = serde_json::to_string(&RemotePlayWsMessage::Status { state }) {
+                                        let _ = socket.send(Message::Text(resp.into())).await;
+                                    }
+                                }
+                                RemotePlayWsMessage::Input { event } => {
+                                    let _ = ctrl.send_remote_play_input(event);
+                                }
+                                RemotePlayWsMessage::Offer { .. }
+                                | RemotePlayWsMessage::Answer { .. }
+                                | RemotePlayWsMessage::IceCandidate { .. } => {
+                                    // Acknowledge signaling state; clients without direct ICE reachability
+                                    // automatically send FallbackToTlsWs on the same TLS port 19640.
+                                    let state = ctrl.get_remote_play_status();
+                                    if let Ok(resp) = serde_json::to_string(&RemotePlayWsMessage::Status { state }) {
+                                        let _ = socket.send(Message::Text(resp.into())).await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            line_ev = async {
+                match line_rx.as_mut() {
+                    Some(rx) => rx.recv().await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(ev) = line_ev {
+                    if let Ok(payload) = serde_json::to_string(&RemotePlayWsMessage::Line {
+                        line_id: ev.line_id,
+                        text: ev.text,
+                        source: ev.source,
+                        timestamp_ms: ev.timestamp_ms,
+                    }) {
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

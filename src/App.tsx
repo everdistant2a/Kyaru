@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BarChart3,
   BookOpen,
+  Gamepad2,
   Link2,
   Moon,
   Play,
@@ -13,6 +14,7 @@ import { BookshelfView } from "./bookshelf/BookshelfView";
 import { KyaruLogo } from "./components/KyaruLogo";
 import { HachidoriRuntimeProvider } from "./dictionary/embeddedRuntime";
 import { StatsView, type StatsTabId } from "./dashboard/StatsView";
+import { PlayView } from "./play/PlayView";
 import { initServices } from "./services";
 import type {
   AppServices,
@@ -32,7 +34,7 @@ import {
 } from "./theme/ThemeContext";
 import { WatchView } from "./watch/WatchView";
 
-type AppTab = "collection" | "watch" | "dashboard";
+type AppTab = "collection" | "watch" | "play" | "dashboard";
 
 const CONNECT_RESUME_DEBOUNCE_MS = 15_000;
 
@@ -81,6 +83,7 @@ const TABS: Array<{
 }> = [
   { id: "collection", label: "Bookshelf", shortLabel: "Library", windowLabel: "Bookshelf", icon: BookOpen },
   { id: "watch", label: "Watch", shortLabel: "Watch", windowLabel: "Watch", icon: Play },
+  { id: "play", label: "Play", shortLabel: "Play", windowLabel: "Play", icon: Gamepad2 },
   { id: "dashboard", label: "Stats", shortLabel: "Stats", windowLabel: "Stats", icon: BarChart3 },
 ];
 
@@ -648,6 +651,14 @@ function AppShell({ services }: { services: AppServices }) {
               onShelfMutated={() => setRefreshNonce((n) => n + 1)}
               onOpenMediaServerSettings={() => openSettingsAt("mediaServers")}
               onOpenJimakuSettings={() => openSettingsAt("jimaku")}
+            />
+          )}
+          {activeTab === "play" && (
+            <PlayView
+              services={services}
+              refreshNonce={refreshNonce}
+              onTitleChange={handleWindowTitle}
+              onShelfMutated={() => setRefreshNonce((n) => n + 1)}
             />
           )}
           {activeTab === "dashboard" && (

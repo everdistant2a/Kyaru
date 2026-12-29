@@ -20,6 +20,7 @@ pub mod media_assets;
 pub mod media_server;
 pub mod media_stream_server;
 pub mod nlp;
+pub mod play;
 pub mod remote_fetch;
 pub mod sync;
 pub mod telemetry;
@@ -873,10 +874,63 @@ pub fn run() {
                 }
             });
 
+            let mut play_resource_dirs = Vec::new();
+            if let Ok(res_dir) = app.path().resource_dir() {
+                play_resource_dirs.push(res_dir);
+            }
+            let play = crate::play::PlayController::new(
+                app_data_dir.clone(),
+                play_resource_dirs,
+                db.clone(),
+                telemetry.clone(),
+            );
+            app.state::<crate::connect::ConnectController>()
+                .attach_play_controller(play.clone());
+            let play_state_events = app.handle().clone();
+            let mut play_state_rx = play.subscribe_state();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_state_rx.recv().await {
+                        Ok(snap) => {
+                            let _ = play_state_events.emit("kyaru://play-session-state", &snap);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let play_line_events = app.handle().clone();
+            let mut play_line_rx = play.subscribe_lines();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_line_rx.recv().await {
+                        Ok(line) => {
+                            let _ = play_line_events.emit("kyaru://play-line", &line);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let play_overlay_events = app.handle().clone();
+            let mut play_overlay_rx = play.subscribe_overlay();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_overlay_rx.recv().await {
+                        Ok(ov) => {
+                            let _ = play_overlay_events.emit("kyaru://play-overlay-state", &ov);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+
             app.manage(http_server);
             app.manage(torrents);
             app.manage(native_video);
             app.manage(hachidori);
+            app.manage(play);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1104,12 +1158,46 @@ pub fn run() {
             commands::respond_connect_dictionary_lookup_cmd,
             commands::init_youtube_chat_cmd,
             commands::poll_youtube_chat_cmd,
+            commands::list_play_shelf_cmd,
+            commands::save_play_game_profile_cmd,
+            commands::delete_play_game_profile_cmd,
+            commands::get_play_engines_overview_cmd,
+            commands::install_play_engine_cmd,
+            commands::uninstall_play_engine_cmd,
+            commands::list_running_game_processes_cmd,
+            commands::search_play_agent_scripts_cmd,
+            commands::get_play_session_snapshot_cmd,
+            commands::start_play_hook_session_cmd,
+            commands::stop_play_hook_session_cmd,
+            commands::select_play_hook_thread_cmd,
+            commands::insert_play_manual_hcode_cmd,
+            commands::ingest_play_hook_text_cmd,
+            commands::list_play_capture_sources_cmd,
+            commands::auto_pick_play_hook_thread_cmd,
+            commands::ingest_play_ocr_observation_cmd,
+            commands::get_play_overlay_state_cmd,
+            commands::update_play_overlay_config_cmd,
+            commands::toggle_play_overlay_cmd,
+            commands::align_play_overlay_ocr_cmd,
+            commands::list_play_line_snapshots_cmd,
+            commands::mine_play_line_cmd,
+            commands::set_play_lookup_pause_cmd,
+            commands::list_remote_play_catalog_cmd,
+            commands::get_remote_play_status_cmd,
+            commands::start_remote_play_session_cmd,
+            commands::stop_remote_play_session_cmd,
+            commands::send_remote_play_input_cmd,
+            commands::fallback_remote_play_to_tls_ws_cmd,
             commands::open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Kyaru")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(play) = app_handle.try_state::<crate::play::PlayController>() {
+                    let p = play.inner().clone();
+                    tauri::async_runtime::block_on(p.shutdown());
+                }
                 if let Some(nv) = app_handle.try_state::<crate::mpv::NativeVideoController>() {
                     let win = app_handle.get_webview_window("main");
                     nv.shutdown(win.as_ref());

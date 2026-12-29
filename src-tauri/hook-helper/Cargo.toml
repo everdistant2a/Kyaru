@@ -1,0 +1,28 @@
+[package]
+name = "kyaru-hook-helper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Out-of-process Windows/Wine text-hook helper for Kyaru (JSON-lines stdio)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+strip = "symbols"
+lto = true
+codegen-units = 1

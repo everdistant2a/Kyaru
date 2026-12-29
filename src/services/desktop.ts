@@ -1251,5 +1251,153 @@ export function createDesktopServices(): AppServices {
         unlisten?.();
       };
     },
+    listPlayShelf() {
+      return invoke("list_play_shelf_cmd");
+    },
+    savePlayGameProfile(input) {
+      return invoke("save_play_game_profile_cmd", { input });
+    },
+    deletePlayGameProfile(workUid) {
+      return invoke("delete_play_game_profile_cmd", { workUid });
+    },
+    getPlayEnginesOverview() {
+      return invoke("get_play_engines_overview_cmd");
+    },
+    installPlayEngine(packageId) {
+      return invoke("install_play_engine_cmd", { packageId });
+    },
+    uninstallPlayEngine(packageId) {
+      return invoke("uninstall_play_engine_cmd", { packageId });
+    },
+    listRunningGameProcesses() {
+      return invoke("list_running_game_processes_cmd");
+    },
+    searchPlayAgentScripts(query, processHint, limit) {
+      return invoke("search_play_agent_scripts_cmd", {
+        query: query ?? null,
+        processHint: processHint ?? null,
+        limit: limit ?? null,
+      });
+    },
+    getPlaySessionSnapshot() {
+      return invoke("get_play_session_snapshot_cmd");
+    },
+    startPlayHookSession(input) {
+      return invoke("start_play_hook_session_cmd", { input });
+    },
+    stopPlayHookSession() {
+      return invoke("stop_play_hook_session_cmd");
+    },
+    selectPlayHookThread(threadKey) {
+      return invoke("select_play_hook_thread_cmd", { threadKey });
+    },
+    insertPlayManualHcode(code) {
+      return invoke("insert_play_manual_hcode_cmd", { code });
+    },
+    ingestPlayHookText(text, threadKey) {
+      return invoke("ingest_play_hook_text_cmd", {
+        text,
+        threadKey: threadKey ?? null,
+      });
+    },
+    listPlayCaptureSources() {
+      return invoke("list_play_capture_sources_cmd");
+    },
+    autoPickPlayHookThread(lines) {
+      return invoke("auto_pick_play_hook_thread_cmd", { lines });
+    },
+    ingestPlayOcrObservation(lines) {
+      return invoke("ingest_play_ocr_observation_cmd", { lines });
+    },
+    getPlayOverlayState() {
+      return invoke("get_play_overlay_state_cmd");
+    },
+    updatePlayOverlayConfig(patch) {
+      return invoke("update_play_overlay_config_cmd", { patch });
+    },
+    togglePlayOverlay(visible) {
+      return invoke("toggle_play_overlay_cmd", { visible: visible ?? null });
+    },
+    alignPlayOverlayOcr(lines) {
+      return invoke("align_play_overlay_ocr_cmd", { lines });
+    },
+    listPlayLineSnapshots(limit) {
+      return invoke("list_play_line_snapshots_cmd", { limit: limit ?? null });
+    },
+    minePlayLine(input) {
+      return invoke("mine_play_line_cmd", { input });
+    },
+    setPlayLookupPause(paused) {
+      return invoke("set_play_lookup_pause_cmd", { paused });
+    },
+    listRemotePlayCatalog() {
+      return invoke("list_remote_play_catalog_cmd");
+    },
+    getRemotePlayStatus() {
+      return invoke("get_remote_play_status_cmd");
+    },
+    startRemotePlaySession(input) {
+      return invoke("start_remote_play_session_cmd", { input });
+    },
+    stopRemotePlaySession() {
+      return invoke("stop_remote_play_session_cmd");
+    },
+    sendRemotePlayInput(event) {
+      return invoke("send_remote_play_input_cmd", { event });
+    },
+    fallbackRemotePlayToTlsWs(reason) {
+      return invoke("fallback_remote_play_to_tls_ws_cmd", { reason });
+    },
+    subscribePlaySession(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").PlaySessionSnapshot>(
+        "kyaru://play-session-state",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayLines(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").PlayLineEvent>(
+        "kyaru://play-line",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayOverlay(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").OverlayStateSnapshot>(
+        "kyaru://play-overlay-state",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
   };
 }
