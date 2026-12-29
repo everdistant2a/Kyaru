@@ -70,8 +70,36 @@ pub struct TelemetryConfig {
 fn default_rollover_hour() -> u8 {
     4
 }
+fn detect_system_timezone_id() -> Option<String> {
+    if let Ok(tz) = std::env::var("TZ") {
+        let trimmed = tz.trim().trim_start_matches(':');
+        if trimmed.parse::<chrono_tz::Tz>().is_ok() {
+            return Some(trimmed.to_string());
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/timezone") {
+            let trimmed = raw.trim();
+            if trimmed.parse::<chrono_tz::Tz>().is_ok() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Ok(link) = std::fs::read_link("/etc/localtime") {
+            let s = link.to_string_lossy();
+            if let Some(pos) = s.find("zoneinfo/") {
+                let candidate = s[pos + "zoneinfo/".len()..].trim();
+                if candidate.parse::<chrono_tz::Tz>().is_ok() {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn default_timezone_id() -> String {
-    "UTC".to_string()
+    detect_system_timezone_id().unwrap_or_else(|| "UTC".to_string())
 }
 fn default_session_gap() -> f64 {
     1800.0

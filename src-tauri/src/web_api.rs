@@ -1823,6 +1823,7 @@ async fn create_manual_session(
             log_manual_session(conn, &device_id, input)
         })
         .await?;
+    state.telemetry.broadcast_live_snapshot().await;
     if stale_date.is_some() {
         let db_bg = state.db.clone();
         tokio::spawn(async move {
@@ -1842,6 +1843,7 @@ async fn delete_session_handler(
         .write(DbPriority::High, move |conn| delete_session(conn, &uid_for_db))
         .await?;
     state.telemetry.notify_session_deleted(&uid);
+    state.telemetry.broadcast_live_snapshot().await;
     if stale_date.is_some() {
         let db_bg = state.db.clone();
         tokio::spawn(async move {

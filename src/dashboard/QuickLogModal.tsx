@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Loader2, X } from "lucide-react";
 import type {
   AppServices,
@@ -36,7 +36,9 @@ export function QuickLogModal({
     defaultWork?.category ?? "Reading",
   );
   const [precision, setPrecision] = useState<DatePrecision>("day");
-  const [date, setDate] = useState(defaultDate || todayIsoDate());
+  const [logicalToday, setLogicalToday] = useState(() => defaultDate || todayIsoDate());
+  const [date, setDate] = useState(() => defaultDate || todayIsoDate());
+  const dateTouchedRef = useRef(Boolean(defaultDate));
   const [hours, setHours] = useState("0");
   const [minutes, setMinutes] = useState("30");
   const [chars, setChars] = useState("0");
@@ -45,6 +47,24 @@ export function QuickLogModal({
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultDate || typeof services.getLiveStats !== "function") return;
+    let cancelled = false;
+    void services
+      .getLiveStats()
+      .then((snap) => {
+        if (cancelled || !snap?.logicalDate) return;
+        setLogicalToday(snap.logicalDate);
+        if (!dateTouchedRef.current) {
+          setDate(snap.logicalDate);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [defaultDate, services]);
 
   useEffect(() => {
     if (!workUid) {
@@ -230,9 +250,9 @@ export function QuickLogModal({
                 onChange={(e) => {
                   const p = e.target.value as DatePrecision;
                   setPrecision(p);
-                  if (p === "month") setDate(todayIsoDate().slice(0, 7));
-                  else if (p === "year") setDate(todayIsoDate().slice(0, 4));
-                  else setDate(todayIsoDate());
+                  if (p === "month") setDate(logicalToday.slice(0, 7));
+                  else if (p === "year") setDate(logicalToday.slice(0, 4));
+                  else setDate(logicalToday);
                 }}
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-2 text-sm text-[var(--text-primary)]"
               >
@@ -249,7 +269,10 @@ export function QuickLogModal({
               <input
                 type={precision === "day" ? "date" : "text"}
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  dateTouchedRef.current = true;
+                  setDate(e.target.value);
+                }}
                 placeholder={precision === "month" ? "YYYY-MM" : "YYYY"}
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-2 text-sm text-[var(--text-primary)]"
               />

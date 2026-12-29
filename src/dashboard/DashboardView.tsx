@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, Flame, Loader2, Radio } from "lucide-react";
 import type {
   AppServices,
@@ -68,16 +68,21 @@ export function DashboardView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const activeFilter: DashboardFilterRequest | undefined =
+    categoryFilter !== "All" || subcategoryFilter.trim()
+      ? {
+          category: categoryFilter === "All" ? null : categoryFilter,
+          subcategory: subcategoryFilter.trim() || null,
+        }
+      : undefined;
+  const isFiltered = Boolean(activeFilter);
+  const activeFilterRef = useRef<DashboardFilterRequest | undefined>(activeFilter);
+  activeFilterRef.current = activeFilter;
+
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const filter: DashboardFilterRequest | undefined =
-        categoryFilter !== "All" || subcategoryFilter.trim()
-          ? {
-              category: categoryFilter === "All" ? null : categoryFilter,
-              subcategory: subcategoryFilter.trim() || null,
-            }
-          : undefined;
+      const filter = activeFilterRef.current;
       const [snap, liveSnap, libSnap, goalsList] = await Promise.all([
         services.getDashboardSnapshot(filter),
         services.getLiveStats(),
@@ -133,7 +138,7 @@ export function DashboardView({
         if (now - lastRefreshMs >= 3000) {
           lastRefreshMs = now;
           void services
-            .getDashboardSnapshot()
+            .getDashboardSnapshot(activeFilterRef.current)
             .then((snap) => {
               if (active) setSnapshot(snap);
             })
@@ -173,22 +178,23 @@ export function DashboardView({
   }
 
   const today = snapshot?.today;
-  const todayImmersion =
-    live && today && live.logicalDate === today.logicalDate
-      ? Math.max(today.totalImmersionSeconds, live.todayTotalImmersionSeconds)
-      : (today?.totalImmersionSeconds ?? 0);
-  const todayChars =
-    live && today && live.logicalDate === today.logicalDate
-      ? Math.max(today.totalCharacters, live.todayTotalCharacters)
-      : (today?.totalCharacters ?? 0);
-  const todayMined =
-    live && today && live.logicalDate === today.logicalDate
-      ? Math.max(today.cardsMined, live.todayCardsMined)
-      : (today?.cardsMined ?? 0);
-  const todayLookups =
-    live && today && live.logicalDate === today.logicalDate
-      ? Math.max(today.lookupsCount, live.todayLookupsCount)
-      : (today?.lookupsCount ?? 0);
+  const useLiveToday =
+    !isFiltered &&
+    Boolean(live?.activeSessionUid) &&
+    Boolean(today) &&
+    live?.logicalDate === today?.logicalDate;
+  const todayImmersion = useLiveToday && live
+    ? live.todayTotalImmersionSeconds
+    : (today?.totalImmersionSeconds ?? 0);
+  const todayChars = useLiveToday && live
+    ? live.todayTotalCharacters
+    : (today?.totalCharacters ?? 0);
+  const todayMined = useLiveToday && live
+    ? live.todayCardsMined
+    : (today?.cardsMined ?? 0);
+  const todayLookups = useLiveToday && live
+    ? live.todayLookupsCount
+    : (today?.lookupsCount ?? 0);
 
   const canJumpToActiveWork = Boolean(
     live?.activeSessionUid && live?.activeWorkUid && onJumpToActiveWork,

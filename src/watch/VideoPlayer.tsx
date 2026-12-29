@@ -1136,15 +1136,16 @@ export function VideoPlayer({
     workUid,
   ]);
 
-  // Clock-paced Watching heartbeat every 15s while playing, with partial flush on pause/unmount
+  // Clock-paced Watching heartbeat every 15s while actively playing (excluding buffering
+  // and hidden/minimized windows), with partial flush on pause, buffering, hide, or unmount.
   useEffect(() => {
-    if (!isPlaying) {
+    if (!isPlaying || pausedForCache) {
       lastHeartbeatAtRef.current = null;
       return;
     }
-    lastHeartbeatAtRef.current = Date.now();
+    lastHeartbeatAtRef.current = document.hidden ? null : Date.now();
     const sendHeartbeat = (elapsedMs: number) => {
-      if (document.hidden || elapsedMs < 1_000) return;
+      if (elapsedMs < 1_000) return;
       const wallDeltaMs = Math.min(30_000, Math.round(elapsedMs));
       void services
         .ingestHeartbeat({
@@ -1161,7 +1162,24 @@ export function VideoPlayer({
         .catch(() => {});
     };
 
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (lastHeartbeatAtRef.current != null) {
+          const elapsed = Date.now() - lastHeartbeatAtRef.current;
+          lastHeartbeatAtRef.current = null;
+          sendHeartbeat(elapsed);
+        }
+      } else {
+        lastHeartbeatAtRef.current = Date.now();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     const interval = window.setInterval(() => {
+      if (document.hidden) {
+        lastHeartbeatAtRef.current = null;
+        return;
+      }
       const now = Date.now();
       const prev = lastHeartbeatAtRef.current ?? now - 15_000;
       lastHeartbeatAtRef.current = now;
@@ -1169,15 +1187,19 @@ export function VideoPlayer({
     }, 15_000);
 
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearInterval(interval);
-      if (lastHeartbeatAtRef.current != null) {
+      if (!document.hidden && lastHeartbeatAtRef.current != null) {
         const elapsed = Date.now() - lastHeartbeatAtRef.current;
         lastHeartbeatAtRef.current = null;
         sendHeartbeat(elapsed);
+      } else {
+        lastHeartbeatAtRef.current = null;
       }
     };
   }, [
     isPlaying,
+    pausedForCache,
     playbackRate,
     services,
     unit.uid,
@@ -1185,7 +1207,25 @@ export function VideoPlayer({
     workUid,
   ]);
 
+  // Close any active lookup_open break if the Watch window is hidden/minimized while
+  // a dictionary popup is left open so idle hidden time is never credited as lookup_seconds.
+  useEffect(() => {
+    if (!lookupContext) return;
+    const onVisibilityChange = () => {
+      if (document.hidden && typeof services.ingestBreakEvent === "function") {
+        void services
+          .ingestBreakEvent({ kind: "window_unfocus", workUid })
+          .catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [lookupContext, services, workUid]);
+
   const togglePlayPause = useCallback(() => {
+    const pausing = isPlayingRef.current;
     holdSetRef.current.markManualToggle();
     if (holdSetRef.current.has("cue_end_pause")) {
       holdSetRef.current.release("cue_end_pause", {
@@ -1193,8 +1233,11 @@ export function VideoPlayer({
       });
     }
     setUpNextCountdown(null);
+    if (pausing && typeof services.ingestBreakEvent === "function") {
+      void services.ingestBreakEvent({ kind: "pause", workUid }).catch(() => {});
+    }
     engineTogglePlayPause();
-  }, [engineTogglePlayPause]);
+  }, [engineTogglePlayPause, services, workUid]);
 
   const handleSetVolume = useCallback(
     (vol: number) => {

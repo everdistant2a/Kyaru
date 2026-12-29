@@ -291,6 +291,12 @@ impl TelemetryRuntime {
             .await
     }
 
+    pub async fn broadcast_live_snapshot(&self) {
+        if let Ok(snap) = self.get_live_stats().await {
+            let _ = self.tx.send(snap);
+        }
+    }
+
     pub async fn ingest_reading_events(
         &self,
         events: Vec<ReadingEventInput>,

@@ -455,6 +455,7 @@ pub async fn get_live_stats_cmd(
 #[tauri::command]
 pub async fn log_manual_session_cmd(
     db: State<'_, DbHandle>,
+    telemetry: State<'_, TelemetryRuntime>,
     input: ManualSessionInput,
 ) -> Result<SessionSummary, DbError> {
     let device_id = db.device_id().to_string();
@@ -463,6 +464,7 @@ pub async fn log_manual_session_cmd(
             log_manual_session(conn, &device_id, input)
         })
         .await?;
+    telemetry.broadcast_live_snapshot().await;
     if stale_date.is_some() {
         let db_bg = db.inner().clone();
         tokio::spawn(async move {
@@ -483,6 +485,7 @@ pub async fn delete_session_cmd(
         .write(DbPriority::High, move |conn| delete_session(conn, &uid_for_db))
         .await?;
     telemetry.notify_session_deleted(&session_uid);
+    telemetry.broadcast_live_snapshot().await;
     if stale_date.is_some() {
         let db_bg = db.inner().clone();
         tokio::spawn(async move {

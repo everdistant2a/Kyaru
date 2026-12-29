@@ -816,17 +816,27 @@ pub fn update_work(
     let extra_json = normalize_and_serialize_extra_data(&input.extra_data)?;
 
     let tx = conn.transaction()?;
-    let (work_id, current_updated_at, cur_series_uid, cur_series_order, cur_series_label): (
-        i64,
-        i64,
-        Option<String>,
-        Option<f64>,
-        String,
-    ) = tx
+    let (
+        work_id,
+        current_updated_at,
+        cur_category,
+        cur_series_uid,
+        cur_series_order,
+        cur_series_label,
+    ): (i64, i64, String, Option<String>, Option<f64>, String) = tx
         .query_row(
-            "SELECT id, updated_at, series_uid, series_order, series_label FROM works WHERE uid = ?1",
+            "SELECT id, updated_at, category, series_uid, series_order, series_label FROM works WHERE uid = ?1",
             params![input.uid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?
         .ok_or_else(|| DbError::NotFound(format!("Work {} not found", input.uid)))?;
@@ -925,6 +935,21 @@ pub fn update_work(
             &format!("Work with title '{title}' and variant '{variant}' already exists"),
         )
     })?;
+
+    if cur_category != input.category.as_str() {
+        tx.execute(
+            "UPDATE sessions
+             SET category = ?2, updated_at = ?3, updated_by_device_id = ?4
+             WHERE work_id = ?1 AND category = ?5",
+            params![
+                work_id,
+                input.category.as_str(),
+                now,
+                device_id,
+                cur_category,
+            ],
+        )?;
+    }
 
     if let Some(tag_ids) = resolved_tags {
         replace_work_tags_tx(&tx, work_id, &tag_ids, now)?;
