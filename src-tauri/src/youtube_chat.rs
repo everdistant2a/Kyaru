@@ -15,6 +15,7 @@ use crate::db::error::DbError;
 use crate::remote_fetch::{fetch_public_bytes, FetchMethod, MAX_TEXT_BYTES};
 
 const DEFAULT_CLIENT_VERSION: &str = "2.20260101.00.00";
+const YOUTUBE_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 const MIN_POLL_TIMEOUT_MS: u64 = 1_500;
 const MAX_POLL_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_POLL_TIMEOUT_MS: u64 = 4_000;
@@ -63,6 +64,8 @@ pub struct YoutubeChatSession {
     pub video_id: String,
     pub api_key: String,
     pub client_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor_data: Option<String>,
     pub is_replay: bool,
     pub continuation: Option<String>,
     pub available: bool,
@@ -76,6 +79,8 @@ pub struct PollYoutubeChatInput {
     pub api_key: String,
     pub client_version: String,
     pub continuation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor_data: Option<String>,
     #[serde(default)]
     pub is_replay: bool,
     #[serde(default)]
@@ -215,18 +220,21 @@ fn normalize_web_client_version(raw: Option<String>) -> String {
     }
 }
 
-/// Parses `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, and initial live-chat
-/// or replay continuation token from a YouTube watch page HTML document.
+/// Parses `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, `VISITOR_DATA`, and
+/// initial live-chat or replay continuation token from a YouTube watch page HTML document.
 pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatSession {
     let api_key = extract_quoted_json_field(html, "INNERTUBE_API_KEY").unwrap_or_default();
     let client_version =
         normalize_web_client_version(extract_quoted_json_field(html, "INNERTUBE_CLIENT_VERSION"));
+    let visitor_data = extract_quoted_json_field(html, "VISITOR_DATA")
+        .or_else(|| extract_quoted_json_field(html, "visitorData"));
 
     if api_key.is_empty() {
         return YoutubeChatSession {
             video_id: video_id.to_string(),
             api_key,
             client_version,
+            visitor_data,
             is_replay: false,
             continuation: None,
             available: false,
@@ -241,6 +249,7 @@ pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatS
             video_id: video_id.to_string(),
             api_key,
             client_version,
+            visitor_data,
             is_replay: false,
             continuation: None,
             available: false,
@@ -259,6 +268,7 @@ pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatS
             video_id: video_id.to_string(),
             api_key,
             client_version,
+            visitor_data,
             is_replay: false,
             continuation: None,
             available: false,
@@ -281,8 +291,9 @@ pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatS
         .unwrap_or(has_replay_continuation)
         || has_replay_continuation;
 
-    // Prefer "Live chat" (all messages) subMenuItem when present; fall back to
-    // the renderer's default `continuations[0]`.
+    // Prefer `liveChatRenderer.continuations[0]` (reload/replay token) which is
+    // accepted by `get_live_chat` / `get_live_chat_replay`; `subMenuItems[1]`
+    // from the initial watch page is rejected by InnerTube with HTTP 400.
     let continuation = extract_initial_continuation(renderer);
     let available = continuation.is_some();
 
@@ -290,6 +301,7 @@ pub fn parse_watch_page_chat_session(video_id: &str, html: &str) -> YoutubeChatS
         video_id: video_id.to_string(),
         api_key,
         client_version,
+        visitor_data,
         is_replay,
         continuation,
         available,
@@ -327,30 +339,9 @@ fn find_key_recursive<'a>(value: &'a Value, target: &str) -> Option<&'a Value> {
 }
 
 fn extract_initial_continuation(renderer: &Value) -> Option<String> {
-    // 1. Check header viewSelector subMenuItems (prefer "Live chat" / index 1 if available)
-    if let Some(items) = renderer
-        .pointer("/header/liveChatHeaderRenderer/viewSelector/sortFilterSubMenuRenderer/subMenuItems")
-        .and_then(Value::as_array)
-    {
-        // Prefer an item explicitly mentioning "Live chat" / "チャット" (non-top) or index 1, else 0.
-        fn extract_item_token(item: &Value) -> Option<&str> {
-            item.pointer("/continuation/reloadContinuationData/continuation")
-                .or_else(|| {
-                    item.pointer("/continuation/liveChatReplayContinuationData/continuation")
-                })
-                .and_then(Value::as_str)
-        }
-        let preferred = items
-            .iter()
-            .skip(1)
-            .find_map(extract_item_token)
-            .or_else(|| items.first().and_then(extract_item_token));
-        if let Some(token) = preferred.filter(|t| !t.trim().is_empty()) {
-            return Some(token.to_string());
-        }
-    }
-
-    // 2. Fall back to `continuations[0].reloadContinuationData.continuation`
+    // 1. Prefer `liveChatRenderer.continuations` first: InnerTube's `get_live_chat`
+    // accepts `continuations[0].reloadContinuationData.continuation` (200 OK),
+    // whereas `subMenuItems[1]` from the initial watch page can return 400 INVALID_ARGUMENT.
     if let Some(conts) = renderer.get("continuations").and_then(Value::as_array) {
         for c in conts {
             if let Some(token) = c
@@ -363,6 +354,27 @@ fn extract_initial_continuation(renderer: &Value) -> Option<String> {
             {
                 return Some(token.to_string());
             }
+        }
+    }
+
+    // 2. Fall back to header viewSelector subMenuItems (prefer index 0, then later items).
+    if let Some(items) = renderer
+        .pointer("/header/liveChatHeaderRenderer/viewSelector/sortFilterSubMenuRenderer/subMenuItems")
+        .and_then(Value::as_array)
+    {
+        fn extract_item_token(item: &Value) -> Option<&str> {
+            item.pointer("/continuation/reloadContinuationData/continuation")
+                .or_else(|| {
+                    item.pointer("/continuation/liveChatReplayContinuationData/continuation")
+                })
+                .and_then(Value::as_str)
+        }
+        let fallback = items
+            .first()
+            .and_then(extract_item_token)
+            .or_else(|| items.iter().skip(1).find_map(extract_item_token));
+        if let Some(token) = fallback.filter(|t| !t.trim().is_empty()) {
+            return Some(token.to_string());
         }
     }
     None
@@ -638,7 +650,11 @@ pub async fn init_youtube_chat(raw_url_or_id: &str) -> Result<YoutubeChatSession
     })?;
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}&hl=ja");
     let mut headers = HashMap::new();
-    headers.insert("Accept-Language".to_string(), "ja,en-US;q=0.9,en;q=0.8".to_string());
+    headers.insert("User-Agent".to_string(), YOUTUBE_USER_AGENT.to_string());
+    headers.insert(
+        "Accept-Language".to_string(),
+        "ja,en-US;q=0.9,en;q=0.8".to_string(),
+    );
     let bytes = fetch_public_bytes(
         &watch_url,
         FetchMethod::Get,
@@ -656,16 +672,22 @@ pub async fn init_youtube_chat(raw_url_or_id: &str) -> Result<YoutubeChatSession
 fn build_poll_payload(
     client_version: &str,
     continuation: &str,
+    visitor_data: Option<&str>,
     include_player_offset_ms: Option<i64>,
 ) -> Value {
+    let mut client = serde_json::json!({
+        "clientName": "WEB",
+        "clientVersion": client_version,
+        "hl": "ja",
+        "gl": "JP"
+    });
+    if let Some(vd) = visitor_data.map(str::trim).filter(|s| !s.is_empty()) {
+        client["visitorData"] = Value::String(vd.to_string());
+    }
+
     let mut payload = serde_json::json!({
         "context": {
-            "client": {
-                "clientName": "WEB",
-                "clientVersion": client_version,
-                "hl": "ja",
-                "gl": "JP"
-            }
+            "client": client
         },
         "continuation": continuation
     });
@@ -706,8 +728,14 @@ pub async fn poll_youtube_chat(
     let client_version = normalize_web_client_version(
         (!input.client_version.trim().is_empty()).then(|| input.client_version.trim().to_string()),
     );
+    let visitor_data = input
+        .visitor_data
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let mut headers = HashMap::new();
+    headers.insert("User-Agent".to_string(), YOUTUBE_USER_AGENT.to_string());
     headers.insert("Content-Type".to_string(), "application/json".to_string());
     headers.insert("Origin".to_string(), "https://www.youtube.com".to_string());
     headers.insert("Referer".to_string(), "https://www.youtube.com/".to_string());
@@ -720,6 +748,9 @@ pub async fn poll_youtube_chat(
         "X-YouTube-Client-Version".to_string(),
         client_version.clone(),
     );
+    if let Some(vd) = visitor_data {
+        headers.insert("X-Goog-Visitor-Id".to_string(), vd.to_string());
+    }
 
     // Build ordered fallback attempts so HTTP 400 INVALID_ARGUMENT caused by
     // `currentPlayerState.playerOffsetMs` on reload tokens or live/replay endpoint
@@ -744,7 +775,12 @@ pub async fn poll_youtube_chat(
             "get_live_chat"
         };
         let url = format!("https://www.youtube.com/youtubei/v1/live_chat/{endpoint}?key={api_key}");
-        let payload = build_poll_payload(&client_version, continuation, attempt_offset);
+        let payload = build_poll_payload(
+            &client_version,
+            continuation,
+            visitor_data,
+            attempt_offset,
+        );
 
         match fetch_public_bytes(
             &url,
@@ -805,14 +841,26 @@ mod tests {
     #[test]
     fn parses_watch_page_for_live_and_replay_chat_sessions() {
         let html = r#"
-            <script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaSyTestKey123","INNERTUBE_CLIENT_VERSION":"2.20260101.00.00"});</script>
+            <script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaSyTestKey123","INNERTUBE_CLIENT_VERSION":"2.20260101.00.00","VISITOR_DATA":"CgtTESTVISITOR"});</script>
             <script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"conversationBar":{"liveChatRenderer":{"isReplay":true,"continuations":[{"reloadContinuationData":{"continuation":"CONT_DEFAULT"}}],"header":{"liveChatHeaderRenderer":{"viewSelector":{"sortFilterSubMenuRenderer":{"subMenuItems":[{"continuation":{"reloadContinuationData":{"continuation":"CONT_TOP"}}},{"continuation":{"reloadContinuationData":{"continuation":"CONT_ALL"}}}]}}}}}}}}};</script>
         "#;
         let session = parse_watch_page_chat_session("dQw4w9WgXcQ", html);
         assert!(session.available);
         assert!(session.is_replay);
         assert_eq!(session.api_key, "AIzaSyTestKey123");
-        assert_eq!(session.continuation.as_deref(), Some("CONT_ALL"));
+        assert_eq!(session.visitor_data.as_deref(), Some("CgtTESTVISITOR"));
+        // `continuations[0]` must take precedence over `subMenuItems[1]` which
+        // InnerTube rejects with HTTP 400 INVALID_ARGUMENT on initial polls.
+        assert_eq!(session.continuation.as_deref(), Some("CONT_DEFAULT"));
+
+        // Falls back to subMenuItems[0] when `continuations` is absent.
+        let fallback_html = r#"
+            <script>ytcfg.set({"INNERTUBE_API_KEY":"AIzaSyTestKey123","INNERTUBE_CLIENT_VERSION":"2.20260101.00.00"});</script>
+            <script>var ytInitialData = {"contents":{"twoColumnWatchNextResults":{"conversationBar":{"liveChatRenderer":{"header":{"liveChatHeaderRenderer":{"viewSelector":{"sortFilterSubMenuRenderer":{"subMenuItems":[{"continuation":{"reloadContinuationData":{"continuation":"CONT_TOP"}}},{"continuation":{"reloadContinuationData":{"continuation":"CONT_ALL"}}}]}}}}}}}}};</script>
+        "#;
+        let fallback_session = parse_watch_page_chat_session("dQw4w9WgXcQ", fallback_html);
+        assert_eq!(fallback_session.continuation.as_deref(), Some("CONT_TOP"));
+        assert_eq!(fallback_session.visitor_data, None);
     }
 
     #[test]
@@ -905,11 +953,25 @@ mod tests {
             "2.20261228.01.00"
         );
 
-        let no_offset = build_poll_payload("2.20261228.01.00", "CONT_1", None);
+        let no_offset = build_poll_payload("2.20261228.01.00", "CONT_1", None, None);
         assert!(no_offset.get("currentPlayerState").is_none());
-        let with_offset = build_poll_payload("2.20261228.01.00", "CONT_1", Some(12_345));
+        assert!(no_offset.pointer("/context/client/visitorData").is_none());
+        let with_offset = build_poll_payload(
+            "2.20261228.01.00",
+            "CONT_1",
+            Some("CgtVISITOR"),
+            Some(12_345),
+        );
         assert_eq!(
-            with_offset.pointer("/currentPlayerState/playerOffsetMs").and_then(Value::as_str),
+            with_offset
+                .pointer("/context/client/visitorData")
+                .and_then(Value::as_str),
+            Some("CgtVISITOR")
+        );
+        assert_eq!(
+            with_offset
+                .pointer("/currentPlayerState/playerOffsetMs")
+                .and_then(Value::as_str),
             Some("12345")
         );
 

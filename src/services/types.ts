@@ -2733,6 +2733,7 @@ export interface YoutubeChatSession {
   videoId: string;
   apiKey: string;
   clientVersion: string;
+  visitorData?: string | null;
   isReplay: boolean;
   continuation: string | null;
   available: boolean;
@@ -2743,6 +2744,7 @@ export interface PollYoutubeChatInput {
   apiKey: string;
   clientVersion: string;
   continuation: string;
+  visitorData?: string | null;
   isReplay?: boolean;
   playerOffsetMs?: number | null;
 }

@@ -751,6 +751,18 @@ impl NativeVideoController {
             ("idle", "yes"),
             ("audio-display", "no"),
             ("volume-max", "150"),
+            // Network streaming & cache resilience (prevents YouTube CDN micro-stutters
+            // and silently recovers dropped HTTP/HLS connections).
+            ("cache", "yes"),
+            ("demuxer-max-bytes", "150MiB"),
+            ("demuxer-max-back-bytes", "50MiB"),
+            ("demuxer-readahead-secs", "60"),
+            ("cache-pause-wait", "3"),
+            ("network-timeout", "15"),
+            (
+                "stream-lavf-o",
+                "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
+            ),
         ];
         for (k, v) in options {
             let kc = CString::new(k).unwrap();
@@ -1001,9 +1013,12 @@ impl NativeVideoController {
             expected_generation,
             None,
             None,
+            None,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn load_source_with_referer(
         &self,
         unit_uid: &str,
@@ -1012,6 +1027,8 @@ impl NativeVideoController {
         expected_generation: Option<u64>,
         referer_url: Option<&str>,
         audio_url: Option<&str>,
+        user_agent: Option<&str>,
+        extra_headers: Option<&std::collections::HashMap<String, String>>,
     ) -> Result<NativeVideoLoadResult, DbError> {
         if let Some(expected) = expected_generation {
             if !self.inner.surface.is_mounted()
@@ -1040,14 +1057,40 @@ impl NativeVideoController {
             st.chapters.clear();
             st.error = None;
         }
-        // Preserve YouTube Referer header so po5/mpv_sponsorblock can extract the video ID
-        // even when Kyaru resolves a YouTube URL via yt-dlp into a direct stream URL.
-        if let Some(ref_url) = referer_url.map(str::trim).filter(|s| !s.is_empty()) {
-            let header_val = format!("Referer:{ref_url}");
-            let _ = self.set_prop_string(&inst.lib, inst.handle, "http-header-fields", &header_val);
+        // Apply yt-dlp's matched User-Agent so googlevideo.com doesn't throttle
+        // connections due to client/UA mismatch, or clear it for non-YouTube sources.
+        if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", ua);
         } else {
-            let _ = self.set_prop_string(&inst.lib, inst.handle, "http-header-fields", "");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "");
         }
+        // Preserve YouTube Referer (for po5/mpv_sponsorblock) + any extra yt-dlp
+        // HTTP headers as a string list so values containing commas aren't split.
+        let mut header_fields: Vec<String> = Vec::new();
+        if let Some(ref_url) = referer_url.map(str::trim).filter(|s| !s.is_empty()) {
+            header_fields.push(format!("Referer: {ref_url}"));
+        }
+        if let Some(headers) = extra_headers {
+            for (k, v) in headers {
+                let key = k.trim();
+                let val = v.trim();
+                if key.is_empty()
+                    || val.is_empty()
+                    || key.eq_ignore_ascii_case("user-agent")
+                    || key.eq_ignore_ascii_case("referer")
+                {
+                    continue;
+                }
+                header_fields.push(format!("{key}: {val}"));
+            }
+        }
+        let header_refs: Vec<&str> = header_fields.iter().map(String::as_str).collect();
+        let _ = self.set_prop_string_list(
+            &inst.lib,
+            inst.handle,
+            "http-header-fields",
+            &header_refs,
+        );
         // Attach separate DASH audio stream when present (e.g. YouTube 1080p/1440p/4K),
         // or clear previous audio-files so switching to muxed/local sources does not leak audio.
         if let Some(aurl) = audio_url.map(str::trim).filter(|s| !s.is_empty()) {

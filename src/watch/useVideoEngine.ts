@@ -218,9 +218,11 @@ export function useVideoEngine({
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
   const videoEnabledRef = useRef(videoEnabled);
+  const isLiveRef = useRef(isLive);
   volumeRef.current = volume;
   mutedRef.current = muted;
   videoEnabledRef.current = videoEnabled;
+  isLiveRef.current = isLive;
 
   const initialPlaybackRef = useRef<MediaPlaybackProgress | null>(initialPlayback);
   const latestAudioTrackRef = useRef<string | null>(initialPlayback?.audioTrack ?? null);
@@ -448,7 +450,7 @@ export function useVideoEngine({
             })
             .catch(() => {});
         }
-        if (initPlayback && initPlayback.positionSeconds > 1) {
+        if (!isLiveRef.current && initPlayback && initPlayback.positionSeconds > 1) {
           void services
             .nativeVideoCommand({
               type: "seek",
@@ -527,6 +529,7 @@ export function useVideoEngine({
           const loaded = await services.nativeVideoLoad(unitUid);
           if (!active) return;
           setIsTorrentStream(loaded.isTorrentStream);
+          isLiveRef.current = Boolean(loaded.isLive);
           setIsLive(Boolean(loaded.isLive));
           setLiveStatus(loaded.liveStatus ?? null);
           setYoutubeVideoId(loaded.youtubeVideoId ?? null);

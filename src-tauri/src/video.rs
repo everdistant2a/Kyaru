@@ -3059,6 +3059,8 @@ pub async fn inspect_youtube_url(raw_url: &str) -> Result<YoutubeInspectResult, 
 pub struct ResolvedYoutubeStream {
     pub stream_url: String,
     pub audio_url: Option<String>,
+    pub user_agent: Option<String>,
+    pub http_headers: HashMap<String, String>,
     pub is_live: bool,
     pub live_status: Option<String>,
     pub video_id: Option<String>,
@@ -3076,6 +3078,7 @@ struct YoutubeFormatEntry {
     protocol: Option<String>,
     tbr: f64,
     abr: f64,
+    http_headers: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -3085,15 +3088,26 @@ struct YoutubeFormatCatalog {
     live_status: Option<String>,
     formats: Vec<YoutubeFormatEntry>,
     fallback_url: Option<String>,
+    fallback_headers: HashMap<String, String>,
     fetched_at: std::time::Instant,
 }
 
 const YOUTUBE_CATALOG_CACHE_TTL_SECS: u64 = 20 * 60;
+const YOUTUBE_LIVE_CATALOG_CACHE_TTL_SECS: u64 = 60;
+const DEFAULT_AUTO_YOUTUBE_MAX_HEIGHT: u32 = 1080;
 
 fn youtube_catalog_cache() -> &'static std::sync::Mutex<HashMap<String, YoutubeFormatCatalog>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, YoutubeFormatCatalog>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn catalog_cache_ttl_secs(entry: &YoutubeFormatCatalog) -> u64 {
+    if entry.is_live {
+        YOUTUBE_LIVE_CATALOG_CACHE_TTL_SECS
+    } else {
+        YOUTUBE_CATALOG_CACHE_TTL_SECS
+    }
 }
 
 fn is_valid_codec(codec: Option<&str>) -> bool {
@@ -3105,6 +3119,52 @@ fn is_playable_protocol(protocol: Option<&str>) -> bool {
         return true;
     };
     !p.eq_ignore_ascii_case("mhtml")
+}
+
+/// Prefer hardware-decodable codecs (H.264 `avc1` / VP9 `vp09`/`vp9`) over
+/// software-heavy AV1 (`av01`) at the same resolution so mid-range GPUs don't
+/// stall on AV1 decode and trigger cache rebuffering.
+fn video_codec_tier(vcodec: Option<&str>) -> u8 {
+    let Some(raw) = vcodec.map(str::trim) else {
+        return 1;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("avc") || lower.starts_with("h264") {
+        3
+    } else if lower.starts_with("vp9") || lower.starts_with("vp09") || lower.starts_with("vp8") {
+        2
+    } else if lower.starts_with("av01") || lower.starts_with("av1") {
+        0
+    } else {
+        1
+    }
+}
+
+fn extract_http_headers(obj: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(map) = obj.get("http_headers").and_then(|v| v.as_object()) {
+        for (k, v) in map {
+            if let Some(val) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                out.insert(k.trim().to_string(), val.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn split_user_agent_and_headers(
+    raw: &HashMap<String, String>,
+) -> (Option<String>, HashMap<String, String>) {
+    let mut user_agent: Option<String> = None;
+    let mut rest = HashMap::new();
+    for (k, v) in raw {
+        if k.eq_ignore_ascii_case("user-agent") {
+            user_agent = Some(v.clone());
+        } else if !k.eq_ignore_ascii_case("referer") {
+            rest.insert(k.clone(), v.clone());
+        }
+    }
+    (user_agent, rest)
 }
 
 fn parse_youtube_format_catalog(
@@ -3135,6 +3195,7 @@ fn parse_youtube_format_catalog(
         .map(str::trim)
         .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
         .map(ToString::to_string);
+    let fallback_headers = extract_http_headers(json);
 
     let mut formats = Vec::new();
     if let Some(arr) = json.get("formats").and_then(|v| v.as_array()) {
@@ -3181,6 +3242,10 @@ fn parse_youtube_format_catalog(
                 .and_then(|v| v.as_f64())
                 .filter(|v| v.is_finite())
                 .unwrap_or(tbr);
+            let mut http_headers = extract_http_headers(f);
+            if http_headers.is_empty() && !fallback_headers.is_empty() {
+                http_headers = fallback_headers.clone();
+            }
             formats.push(YoutubeFormatEntry {
                 url: url.to_string(),
                 height,
@@ -3190,6 +3255,7 @@ fn parse_youtube_format_catalog(
                 protocol,
                 tbr,
                 abr,
+                http_headers,
             });
         }
     }
@@ -3200,6 +3266,7 @@ fn parse_youtube_format_catalog(
         live_status,
         formats,
         fallback_url,
+        fallback_headers,
         fetched_at: std::time::Instant::now(),
     }
 }
@@ -3222,13 +3289,17 @@ fn select_youtube_format(
                 .then_with(|| a.tbr.total_cmp(&b.tbr))
         });
 
-    let can_use_split = allow_split_audio && best_audio.is_some();
-
     let mut muxed: Vec<&YoutubeFormatEntry> = catalog
         .formats
         .iter()
         .filter(|f| is_valid_codec(f.vcodec.as_deref()) && is_valid_codec(f.acodec.as_deref()))
         .collect();
+
+    // For active livestreams, prefer single-connection muxed HLS streams when
+    // available so libmpv doesn't have to keep two live DASH connections in sync.
+    let can_use_split =
+        allow_split_audio && best_audio.is_some() && !(catalog.is_live && !muxed.is_empty());
+
     let mut video_only: Vec<&YoutubeFormatEntry> = if can_use_split {
         catalog
             .formats
@@ -3239,11 +3310,13 @@ fn select_youtube_format(
         Vec::new()
     };
 
-    // Prefer direct HTTPS / mp4 / higher bitrate within the same height
+    // Prefer direct HTTPS (for VODs), hardware-friendly codecs (H.264/VP9 over AV1),
+    // mp4 container, and higher bitrate within the same height.
     let format_rank = |f: &&YoutubeFormatEntry| {
         let is_mp4 = f.ext.as_deref() == Some("mp4");
         let is_direct = matches!(f.protocol.as_deref(), Some("https") | Some("http"));
-        (is_direct, is_mp4, (f.tbr * 100.0) as i64)
+        let codec_tier = video_codec_tier(f.vcodec.as_deref());
+        (is_direct, codec_tier, is_mp4, (f.tbr * 100.0) as i64)
     };
     muxed.sort_by_key(|f| format_rank(f));
     video_only.sort_by_key(|f| format_rank(f));
@@ -3261,9 +3334,13 @@ fn select_youtube_format(
     }
     let available_qualities: Vec<u32> = height_set.iter().copied().rev().collect();
 
+    // Default "Auto" (`max_height == None`) caps at 1080p to prevent pulling
+    // 4K/8K high-bitrate streams on open while still exposing 1440p/2160p in
+    // `available_qualities` for explicit user selection.
+    let effective_cap = max_height.or(Some(DEFAULT_AUTO_YOUTUBE_MAX_HEIGHT));
     let target_height: Option<u32> = if available_qualities.is_empty() {
         None
-    } else if let Some(cap) = max_height {
+    } else if let Some(cap) = effective_cap {
         available_qualities
             .iter()
             .copied()
@@ -3275,9 +3352,12 @@ fn select_youtube_format(
 
     if let Some(h) = target_height {
         if let Some(m) = muxed.iter().rev().find(|f| f.height == Some(h)) {
+            let (user_agent, http_headers) = split_user_agent_and_headers(&m.http_headers);
             return Some(ResolvedYoutubeStream {
                 stream_url: m.url.clone(),
                 audio_url: None,
+                user_agent,
+                http_headers,
                 is_live: catalog.is_live,
                 live_status: catalog.live_status.clone(),
                 video_id: catalog.video_id.clone(),
@@ -3289,9 +3369,12 @@ fn select_youtube_format(
             video_only.iter().rev().find(|f| f.height == Some(h)),
             best_audio,
         ) {
+            let (user_agent, http_headers) = split_user_agent_and_headers(&v.http_headers);
             return Some(ResolvedYoutubeStream {
                 stream_url: v.url.clone(),
                 audio_url: Some(a.url.clone()),
+                user_agent,
+                http_headers,
                 is_live: catalog.is_live,
                 live_status: catalog.live_status.clone(),
                 video_id: catalog.video_id.clone(),
@@ -3302,9 +3385,12 @@ fn select_youtube_format(
     }
 
     if let Some(m) = muxed.last() {
+        let (user_agent, http_headers) = split_user_agent_and_headers(&m.http_headers);
         return Some(ResolvedYoutubeStream {
             stream_url: m.url.clone(),
             audio_url: None,
+            user_agent,
+            http_headers,
             is_live: catalog.is_live,
             live_status: catalog.live_status.clone(),
             video_id: catalog.video_id.clone(),
@@ -3313,12 +3399,15 @@ fn select_youtube_format(
         });
     }
 
+    let (user_agent, http_headers) = split_user_agent_and_headers(&catalog.fallback_headers);
     catalog
         .fallback_url
         .as_ref()
         .map(|url| ResolvedYoutubeStream {
             stream_url: url.clone(),
             audio_url: None,
+            user_agent,
+            http_headers,
             is_live: catalog.is_live,
             live_status: catalog.live_status.clone(),
             video_id: catalog.video_id.clone(),
@@ -3333,7 +3422,7 @@ async fn fetch_youtube_format_catalog(
 ) -> Result<YoutubeFormatCatalog, DbError> {
     if let Ok(cache) = youtube_catalog_cache().lock() {
         if let Some(entry) = cache.get(url) {
-            if entry.fetched_at.elapsed().as_secs() < YOUTUBE_CATALOG_CACHE_TTL_SECS {
+            if entry.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(entry) {
                 return Ok(entry.clone());
             }
         }
@@ -3364,7 +3453,7 @@ async fn fetch_youtube_format_catalog(
     })?;
     let catalog = parse_youtube_format_catalog(&json, fallback_vid);
     if let Ok(mut cache) = youtube_catalog_cache().lock() {
-        cache.retain(|_, v| v.fetched_at.elapsed().as_secs() < YOUTUBE_CATALOG_CACHE_TTL_SECS);
+        cache.retain(|_, v| v.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(v));
         cache.insert(url.to_string(), catalog.clone());
     }
     Ok(catalog)
@@ -3436,6 +3525,8 @@ pub async fn resolve_youtube_stream_info(
                 return Ok(ResolvedYoutubeStream {
                     stream_url,
                     audio_url: None,
+                    user_agent: None,
+                    http_headers: HashMap::new(),
                     is_live,
                     live_status,
                     video_id,
@@ -3451,6 +3542,8 @@ pub async fn resolve_youtube_stream_info(
     Ok(ResolvedYoutubeStream {
         stream_url,
         audio_url: None,
+        user_agent: None,
+        http_headers: HashMap::new(),
         is_live: false,
         live_status: None,
         video_id: fallback_vid,
@@ -4688,12 +4781,18 @@ mod tests {
 
         let catalog = parse_youtube_format_catalog(&json, None);
 
-        // libmpv (split audio allowed) auto picks highest (2160p) + best audio and lists all heights (excluding mhtml)
+        // libmpv (split audio allowed) auto caps at 1080p + best audio while still listing 2160p (excluding mhtml)
         let mpv_auto = select_youtube_format(&catalog, None, true).expect("mpv auto");
         assert_eq!(mpv_auto.available_qualities, vec![2160, 1080, 720, 360]);
-        assert_eq!(mpv_auto.active_quality, Some(2160));
-        assert_eq!(mpv_auto.stream_url, "https://cdn.example/2160_vid.webm");
+        assert_eq!(mpv_auto.active_quality, Some(1080));
+        assert_eq!(mpv_auto.stream_url, "https://cdn.example/1080_vid.mp4");
         assert_eq!(mpv_auto.audio_url.as_deref(), Some("https://cdn.example/audio_hi.webm"));
+
+        // Explicit 2160p cap selects 4K video + best audio
+        let mpv_2160 = select_youtube_format(&catalog, Some(2160), true).expect("mpv 2160");
+        assert_eq!(mpv_2160.active_quality, Some(2160));
+        assert_eq!(mpv_2160.stream_url, "https://cdn.example/2160_vid.webm");
+        assert_eq!(mpv_2160.audio_url.as_deref(), Some("https://cdn.example/audio_hi.webm"));
 
         // libmpv capped at 1080p picks 1080p video + audio
         let mpv_1080 = select_youtube_format(&catalog, Some(1080), true).expect("mpv 1080");
@@ -4826,5 +4925,128 @@ mod tests {
         assert!(standalone.series_title.is_none());
         assert!(standalone.series_order.is_none());
         assert!(standalone.series_label.is_none());
+    }
+
+    #[test]
+    fn youtube_format_selection_caps_auto_at_1080p_prefers_hw_codec_muxed_live_and_extracts_headers()
+    {
+        let vod_json = serde_json::json!({
+            "id": "dQw4w9WgXcQ",
+            "is_live": false,
+            "http_headers": {
+                "User-Agent": "Mozilla/5.0 yt-dlp-client",
+                "Accept-Language": "en-US,en;q=0.9"
+            },
+            "formats": [
+                {
+                    "url": "https://rr1.googlevideo.com/audio",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "abr": 128.0
+                },
+                {
+                    "url": "https://rr1.googlevideo.com/1080-av1",
+                    "height": 1080,
+                    "vcodec": "av01.0.08M.08",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "tbr": 5000.0
+                },
+                {
+                    "url": "https://rr1.googlevideo.com/1080-avc1",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "tbr": 3200.0
+                },
+                {
+                    "url": "https://rr1.googlevideo.com/2160-vp9",
+                    "height": 2160,
+                    "vcodec": "vp09.00.51.08",
+                    "acodec": "none",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "tbr": 18000.0
+                }
+            ]
+        });
+
+        let vod_catalog = parse_youtube_format_catalog(&vod_json, None);
+        assert_eq!(catalog_cache_ttl_secs(&vod_catalog), YOUTUBE_CATALOG_CACHE_TTL_SECS);
+
+        // Auto (None) caps at 1080p, picks hardware-friendly avc1 over higher-bitrate av01,
+        // extracts User-Agent + extra headers, and still exposes 2160p in available_qualities.
+        let auto_pick = select_youtube_format(&vod_catalog, None, true).unwrap();
+        assert_eq!(auto_pick.active_quality, Some(1080));
+        assert_eq!(auto_pick.available_qualities, vec![2160, 1080]);
+        assert_eq!(auto_pick.stream_url, "https://rr1.googlevideo.com/1080-avc1");
+        assert_eq!(
+            auto_pick.audio_url.as_deref(),
+            Some("https://rr1.googlevideo.com/audio")
+        );
+        assert_eq!(
+            auto_pick.user_agent.as_deref(),
+            Some("Mozilla/5.0 yt-dlp-client")
+        );
+        assert_eq!(
+            auto_pick.http_headers.get("Accept-Language").map(String::as_str),
+            Some("en-US,en;q=0.9")
+        );
+
+        // Explicit 2160p request still selects 4K.
+        let explicit_4k = select_youtube_format(&vod_catalog, Some(2160), true).unwrap();
+        assert_eq!(explicit_4k.active_quality, Some(2160));
+        assert_eq!(explicit_4k.stream_url, "https://rr1.googlevideo.com/2160-vp9");
+
+        // Active livestream prefers single-connection muxed HLS over split DASH.
+        let live_json = serde_json::json!({
+            "id": "live1234567",
+            "is_live": true,
+            "live_status": "is_live",
+            "formats": [
+                {
+                    "url": "https://manifest.googlevideo.com/live-1080.m3u8",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "mp4a.40.2",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "tbr": 4500.0
+                },
+                {
+                    "url": "https://rr1.googlevideo.com/live-1440-dash",
+                    "height": 1440,
+                    "vcodec": "vp09.00.51.08",
+                    "acodec": "none",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "tbr": 9000.0
+                },
+                {
+                    "url": "https://rr1.googlevideo.com/live-audio",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "abr": 128.0
+                }
+            ]
+        });
+        let live_catalog = parse_youtube_format_catalog(&live_json, None);
+        assert_eq!(
+            catalog_cache_ttl_secs(&live_catalog),
+            YOUTUBE_LIVE_CATALOG_CACHE_TTL_SECS
+        );
+        let live_pick = select_youtube_format(&live_catalog, None, true).unwrap();
+        assert_eq!(
+            live_pick.stream_url,
+            "https://manifest.googlevideo.com/live-1080.m3u8"
+        );
+        assert!(live_pick.audio_url.is_none());
     }
 }

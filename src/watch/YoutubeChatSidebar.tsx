@@ -167,6 +167,7 @@ export function YoutubeChatSidebar({
     let active = true;
     let timer: number | null = null;
     let consecutiveErrors = 0;
+    let refreshedOnInvalidArg = false;
 
     const pollOnce = async () => {
       if (!active) return;
@@ -180,10 +181,12 @@ export function YoutubeChatSidebar({
           apiKey: session.apiKey,
           clientVersion: session.clientVersion,
           continuation: cont,
+          visitorData: session.visitorData ?? undefined,
           isReplay: false,
         });
         if (!active) return;
         consecutiveErrors = 0;
+        refreshedOnInvalidArg = false;
         setError(null);
         continuationRef.current = res.nextContinuation;
 
@@ -216,9 +219,33 @@ export function YoutubeChatSidebar({
         }, delay);
       } catch (err) {
         if (!active) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          !refreshedOnInvalidArg &&
+          (msg.includes("HTTP 400") || msg.includes("INVALID_ARGUMENT"))
+        ) {
+          refreshedOnInvalidArg = true;
+          try {
+            const refreshed = await services.initYoutubeChat(videoUrlOrId);
+            if (!active) return;
+            if (refreshed.available && refreshed.continuation) {
+              continuationRef.current = refreshed.continuation;
+              if (refreshed.isReplay !== session.isReplay) {
+                setSession(refreshed);
+                return;
+              }
+              timer = window.setTimeout(() => {
+                void pollOnce();
+              }, 1500);
+              return;
+            }
+          } catch {
+            // Fall through to standard retry/error handling.
+          }
+        }
         consecutiveErrors += 1;
         if (consecutiveErrors >= 3) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(msg);
           return;
         }
         timer = window.setTimeout(() => {
@@ -233,7 +260,7 @@ export function YoutubeChatSidebar({
       active = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [open, services, session]);
+  }, [open, services, session, videoUrlOrId]);
 
   // 3. VOD Chat Replay fetch helper & playback-synced polling
   const fetchReplayChunk = useCallback(
@@ -251,6 +278,7 @@ export function YoutubeChatSidebar({
           apiKey: sess.apiKey,
           clientVersion: sess.clientVersion,
           continuation: cont,
+          visitorData: sess.visitorData ?? undefined,
           isReplay: true,
           playerOffsetMs: seekOffsetMs ?? Math.round(currentTimeRef.current * 1000),
         });

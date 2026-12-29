@@ -52,7 +52,98 @@ const STREAM_UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const OAUTH_TIMEOUT_SECS: u64 = 300;
 const TOKEN_REFRESH_MARGIN_MS: i64 = 60_000;
 const MAX_LIST_PAGES: usize = 50;
-const TRANSIENT_BACKOFF_MS: [u64; 3] = [200, 500, 1000];
+#[cfg(not(test))]
+const TRANSIENT_BACKOFF_MS: [u64; 5] = [300, 750, 1500, 3000, 6000];
+#[cfg(test)]
+const TRANSIENT_BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
+
+#[cfg(not(test))]
+const RATE_LIMIT_BACKOFF_MS: [u64; 6] = [1000, 2000, 4000, 8000, 16000, 32000];
+#[cfg(test)]
+const RATE_LIMIT_BACKOFF_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
+
+#[cfg(not(test))]
+const WRITE_PACING_BASE_MS: u64 = 320;
+#[cfg(test)]
+const WRITE_PACING_BASE_MS: u64 = 0;
+
+#[cfg(not(test))]
+const WRITE_PACING_THROTTLED_MS: u64 = 1000;
+#[cfg(test)]
+const WRITE_PACING_THROTTLED_MS: u64 = 0;
+
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
+
+#[derive(Debug, Default)]
+struct WritePacerState {
+    last_write_at: Option<tokio::time::Instant>,
+    min_gap_ms: u64,
+}
+
+/// Returns true when a Google Drive HTTP error is a retryable rate-limit response
+/// (`429 Too Many Requests`, or `403 Forbidden` with `userRateLimitExceeded`,
+/// `rateLimitExceeded`, `sharingRateLimitExceeded`, or `backendError`).
+fn is_drive_rate_limit_error(status: ReqwestStatus, body: &[u8]) -> bool {
+    if status == ReqwestStatus::TOO_MANY_REQUESTS {
+        return true;
+    }
+    if status != ReqwestStatus::FORBIDDEN {
+        return false;
+    }
+    let is_retryable_reason = |reason: &str| {
+        matches!(
+            reason,
+            "userRateLimitExceeded"
+                | "rateLimitExceeded"
+                | "sharingRateLimitExceeded"
+                | "backendError"
+        )
+    };
+    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(errors) = val.pointer("/error/errors").and_then(|v| v.as_array()) {
+            if errors.iter().any(|e| {
+                e.get("reason")
+                    .and_then(|r| r.as_str())
+                    .is_some_and(is_retryable_reason)
+            }) {
+                return true;
+            }
+            return false;
+        }
+    }
+    let text = String::from_utf8_lossy(body);
+    text.contains("userRateLimitExceeded")
+        || text.contains("rateLimitExceeded")
+        || text.contains("sharingRateLimitExceeded")
+}
+
+fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let secs: u64 = raw.parse().ok()?;
+    Some((secs.saturating_mul(1000)).min(MAX_RETRY_AFTER_MS))
+}
+
+fn retry_delay_ms(
+    rate_limited: bool,
+    attempt: usize,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<u64> {
+    let schedule: &[u64] = if rate_limited {
+        &RATE_LIMIT_BACKOFF_MS
+    } else {
+        &TRANSIENT_BACKOFF_MS
+    };
+    let base = *schedule.get(attempt)?;
+    #[cfg(not(test))]
+    let jitter = (Utc::now().timestamp_subsec_millis() as u64) % 350;
+    #[cfg(test)]
+    let jitter = 0u64;
+    let mut delay = base.saturating_add(jitter);
+    if let Some(retry_after) = parse_retry_after_ms(headers) {
+        delay = delay.max(retry_after);
+    }
+    Some(delay)
+}
 
 #[derive(Debug, Clone)]
 pub struct GoogleDriveEndpoints {
@@ -1024,6 +1115,7 @@ pub struct GoogleDriveTransport {
     client: Client,
     profile_id: String,
     folder_cache: Arc<Mutex<HashMap<String, String>>>,
+    write_pacer: Arc<Mutex<WritePacerState>>,
     resumable_threshold_bytes: usize,
     stream_chunk_bytes: usize,
 }
@@ -1073,9 +1165,41 @@ impl GoogleDriveTransport {
             client,
             profile_id: pid.to_string(),
             folder_cache: Arc::new(Mutex::new(HashMap::new())),
+            write_pacer: Arc::new(Mutex::new(WritePacerState {
+                last_write_at: None,
+                min_gap_ms: WRITE_PACING_BASE_MS,
+            })),
             resumable_threshold_bytes,
             stream_chunk_bytes: stream_chunk_bytes.max(1),
         })
+    }
+
+    async fn pace_write(&self) {
+        let sleep_dur = {
+            let mut pacer = self.write_pacer.lock().await;
+            let gap = Duration::from_millis(pacer.min_gap_ms);
+            let now = tokio::time::Instant::now();
+            let wait = if !gap.is_zero() {
+                pacer
+                    .last_write_at
+                    .and_then(|prev| (prev + gap).checked_duration_since(now))
+            } else {
+                None
+            };
+            pacer.last_write_at = Some(wait.map(|w| now + w).unwrap_or(now));
+            wait
+        };
+        if let Some(wait) = sleep_dur {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn note_rate_limited(&self) {
+        let mut pacer = self.write_pacer.lock().await;
+        if pacer.min_gap_ms < WRITE_PACING_THROTTLED_MS {
+            pacer.min_gap_ms = WRITE_PACING_THROTTLED_MS;
+        }
+        pacer.last_write_at = Some(tokio::time::Instant::now());
     }
 
     async fn ensure_access_token(&self, force_refresh: bool) -> Result<String, SyncError> {
@@ -1185,19 +1309,23 @@ impl GoogleDriveTransport {
                 continue;
             }
 
-            if matches!(
+            let rate_limited = is_drive_rate_limit_error(status, &bytes);
+            let server_transient = matches!(
                 status,
-                ReqwestStatus::TOO_MANY_REQUESTS
-                    | ReqwestStatus::INTERNAL_SERVER_ERROR
+                ReqwestStatus::INTERNAL_SERVER_ERROR
                     | ReqwestStatus::BAD_GATEWAY
                     | ReqwestStatus::SERVICE_UNAVAILABLE
                     | ReqwestStatus::GATEWAY_TIMEOUT
-            ) && transient_attempts < TRANSIENT_BACKOFF_MS.len()
-            {
-                let delay = TRANSIENT_BACKOFF_MS[transient_attempts];
-                transient_attempts += 1;
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                continue;
+            );
+            if rate_limited || server_transient {
+                if rate_limited {
+                    self.note_rate_limited().await;
+                }
+                if let Some(delay) = retry_delay_ms(rate_limited, transient_attempts, &headers) {
+                    transient_attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
             }
 
             return Ok((status, headers, bytes));
@@ -1225,19 +1353,41 @@ impl GoogleDriveTransport {
                 continue;
             }
 
-            if matches!(
+            if status == ReqwestStatus::FORBIDDEN {
+                let headers = resp.headers().clone();
+                let bytes = resp.bytes().await.unwrap_or_default();
+                if is_drive_rate_limit_error(status, &bytes) {
+                    self.note_rate_limited().await;
+                    if let Some(delay) = retry_delay_ms(true, transient_attempts, &headers) {
+                        transient_attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        continue;
+                    }
+                }
+                return Err(SyncError::Transport(format!(
+                    "Google Drive stream download failed (HTTP {status}): {}",
+                    String::from_utf8_lossy(&bytes).chars().take(240).collect::<String>()
+                )));
+            }
+
+            let rate_limited = status == ReqwestStatus::TOO_MANY_REQUESTS;
+            let server_transient = matches!(
                 status,
-                ReqwestStatus::TOO_MANY_REQUESTS
-                    | ReqwestStatus::INTERNAL_SERVER_ERROR
+                ReqwestStatus::INTERNAL_SERVER_ERROR
                     | ReqwestStatus::BAD_GATEWAY
                     | ReqwestStatus::SERVICE_UNAVAILABLE
                     | ReqwestStatus::GATEWAY_TIMEOUT
-            ) && transient_attempts < TRANSIENT_BACKOFF_MS.len()
-            {
-                let delay = TRANSIENT_BACKOFF_MS[transient_attempts];
-                transient_attempts += 1;
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                continue;
+            );
+            if rate_limited || server_transient {
+                if rate_limited {
+                    self.note_rate_limited().await;
+                }
+                let headers = resp.headers().clone();
+                if let Some(delay) = retry_delay_ms(rate_limited, transient_attempts, &headers) {
+                    transient_attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
             }
 
             return Ok(resp);
@@ -1416,6 +1566,7 @@ impl GoogleDriveTransport {
     }
 
     async fn delete_by_id(&self, file_id: &str) -> Result<(), SyncError> {
+        self.pace_write().await;
         let base = self.endpoints.drive_api_base.trim_end_matches('/');
         let url = format!("{base}/files/{file_id}");
         let (status, _, bytes) = self
@@ -1461,6 +1612,7 @@ impl GoogleDriveTransport {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
         let content_type = format!("multipart/related; boundary={boundary}");
+        self.pace_write().await;
         let (status, _, bytes) = self
             .send_authed(|c, tok| {
                 c.post(&url_str)
@@ -1493,6 +1645,7 @@ impl GoogleDriveTransport {
             .append_pair("fields", DRIVE_FILE_FIELDS);
         let url_str = url.to_string();
 
+        self.pace_write().await;
         let (status, _, bytes) = self
             .send_authed(|c, tok| {
                 c.patch(&url_str)
@@ -1545,6 +1698,7 @@ impl GoogleDriveTransport {
         };
         let is_patch = existing_id.is_some();
 
+        self.pace_write().await;
         let (init_status, init_headers, init_body) = self
             .send_authed(|c, tok| {
                 let req = if is_patch {
@@ -1717,6 +1871,7 @@ impl GoogleDriveTransport {
         })
         .to_string();
 
+        self.pace_write().await;
         let (status, _, bytes) = self
             .send_authed(|c, tok| {
                 c.post(&url_str)
@@ -1800,6 +1955,7 @@ impl GoogleDriveTransport {
 
         let content_type = format!("multipart/related; boundary={boundary}");
         let is_patch = existing_file_id.is_some();
+        self.pace_write().await;
         let (status, _, bytes) = self
             .send_authed(|c, tok| {
                 let req = if is_patch {
@@ -2343,6 +2499,7 @@ pub(crate) mod test_support {
         resumable_uploads: u64,
         resumable_chunks: u64,
         force_next_401: bool,
+        force_403_rate_limit_remaining: u32,
         reject_appdata_403: bool,
         page_size_override: Option<usize>,
         resumable_pending: HashMap<String, PendingResumable>,
@@ -2367,6 +2524,7 @@ pub(crate) mod test_support {
                 resumable_uploads: 0,
                 resumable_chunks: 0,
                 force_next_401: false,
+                force_403_rate_limit_remaining: 0,
                 reject_appdata_403: false,
                 page_size_override: None,
                 resumable_pending: HashMap::new(),
@@ -2461,6 +2619,10 @@ pub(crate) mod test_support {
 
         pub async fn force_next_401(&self) {
             self.inner.lock().await.force_next_401 = true;
+        }
+
+        pub async fn force_next_403_rate_limit(&self, count: u32) {
+            self.inner.lock().await.force_403_rate_limit_remaining = count;
         }
 
         pub async fn token_refresh_count(&self) -> u64 {
@@ -2865,6 +3027,28 @@ pub(crate) mod test_support {
     ) -> Response {
         if let Err(resp) = check_bearer(&state, &headers).await {
             return resp;
+        }
+        {
+            let mut inner = state.inner.lock().await;
+            if inner.force_403_rate_limit_remaining > 0 {
+                inner.force_403_rate_limit_remaining -= 1;
+                return json_response(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({
+                        "error": {
+                            "code": 403,
+                            "message": "User rate limit exceeded.",
+                            "errors": [
+                                {
+                                    "message": "User rate limit exceeded.",
+                                    "domain": "usageLimits",
+                                    "reason": "userRateLimitExceeded"
+                                }
+                            ]
+                        }
+                    }),
+                );
+            }
         }
         let upload_type = params.get("uploadType").map(String::as_str).unwrap_or("");
         if upload_type == "resumable" {
@@ -3531,5 +3715,83 @@ mod tests {
         let rt = GoogleDriveAuthRuntime::default();
         let status = build_auth_status(&auth_path, &rt);
         assert_eq!(status.oauth_project_id.as_deref(), Some("123456789012"));
+    }
+
+    #[test]
+    fn detects_retryable_drive_rate_limit_403_and_ignores_permanent_403() {
+        let user_rate_limit = br#"{
+            "error": {
+                "code": 403,
+                "message": "User rate limit exceeded.",
+                "errors": [{ "domain": "usageLimits", "reason": "userRateLimitExceeded" }]
+            }
+        }"#;
+        assert!(is_drive_rate_limit_error(
+            ReqwestStatus::FORBIDDEN,
+            user_rate_limit
+        ));
+        assert!(is_drive_rate_limit_error(
+            ReqwestStatus::TOO_MANY_REQUESTS,
+            b"{}"
+        ));
+
+        let quota_exceeded = br#"{
+            "error": {
+                "code": 403,
+                "message": "The user's Drive storage quota has been exceeded.",
+                "errors": [{ "domain": "usageLimits", "reason": "storageQuotaExceeded" }]
+            }
+        }"#;
+        assert!(!is_drive_rate_limit_error(
+            ReqwestStatus::FORBIDDEN,
+            quota_exceeded
+        ));
+
+        let forbidden_perm = br#"{
+            "error": {
+                "code": 403,
+                "message": "Insufficient Permission",
+                "errors": [{ "domain": "global", "reason": "insufficientPermissions" }]
+            }
+        }"#;
+        assert!(!is_drive_rate_limit_error(
+            ReqwestStatus::FORBIDDEN,
+            forbidden_perm
+        ));
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "5".parse().unwrap());
+        assert_eq!(parse_retry_after_ms(&headers), Some(5_000));
+        headers.insert(reqwest::header::RETRY_AFTER, "999".parse().unwrap());
+        assert_eq!(parse_retry_after_ms(&headers), Some(MAX_RETRY_AFTER_MS));
+    }
+
+    #[tokio::test]
+    async fn google_drive_transport_retries_403_user_rate_limit_exceeded_on_multipart_create() {
+        let server = FakeDriveServer::start().await;
+        let dir = tempdir().unwrap();
+        let auth_path = dir.path().join("google_drive_auth.json");
+        server
+            .seed_auth_file(&auth_path, Utc::now().timestamp_millis() + 3_600_000)
+            .await;
+
+        let transport =
+            GoogleDriveTransport::from_auth_path(auth_path.clone(), server.endpoints.clone())
+                .unwrap();
+
+        server.force_next_403_rate_limit(2).await;
+        let payload = br#"{"hello":"world"}"#;
+        let etag = transport
+            .put_bytes_cas(SyncNamespace::Events, "chunk-001.json", payload, None)
+            .await
+            .expect("multipart create should succeed after transient 403 rate limits");
+        assert!(!etag.is_empty());
+
+        let (fetched, _) = transport
+            .get_bytes(SyncNamespace::Events, "chunk-001.json")
+            .await
+            .unwrap()
+            .expect("uploaded chunk should be readable");
+        assert_eq!(fetched, payload);
     }
 }
