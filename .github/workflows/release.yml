@@ -235,14 +235,31 @@ jobs:
           set -euo pipefail
           mkdir -p "${LINDERA_BUILD_DICTIONARY_CACHE_DIR}" release-artifacts
           APP_VERSION="$(jq -r '.version' src-tauri/tauri.conf.json)"
-          npx tauri build --bundles appimage --config src-tauri/tauri.linux.conf.json
-          APPIMAGE_PATH="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)"
-          if [ -z "${APPIMAGE_PATH}" ]; then
-            echo "No AppImage produced" >&2
+          # Run Tauri's AppImage build without static-musl/PE texthook binaries in usr/lib
+          # first, because linuxdeploy runs glibc `ldd` on every ELF under usr/lib and aborts
+          # on static musl `frida-inject`. Then copy `texthook/` + GPL-3.0 notices into the
+          # finished AppDir and pack the final SquashFS AppImage via linuxdeploy-plugin-appimage.
+          npx tauri build --bundles appimage
+          APPDIR_PATH="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' | head -n 1)"
+          if [ -z "${APPDIR_PATH}" ]; then
+            echo "No AppDir produced by tauri build" >&2
             exit 1
           fi
-          OUT="release-artifacts/Kyaru_${APP_VERSION}_amd64.AppImage"
-          cp "${APPIMAGE_PATH}" "${OUT}"
+          mkdir -p "${APPDIR_PATH}/usr/lib/Kyaru" "${APPDIR_PATH}/usr/share/licenses/kyaru"
+          rm -rf "${APPDIR_PATH}/usr/lib/Kyaru/texthook"
+          cp -a src-tauri/resources/texthook "${APPDIR_PATH}/usr/lib/Kyaru/texthook"
+          cp LICENSE THIRD_PARTY_NOTICES.md "${APPDIR_PATH}/usr/share/licenses/kyaru/"
+
+          PLUGIN_BIN="${HOME}/.cache/tauri/linuxdeploy-plugin-appimage-x86_64.AppImage"
+          if [ ! -x "${PLUGIN_BIN}" ]; then
+            PLUGIN_BIN="${RUNNER_TEMP}/linuxdeploy-plugin-appimage-x86_64.AppImage"
+            curl -fsSL -o "${PLUGIN_BIN}" \
+              "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage"
+            chmod +x "${PLUGIN_BIN}"
+          fi
+          OUT="${PWD}/release-artifacts/Kyaru_${APP_VERSION}_amd64.AppImage"
+          rm -f "${OUT}"
+          LDAI_OUTPUT="${OUT}" "${PLUGIN_BIN}" --appdir "${APPDIR_PATH}"
           chmod +x "${OUT}"
           file "${OUT}"
           ls -lh "${OUT}"
