@@ -94,11 +94,23 @@ pub struct DeduplicateApplyResult {
     pub rollups_rebuilt: usize,
 }
 
+fn is_gsm_or_import_source(source: &str, notes: &str) -> bool {
+    let s = source.trim().to_ascii_lowercase();
+    s.contains("gsm")
+        || s.contains("kechimochi")
+        || s.contains("csv")
+        || s == "api"
+        || notes.contains("[GSM sync:")
+        || notes.contains("Imported from GameSentenceMiner")
+}
+
 fn find_duplicate_session_ids(
     conn: &Connection,
 ) -> Result<(Vec<i64>, Vec<DuplicateSessionSample>), DbError> {
     // Pass 1: exact duplicate (source, source_external_id) when non-empty
     // Pass 2: exact duplicate content signature
+    // Pass 3: cross-source / import overlap on the same (work_id, anchor_date, date_precision)
+    //         e.g. gsm_import (2h 48m, 24,779 ch, event-backed) vs API [GSM sync:...] (2h 4m, 24,779 ch)
     let mut stmt = conn.prepare(
         "SELECT s.id, s.work_id, COALESCE(w.title, ''), COALESCE(s.unit_id, -1),
                 s.source, s.source_external_id, s.category, s.anchor_date, s.date_precision,
@@ -108,7 +120,7 @@ fn find_duplicate_session_ids(
                 s.lines_count, s.notes, s.is_event_backed
          FROM sessions s
          LEFT JOIN works w ON w.id = s.work_id
-         ORDER BY s.is_event_backed DESC, s.id ASC",
+         ORDER BY s.is_event_backed DESC, s.lines_count DESC, s.id ASC",
     )?;
 
     #[derive(Clone)]
@@ -131,6 +143,7 @@ fn find_duplicate_session_ids(
         pages_read: i64,
         lines_count: i64,
         notes: String,
+        is_event_backed: bool,
     }
 
     let rows: Vec<SessionRow> = stmt
@@ -138,6 +151,7 @@ fn find_duplicate_session_ids(
             let active_sec: f64 = row.get(11)?;
             let lookup_sec: f64 = row.get(12)?;
             let raw_sec: f64 = row.get(13)?;
+            let event_backed_int: i64 = row.get(18)?;
             Ok(SessionRow {
                 id: row.get(0)?,
                 work_id: row.get(1)?,
@@ -157,18 +171,23 @@ fn find_duplicate_session_ids(
                 pages_read: row.get(15)?,
                 lines_count: row.get(16)?,
                 notes: row.get(17)?,
+                is_event_backed: event_backed_int != 0,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut seen_ext: HashMap<(String, String), i64> = HashMap::new();
     let mut seen_sig: HashMap<String, usize> = HashMap::new();
+    // Kept sessions indexed by (work_id, anchor_date, date_precision) for cross-source overlap checks
+    let mut kept_by_day: HashMap<(i64, String, String), Vec<SessionRow>> = HashMap::new();
     let mut dup_ids = Vec::new();
     let mut sample_map: BTreeMap<(String, String, i64, i64), DuplicateSessionSample> =
         BTreeMap::new();
 
     for r in rows {
         let mut is_dup = false;
+
+        // Pass 1: exact external ID match
         if !r.source_external_id.trim().is_empty() {
             let ext_key = (r.source.clone(), r.source_external_id.clone());
             if seen_ext.contains_key(&ext_key) {
@@ -177,6 +196,8 @@ fn find_duplicate_session_ids(
                 seen_ext.insert(ext_key, r.id);
             }
         }
+
+        // Pass 2: exact content signature match
         let sig = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             r.work_id,
@@ -201,6 +222,73 @@ fn find_duplicate_session_ids(
                 seen_sig.insert(sig, 1);
             }
         }
+
+        // Pass 3: cross-source / import overlap on the same (work_id, anchor_date, date_precision)
+        let day_key = (r.work_id, r.anchor_date.clone(), r.date_precision.clone());
+        if !is_dup {
+            if let Some(existing_list) = kept_by_day.get(&day_key) {
+                let r_is_import = is_gsm_or_import_source(&r.source, &r.notes);
+                for existing in existing_list {
+                    let diff_origin = existing.source != r.source
+                        || existing.is_event_backed != r.is_event_backed
+                        || existing.notes.trim() != r.notes.trim();
+                    if !diff_origin {
+                        continue;
+                    }
+                    let both_import_like =
+                        r_is_import && is_gsm_or_import_source(&existing.source, &existing.notes);
+
+                    // 3a: Exact non-zero character count match across different sources
+                    // (e.g. GSM DB import 24,779 ch vs Kechimochi API [GSM sync:...] 24,779 ch)
+                    if r.characters_read > 0
+                        && r.characters_read == existing.characters_read
+                        && (both_import_like || r.characters_read >= 50)
+                    {
+                        is_dup = true;
+                        break;
+                    }
+
+                    // 3b: Exact non-zero page count match when characters_read == 0
+                    if r.characters_read == 0
+                        && existing.characters_read == 0
+                        && r.pages_read > 0
+                        && r.pages_read == existing.pages_read
+                    {
+                        is_dup = true;
+                        break;
+                    }
+
+                    // 3c: Exact minute-rounded duration match for time-only sessions (Watching/Listening/Playing)
+                    if r.characters_read == 0
+                        && existing.characters_read == 0
+                        && r.pages_read == 0
+                        && existing.pages_read == 0
+                        && r.active_tenths >= 600
+                        && (r.active_tenths - existing.active_tenths).abs() <= 600
+                    {
+                        is_dup = true;
+                        break;
+                    }
+                }
+
+                // 3d: Summary-only imported session whose character count equals the sum of
+                // multiple kept event-backed sessions on the same work & day (e.g. daily rollup vs split GSM sessions).
+                if !is_dup && !r.is_event_backed && r.characters_read > 0 && r_is_import {
+                    let event_backed_sessions: Vec<&SessionRow> = existing_list
+                        .iter()
+                        .filter(|e| e.is_event_backed && e.characters_read > 0)
+                        .collect();
+                    if event_backed_sessions.len() >= 2 {
+                        let sum_chars: i64 =
+                            event_backed_sessions.iter().map(|e| e.characters_read).sum();
+                        if sum_chars == r.characters_read {
+                            is_dup = true;
+                        }
+                    }
+                }
+            }
+        }
+
         if is_dup {
             dup_ids.push(r.id);
             let sample_key = (
@@ -219,6 +307,8 @@ fn find_duplicate_session_ids(
                     active_reading_seconds: r.active_tenths as f64 / 10.0,
                 });
             entry.duplicate_count += 1;
+        } else {
+            kept_by_day.entry(day_key).or_default().push(r);
         }
     }
 
@@ -744,5 +834,61 @@ mod tests {
 
         let post_scan = db.read(scan_duplicates).await.unwrap();
         assert_eq!(post_scan.total_duplicates, 0);
+    }
+
+    #[tokio::test]
+    async fn detects_cross_source_gsm_import_vs_api_duplicates_and_keeps_event_backed() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("kyaru.db");
+        let covers = CoverStore::new(tmp.path().join("covers")).unwrap();
+        let db = DbHandle::open(&db_path).unwrap();
+
+        db.write(DbPriority::High, |conn| {
+            let now = 1_700_000_000_000i64;
+            conn.execute(
+                "INSERT INTO works (uid, title, variant, category, created_at, updated_at, updated_by_device_id)
+                 VALUES ('w1', 'Test VN', '', 'Playing', ?1, ?1, 'dev1')",
+                [now],
+            )?;
+            let w1: i64 =
+                conn.query_row("SELECT id FROM works WHERE uid = 'w1'", [], |r| r.get(0))?;
+
+            // Reproduces exact user screenshot:
+            // 1. GSM DB import (event-backed, 2h 48m = 10080s, 24,779 ch) -> KEEP
+            // 2. GSM DB import (event-backed, 1h 12m = 4320s, 11,322 ch) -> KEEP
+            // 3. Kechimochi API [GSM sync:...] (summary-only, 2h 4m = 7440s, 24,779 ch) -> DUPLICATE
+            // 4. Daily aggregate CSV summary (summary-only, 36,101 ch = 24,779 + 11,322) -> DUPLICATE
+            conn.execute(
+                "INSERT INTO sessions (uid, work_id, work_uid, source, source_external_id, category, anchor_date, active_reading_seconds, characters_read, lines_count, notes, is_event_backed, updated_at, updated_by_device_id)
+                 VALUES ('s_gsm_1', ?1, 'w1', 'gsm_import', '', 'Playing', '2026-11-27', 10080.0, 24779, 500, 'Imported from GameSentenceMiner (gsm.db)', 1, ?2, 'dev1'),
+                        ('s_gsm_2', ?1, 'w1', 'gsm_import', '', 'Playing', '2026-11-27', 4320.0, 11322, 220, 'Imported from GameSentenceMiner (gsm.db)', 1, ?2, 'dev1'),
+                        ('s_api_dup', ?1, 'w1', 'kechimochi_api', '', 'Playing', '2026-11-27', 7440.0, 24779, 0, '[GSM sync:9ab1703885b245459]', 0, ?2, 'dev1'),
+                        ('s_csv_sum_dup', ?1, 'w1', 'csv_import', '', 'Playing', '2026-11-27', 14400.0, 36101, 0, 'Daily rollup', 0, ?2, 'dev1')",
+                params![w1, now],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let scan = db.read(scan_duplicates).await.unwrap();
+        assert_eq!(scan.duplicate_sessions, 2);
+
+        let res = apply_deduplication(&db, &covers, tmp.path(), DeduplicateOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(res.removed_sessions, 2);
+
+        let remaining_uids: Vec<String> = db
+            .read(|conn| {
+                let mut stmt = conn.prepare("SELECT uid FROM sessions ORDER BY uid ASC")?;
+                let rows = stmt
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap();
+        assert_eq!(remaining_uids, vec!["s_gsm_1", "s_gsm_2"]);
     }
 }
