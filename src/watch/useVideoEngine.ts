@@ -18,6 +18,18 @@ import type {
   VideoBackendCapabilities,
 } from "../services/types";
 
+const ENDED_LIVE_STATUSES = new Set(["was_live", "not_live", "post_live"]);
+
+function resolveEffectiveIsLive(
+  isLive?: boolean | null,
+  liveStatus?: string | null,
+): boolean {
+  if (liveStatus && ENDED_LIVE_STATUSES.has(liveStatus.trim().toLowerCase())) {
+    return false;
+  }
+  return Boolean(isLive);
+}
+
 export interface UseVideoEngineOptions {
   services: AppServices;
   unitUid: string;
@@ -529,8 +541,12 @@ export function useVideoEngine({
           const loaded = await services.nativeVideoLoad(unitUid);
           if (!active) return;
           setIsTorrentStream(loaded.isTorrentStream);
-          isLiveRef.current = Boolean(loaded.isLive);
-          setIsLive(Boolean(loaded.isLive));
+          const loadedIsLive = resolveEffectiveIsLive(
+            loaded.isLive,
+            loaded.liveStatus,
+          );
+          isLiveRef.current = loadedIsLive;
+          setIsLive(loadedIsLive);
           setLiveStatus(loaded.liveStatus ?? null);
           setYoutubeVideoId(loaded.youtubeVideoId ?? null);
           setAvailableQualities(loaded.availableQualities ?? []);
@@ -558,7 +574,12 @@ export function useVideoEngine({
         setIsConnectHostStream(
           Boolean(resolved.isConnectHostStream ?? isConnectUnit),
         );
-        setIsLive(Boolean(resolved.isLive));
+        const resolvedIsLive = resolveEffectiveIsLive(
+          resolved.isLive,
+          resolved.liveStatus,
+        );
+        isLiveRef.current = resolvedIsLive;
+        setIsLive(resolvedIsLive);
         setLiveStatus(resolved.liveStatus ?? null);
         setYoutubeVideoId(resolved.youtubeVideoId ?? null);
         setAvailableQualities(resolved.availableQualities ?? []);
@@ -737,7 +758,12 @@ export function useVideoEngine({
         // Fallback: reload the live stream at the current live edge if seeking fails.
         try {
           const reloaded = await services.nativeVideoLoad(unitUid);
-          setIsLive(Boolean(reloaded.isLive ?? isLive));
+          const reloadedIsLive = resolveEffectiveIsLive(
+            reloaded.isLive ?? isLive,
+            reloaded.liveStatus ?? liveStatus,
+          );
+          isLiveRef.current = reloadedIsLive;
+          setIsLive(reloadedIsLive);
           setLiveStatus(reloaded.liveStatus ?? liveStatus);
           if (reloaded.youtubeVideoId) {
             setYoutubeVideoId(reloaded.youtubeVideoId);
@@ -942,7 +968,12 @@ export function useVideoEngine({
             setAvailableQualities(loaded.availableQualities);
           }
           setActiveQualityHeight(loaded.activeQuality ?? maxHeight);
-          setIsLive(Boolean(loaded.isLive));
+          const qIsLive = resolveEffectiveIsLive(
+            loaded.isLive,
+            loaded.liveStatus,
+          );
+          isLiveRef.current = qIsLive;
+          setIsLive(qIsLive);
           setLiveStatus(loaded.liveStatus ?? null);
         } else {
           const resolved = await services.resolveUnitVideoStream(

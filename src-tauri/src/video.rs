@@ -3222,10 +3222,10 @@ pub async fn inspect_youtube_url(raw_url: &str) -> Result<YoutubeInspectResult, 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let is_live = val
-        .get("is_live")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_else(|| live_status.as_deref() == Some("is_live"));
+    let is_live = compute_youtube_is_live(
+        val.get("is_live").and_then(|v| v.as_bool()),
+        live_status.as_deref(),
+    );
 
     Ok(YoutubeInspectResult {
         video_id,
@@ -3240,6 +3240,23 @@ pub async fn inspect_youtube_url(raw_url: &str) -> Result<YoutubeInspectResult, 
         is_live,
         live_status,
     })
+}
+
+/// Determines whether a YouTube video is currently live.
+/// Ended or post-live streams (`was_live`, `post_live`, `not_live`) are VODs
+/// even if yt-dlp or a `/live/` URL still carries a stale `is_live: true` flag.
+pub(crate) fn compute_youtube_is_live(
+    raw_is_live: Option<bool>,
+    live_status: Option<&str>,
+) -> bool {
+    match live_status
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("was_live" | "not_live" | "post_live") => false,
+        Some("is_live") => true,
+        _ => raw_is_live.unwrap_or(false),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -3371,11 +3388,10 @@ fn parse_youtube_format_catalog(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "NA")
         .map(ToString::to_string);
-    let is_live = json
-        .get("is_live")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        || live_status.as_deref() == Some("is_live");
+    let is_live = compute_youtube_is_live(
+        json.get("is_live").and_then(|v| v.as_bool()),
+        live_status.as_deref(),
+    );
     let fallback_url = json
         .get("url")
         .and_then(|v| v.as_str())
@@ -3704,8 +3720,12 @@ pub async fn resolve_youtube_stream_info(
             if let Some(stream_url) = stream_url {
                 let live_status = (!raw_status.is_empty() && raw_status != "NA")
                     .then(|| raw_status.to_string());
-                let is_live = live_flag.eq_ignore_ascii_case("true")
-                    || live_status.as_deref() == Some("is_live");
+                let raw_is_live = match live_flag.to_ascii_lowercase().as_str() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                };
+                let is_live = compute_youtube_is_live(raw_is_live, live_status.as_deref());
                 let video_id = (!raw_id.is_empty() && raw_id != "NA")
                     .then(|| raw_id.to_string())
                     .or(fallback_vid);
@@ -5235,6 +5255,14 @@ mod tests {
             "https://manifest.googlevideo.com/live-1080.m3u8"
         );
         assert!(live_pick.audio_url.is_none());
+
+        // Ended or post-live streams must be treated as seekable VODs even with stale is_live: true
+        assert!(!compute_youtube_is_live(Some(true), Some("was_live")));
+        assert!(!compute_youtube_is_live(Some(true), Some("post_live")));
+        assert!(!compute_youtube_is_live(Some(true), Some("not_live")));
+        assert!(compute_youtube_is_live(Some(false), Some("is_live")));
+        assert!(compute_youtube_is_live(Some(true), None));
+        assert!(!compute_youtube_is_live(None, None));
     }
 
     #[test]

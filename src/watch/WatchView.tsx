@@ -52,6 +52,7 @@ function isYoutubeWork(show: WatchShelfWork): boolean {
 
 function isLiveStreamUnit(unit: WatchShelfUnit): boolean {
   if (!unit.isYoutubeStream) return false;
+  if (unit.durationSeconds > 0) return false;
   if (/youtube\.com\/live\//i.test(unit.mediaAssetUri ?? "")) return true;
   return unit.durationSeconds === 0;
 }

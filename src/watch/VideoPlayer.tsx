@@ -549,6 +549,7 @@ export function VideoPlayer({
     isConnectHostStream,
     isLive,
     youtubeVideoId,
+    liveEdgeSeconds,
     liveLagSeconds,
     isAtLiveEdge,
     connectVideoQuality,
@@ -3946,52 +3947,64 @@ export function VideoPlayer({
               <span className="w-12 text-right tabular-nums">
                 {formatTimestampSeconds(currentTime)}
               </span>
-              <div className="relative flex flex-1 items-center">
-                <input
-                  type="range"
-                  aria-label="Seek timeline"
-                  data-testid="video-seek-slider"
-                  min={0}
-                  max={Math.max(1, duration)}
-                  step={0.1}
-                  value={Math.min(currentTime, Math.max(1, duration))}
-                  onChange={(e) => seekTo(Number(e.target.value))}
-                  onPointerUp={blurRangeInput}
-                  onMouseUp={blurRangeInput}
-                  onTouchEnd={blurRangeInput}
-                  className="w-full cursor-pointer accent-[var(--m3-primary)]"
-                />
-                {duration > 0 && chapters.length > 0 && (
-                  <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-3">
-                    {chapters.map((ch, idx) => {
-                      const pct = Math.min(
-                        100,
-                        Math.max(0, (ch.time / duration) * 100),
-                      );
-                      const isSponsor = /\[sponsorblock\]/i.test(
-                        ch.title ?? "",
-                      );
-                      return (
-                        <button
-                          key={`${ch.time}-${idx}`}
-                          type="button"
-                          onClick={() => seekTo(ch.time)}
-                          title={`${ch.title || `Chapter ${idx + 1}`} (${formatTimestampSeconds(ch.time)})`}
-                          style={{ left: `${pct}%` }}
-                          className={`pointer-events-auto absolute top-0 h-3 w-1 -translate-x-1/2 rounded-full cursor-pointer ${
-                            isSponsor
-                              ? "bg-amber-400/90 hover:bg-amber-300"
-                              : "bg-[var(--m3-on-surface-variant)]/60 hover:bg-[var(--m3-primary)]"
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <span className="w-12 tabular-nums text-[var(--m3-on-surface-variant)]">
-                {formatTimestampSeconds(duration)}
-              </span>
+              {(() => {
+                const effectiveSeekMax =
+                  duration > 0
+                    ? duration
+                    : Math.max(liveEdgeSeconds, currentTime, 1);
+                return (
+                  <>
+                    <div className="relative flex flex-1 items-center">
+                      <input
+                        type="range"
+                        aria-label="Seek timeline"
+                        data-testid="video-seek-slider"
+                        min={0}
+                        max={effectiveSeekMax}
+                        step={0.1}
+                        value={Math.min(currentTime, effectiveSeekMax)}
+                        onChange={(e) => seekTo(Number(e.target.value))}
+                        onPointerUp={blurRangeInput}
+                        onMouseUp={blurRangeInput}
+                        onTouchEnd={blurRangeInput}
+                        className="w-full cursor-pointer accent-[var(--m3-primary)]"
+                      />
+                      {duration > 0 && chapters.length > 0 && (
+                        <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-3">
+                          {chapters.map((ch, idx) => {
+                            const pct = Math.min(
+                              100,
+                              Math.max(0, (ch.time / duration) * 100),
+                            );
+                            const isSponsor = /\[sponsorblock\]/i.test(
+                              ch.title ?? "",
+                            );
+                            return (
+                              <button
+                                key={`${ch.time}-${idx}`}
+                                type="button"
+                                onClick={() => seekTo(ch.time)}
+                                title={`${ch.title || `Chapter ${idx + 1}`} (${formatTimestampSeconds(ch.time)})`}
+                                style={{ left: `${pct}%` }}
+                                className={`pointer-events-auto absolute top-0 h-3 w-1 -translate-x-1/2 rounded-full cursor-pointer ${
+                                  isSponsor
+                                    ? "bg-amber-400/90 hover:bg-amber-300"
+                                    : "bg-[var(--m3-on-surface-variant)]/60 hover:bg-[var(--m3-primary)]"
+                                }`}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <span className="w-12 tabular-nums text-[var(--m3-on-surface-variant)]">
+                      {formatTimestampSeconds(
+                        duration > 0 ? duration : liveEdgeSeconds,
+                      )}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
