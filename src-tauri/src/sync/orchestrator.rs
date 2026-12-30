@@ -547,6 +547,13 @@ impl SyncController {
         }
     }
 
+    /// Opens the currently configured multi-device sync transport (`LocalFolder`
+    /// or `GoogleDrive`) for reuse by auxiliary features such as game savedata sync.
+    pub async fn open_active_transport(&self) -> Result<Box<dyn SyncTransport>, SyncError> {
+        let (cfg, _) = self.load_config().await?;
+        self.build_transport(&cfg)
+    }
+
     fn base_snapshot_path(&self) -> PathBuf {
         self.sync_dir().join("base_snapshot.json.gz")
     }

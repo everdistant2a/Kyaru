@@ -513,6 +513,41 @@ impl PlayController {
         self.inner.active_launches.list_running_work_uids()
     }
 
+    fn build_profile_launch_plan(
+        &self,
+        profile: &GameLaunchProfile,
+    ) -> Result<super::launcher::LaunchPlan, DbError> {
+        let runtime_settings = super::runtime::load_runtime_settings(&self.inner.app_data_dir);
+        let tools = super::launcher::AvailableLaunchTools::detect();
+        if profile.launcher_kind == super::profiles::GameLauncherKind::Emulator {
+            if let Some(platform) = profile.emulator_platform {
+                let emulators =
+                    super::emulator::load_emulators_settings(&self.inner.app_data_dir);
+                return super::emulator::build_emulator_launch_plan(
+                    &self.inner.app_data_dir,
+                    profile,
+                    platform,
+                    &emulators,
+                    &runtime_settings,
+                    tools,
+                )
+                .map_err(DbError::Validation);
+            }
+        }
+        let managed_prefix = profile.managed_prefix.as_deref().and_then(|name| {
+            super::runtime::prefixes::load_prefixes(&self.inner.app_data_dir)
+                .into_iter()
+                .find(|p| p.name == name)
+        });
+        super::launcher::build_launch_plan(
+            profile,
+            managed_prefix.as_ref(),
+            &runtime_settings,
+            tools,
+        )
+        .map_err(DbError::Validation)
+    }
+
     pub fn preview_launch_command(
         &self,
         work_uid: &str,
@@ -525,19 +560,7 @@ impl PlayController {
             .get(work_uid)
             .cloned()
             .ok_or_else(|| DbError::NotFound(format!("No launch profile for work '{work_uid}'")))?;
-        let runtime_settings = super::runtime::load_runtime_settings(&self.inner.app_data_dir);
-        let managed_prefix = profile.managed_prefix.as_deref().and_then(|name| {
-            super::runtime::prefixes::load_prefixes(&self.inner.app_data_dir)
-                .into_iter()
-                .find(|p| p.name == name)
-        });
-        let plan = super::launcher::build_launch_plan(
-            &profile,
-            managed_prefix.as_ref(),
-            &runtime_settings,
-            super::launcher::AvailableLaunchTools::detect(),
-        )
-        .map_err(DbError::Validation)?;
+        let plan = self.build_profile_launch_plan(&profile)?;
         Ok(plan.to_preview())
     }
 
@@ -555,19 +578,7 @@ impl PlayController {
             .cloned()
             .ok_or_else(|| DbError::NotFound(format!("No launch profile for work '{work_uid}'")))?;
 
-        let runtime_settings = super::runtime::load_runtime_settings(&self.inner.app_data_dir);
-        let managed_prefix = profile.managed_prefix.as_deref().and_then(|name| {
-            super::runtime::prefixes::load_prefixes(&self.inner.app_data_dir)
-                .into_iter()
-                .find(|p| p.name == name)
-        });
-        let plan = super::launcher::build_launch_plan(
-            &profile,
-            managed_prefix.as_ref(),
-            &runtime_settings,
-            super::launcher::AvailableLaunchTools::detect(),
-        )
-        .map_err(DbError::Validation)?;
+        let plan = self.build_profile_launch_plan(&profile)?;
 
         let command_line = super::launcher::format_command_line(&plan.argv);
         let warnings = plan.warnings.clone();

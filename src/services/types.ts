@@ -1163,6 +1163,41 @@ export interface AppServices {
     utility: PrefixUtility,
   ): Promise<void>;
   openPlayPrefixTerminal?(prefixName: string): Promise<void>;
+  getPlayEmulatorsSettings?(): Promise<EmulatorsSettings>;
+  savePlayEmulatorsSettings?(
+    settings: EmulatorsSettings,
+  ): Promise<EmulatorsSettings>;
+  getPlayPc98BiosStatus?(systemPath?: string | null): Promise<Pc98BiosStatus>;
+  detectPlayGameRegistryKeys?(
+    workUid: string,
+    prefixName?: string | null,
+  ): Promise<DetectedRegistryKey[]>;
+  migratePlayGamePrefix?(
+    req: PrefixMigrationRequest,
+  ): Promise<PrefixMigrationResult>;
+  exportPlayGameConfig?(
+    workUid: string,
+    destPath: string,
+    format: ExportFormat,
+    includePrefix: boolean,
+  ): Promise<ExportSummary>;
+  inspectPlayConfigFile?(filePath: string): Promise<ConfigImportPreview>;
+  importPlayGameConfig?(
+    req: ImportGameConfigRequest,
+  ): Promise<GameLaunchProfile>;
+  getPlayGameSavedataConfig?(workUid: string): Promise<GameSavedataConfig>;
+  savePlayGameSavedataConfig?(
+    workUid: string,
+    config: GameSavedataConfig,
+  ): Promise<GameSavedataConfig>;
+  autoDetectPlayGameSavedata?(
+    workUid: string,
+  ): Promise<DetectedSavedataCandidate[]>;
+  syncPlayGameSavedata?(
+    workUid: string,
+    resolution?: ConflictResolution,
+  ): Promise<SavedataSyncResult>;
+  resetPlayGameSyncManifest?(workUid: string): Promise<void>;
 }
 
 export type MediaAssetKind = "epub" | "manga" | "video" | "audio";
@@ -4119,6 +4154,9 @@ export interface GameLaunchProfile {
   preLaunchScript?: string;
   preLaunchScriptWait?: boolean;
   exitScript?: string;
+  registryKey?: string;
+  emulatorPlatform?: EmulatorPlatform | null;
+  pc98?: Pc98Overrides;
   preferredEngine: HookEngineKind;
   savedHookSignature: HookSignature | null;
   manualHcode: string | null;
@@ -4155,6 +4193,9 @@ export interface SaveGameProfileInput {
   preLaunchScript?: string;
   preLaunchScriptWait?: boolean;
   exitScript?: string;
+  registryKey?: string;
+  emulatorPlatform?: EmulatorPlatform | null;
+  pc98?: Pc98Overrides;
   preferredEngine?: HookEngineKind;
   savedHookSignature?: HookSignature | null;
   manualHcode?: string | null;
@@ -4399,6 +4440,159 @@ export interface DesktopQolSettings {
   discord: DiscordPresenceSettings;
   blurNsfwCovers: boolean;
   minimizeToTrayOnClose: boolean;
+}
+
+export type EmulatorPlatform =
+  | "psx"
+  | "ps2"
+  | "ps3"
+  | "psp"
+  | "switch"
+  | "three_ds"
+  | "nds"
+  | "ps_vita"
+  | "pc98";
+
+export interface Pc98Overrides {
+  model: string;
+  baseClock: string;
+  cpuMultiplier: string;
+  ramSize: string;
+  soundBoard: string;
+  gdc: string;
+}
+
+export interface EmulatorConfigEntry {
+  path: string;
+  args: string;
+}
+
+export interface Pc98EmulatorConfig {
+  retroarchPath: string;
+  corePath: string;
+  systemPath: string;
+  args: string;
+}
+
+export interface EmulatorsSettings {
+  psx: EmulatorConfigEntry;
+  ps2: EmulatorConfigEntry;
+  ps3: EmulatorConfigEntry;
+  psp: EmulatorConfigEntry;
+  switch: EmulatorConfigEntry;
+  threeDs: EmulatorConfigEntry;
+  nds: EmulatorConfigEntry;
+  psVita: EmulatorConfigEntry;
+  pc98: Pc98EmulatorConfig;
+}
+
+export interface Pc98BiosStatus {
+  resolvedSystemDir: string;
+  np2kaiDir: string;
+  foundFiles: string[];
+  missingFiles: string[];
+}
+
+export interface DetectedRegistryKey {
+  keyPath: string;
+  hive: string;
+  score: number;
+  reason: string;
+}
+
+export interface PrefixMigrationRequest {
+  workUid: string;
+  sourcePrefix: string;
+  targetPrefix: string;
+  copyRegistry: boolean;
+  registryKey?: string | null;
+  copySavedata: boolean;
+  extraSavedataPaths: string[];
+  updateGameTarget: boolean;
+}
+
+export interface PrefixMigrationResult {
+  registryCopied: boolean;
+  registryKeyUsed: string | null;
+  filesCopied: number;
+  dirsMapped: string[];
+  warnings: string[];
+}
+
+export type ExportFormat = "kyaru_play" | "tadoku_hypr" | "lvnm";
+
+export interface ExportSummary {
+  path: string;
+  format: ExportFormat;
+  includedPrefix: boolean;
+}
+
+export type ParsedConfigSource =
+  | "kyaru_v1_game"
+  | "tadoku_v1_game"
+  | "tadoku_v1_prefix"
+  | "lvnm_game"
+  | "lvnm_prefix";
+
+export interface ConfigImportPreview {
+  sourceFormat: ParsedConfigSource;
+  hasGame: boolean;
+  hasPrefix: boolean;
+  exportedAt: string | null;
+  game: { title: string } | null;
+  prefix: { name: string; runner: string } | null;
+  prefixExistsLocally: boolean;
+  matchedRunnerPath: string | null;
+  warnings: string[];
+}
+
+export interface ImportGameConfigRequest {
+  filePath: string;
+  workUid: string;
+  exePath?: string | null;
+  targetPrefixName?: string | null;
+  allowPreLaunchWrappers: boolean;
+}
+
+export type SavedataMode = "folders" | "files";
+
+export interface SavedataFolder {
+  path: string;
+  excluded: string[];
+  sourceId: string;
+}
+
+export interface GameSavedataConfig {
+  version: number;
+  mode: SavedataMode;
+  folders: SavedataFolder[];
+  syncEnabled: boolean;
+  autoSyncOnExit: boolean;
+}
+
+export type ConflictResolution = "defer" | "prefer_local" | "prefer_remote";
+
+export interface SyncConflict {
+  relPath: string;
+  localMtime: number;
+  remoteMtime: number;
+}
+
+export interface DetectedSavedataCandidate {
+  path: string;
+  reason: string;
+  score: number;
+}
+
+export interface SavedataSyncResult {
+  workUid: string;
+  uploaded: string[];
+  downloaded: string[];
+  deletedLocal: string[];
+  deletedRemote: string[];
+  skipped: string[];
+  deferredConflicts: SyncConflict[];
+  syncedAt: string;
 }
 
 export type PackageInstallSource =

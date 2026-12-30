@@ -1505,6 +1505,108 @@ export function createAutoWebServices(options?: {
         }
         return s.openPlayPrefixTerminal(prefixName);
       }),
+    getPlayEmulatorsSettings: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.getPlayEmulatorsSettings) {
+          throw new Error("Emulators are only available on Desktop.");
+        }
+        return s.getPlayEmulatorsSettings();
+      }),
+    savePlayEmulatorsSettings: (settings) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.savePlayEmulatorsSettings) {
+          throw new Error("Emulators are only available on Desktop.");
+        }
+        return s.savePlayEmulatorsSettings(settings);
+      }),
+    getPlayPc98BiosStatus: (systemPath) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.getPlayPc98BiosStatus) {
+          throw new Error("PC-98 BIOS check is only available on Desktop.");
+        }
+        return s.getPlayPc98BiosStatus(systemPath);
+      }),
+    detectPlayGameRegistryKeys: (workUid, prefixName) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.detectPlayGameRegistryKeys
+          ? s.detectPlayGameRegistryKeys(workUid, prefixName)
+          : [];
+      }),
+    migratePlayGamePrefix: (req) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.migratePlayGamePrefix) {
+          throw new Error("Prefix migration is only available on Desktop.");
+        }
+        return s.migratePlayGamePrefix(req);
+      }),
+    exportPlayGameConfig: (workUid, destPath, format, includePrefix) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.exportPlayGameConfig) {
+          throw new Error("Recipe export is only available on Desktop.");
+        }
+        return s.exportPlayGameConfig(workUid, destPath, format, includePrefix);
+      }),
+    inspectPlayConfigFile: (filePath) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.inspectPlayConfigFile) {
+          throw new Error("Recipe import is only available on Desktop.");
+        }
+        return s.inspectPlayConfigFile(filePath);
+      }),
+    importPlayGameConfig: (req) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.importPlayGameConfig) {
+          throw new Error("Recipe import is only available on Desktop.");
+        }
+        return s.importPlayGameConfig(req);
+      }),
+    getPlayGameSavedataConfig: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.getPlayGameSavedataConfig) {
+          throw new Error("Savedata sync is only available on Desktop.");
+        }
+        return s.getPlayGameSavedataConfig(workUid);
+      }),
+    savePlayGameSavedataConfig: (workUid, config) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.savePlayGameSavedataConfig) {
+          throw new Error("Savedata sync is only available on Desktop.");
+        }
+        return s.savePlayGameSavedataConfig(workUid, config);
+      }),
+    autoDetectPlayGameSavedata: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.autoDetectPlayGameSavedata
+          ? s.autoDetectPlayGameSavedata(workUid)
+          : [];
+      }),
+    syncPlayGameSavedata: (workUid, resolution) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.syncPlayGameSavedata) {
+          throw new Error("Savedata sync is only available on Desktop.");
+        }
+        return s.syncPlayGameSavedata(workUid, resolution);
+      }),
+    resetPlayGameSyncManifest: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.resetPlayGameSyncManifest) {
+          throw new Error("Savedata sync is only available on Desktop.");
+        }
+        return s.resetPlayGameSyncManifest(workUid);
+      }),
     subscribePlayLaunchLogs: (cb) => {
       let active = true;
       let unsub: (() => void) | null = null;

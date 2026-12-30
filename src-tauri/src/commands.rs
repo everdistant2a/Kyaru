@@ -4298,6 +4298,217 @@ pub async fn open_play_prefix_terminal_cmd(
 }
 
 #[tauri::command]
+pub async fn get_play_emulators_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::emulator::EmulatorsSettings, DbError> {
+    Ok(crate::play::emulator::load_emulators_settings(
+        play.app_data_dir(),
+    ))
+}
+
+#[tauri::command]
+pub async fn save_play_emulators_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+    settings: crate::play::emulator::EmulatorsSettings,
+) -> Result<crate::play::emulator::EmulatorsSettings, DbError> {
+    crate::play::emulator::save_emulators_settings(play.app_data_dir(), &settings)?;
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn get_play_pc98_bios_status_cmd(
+    play: State<'_, crate::play::PlayController>,
+    system_path: Option<String>,
+) -> Result<crate::play::emulator::Pc98BiosStatus, DbError> {
+    let resolved_path = match system_path {
+        Some(p) => p,
+        None => crate::play::emulator::load_emulators_settings(play.app_data_dir())
+            .pc98
+            .system_path,
+    };
+    Ok(crate::play::emulator::inspect_pc98_bios(
+        play.app_data_dir(),
+        &resolved_path,
+    ))
+}
+
+#[tauri::command]
+pub async fn detect_play_game_registry_keys_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+    prefix_name: Option<String>,
+) -> Result<Vec<crate::play::regedit::DetectedRegistryKey>, DbError> {
+    let shelf = play.list_play_shelf(false).await?;
+    let game = shelf
+        .into_iter()
+        .find(|g| g.work_uid == work_uid)
+        .ok_or_else(|| DbError::NotFound(format!("Work '{work_uid}' not found on Play shelf")))?;
+    let target_prefix = prefix_name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| game.profile.as_ref().and_then(|p| p.managed_prefix.clone()));
+    let prefix_path = if let Some(name) = target_prefix {
+        crate::play::runtime::prefixes::load_prefixes(play.app_data_dir())
+            .into_iter()
+            .find(|p| p.name == name)
+            .map(|p| std::path::PathBuf::from(p.path))
+    } else {
+        game.profile
+            .as_ref()
+            .and_then(|p| p.wine_prefix.as_ref())
+            .map(std::path::PathBuf::from)
+    };
+    let Some(pfx_dir) = prefix_path else {
+        return Ok(Vec::new());
+    };
+    let exe_path = game
+        .profile
+        .as_ref()
+        .map(|p| p.exe_path.as_str())
+        .unwrap_or("");
+    Ok(crate::play::regedit::detect_game_registry_keys(
+        &pfx_dir,
+        &game.title,
+        exe_path,
+    ))
+}
+
+#[tauri::command]
+pub async fn migrate_play_game_prefix_cmd(
+    play: State<'_, crate::play::PlayController>,
+    req: crate::play::regedit::PrefixMigrationRequest,
+) -> Result<crate::play::regedit::PrefixMigrationResult, DbError> {
+    crate::play::regedit::migrate_game_between_prefixes(play.app_data_dir(), req)
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn export_play_game_config_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+    dest_path: String,
+    format: crate::play::config_io::ExportFormat,
+    include_prefix: bool,
+) -> Result<crate::play::config_io::ExportSummary, DbError> {
+    let shelf = play.list_play_shelf(false).await?;
+    let title = shelf
+        .into_iter()
+        .find(|g| g.work_uid == work_uid)
+        .map(|g| g.title)
+        .unwrap_or_else(|| work_uid.clone());
+    crate::play::config_io::export_game_config(
+        play.app_data_dir(),
+        &work_uid,
+        &title,
+        std::path::Path::new(&dest_path),
+        format,
+        include_prefix,
+    )
+    .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn inspect_play_config_file_cmd(
+    play: State<'_, crate::play::PlayController>,
+    file_path: String,
+) -> Result<crate::play::config_io::ConfigImportPreview, DbError> {
+    crate::play::config_io::inspect_config_file(
+        play.app_data_dir(),
+        std::path::Path::new(&file_path),
+    )
+    .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn import_play_game_config_cmd(
+    play: State<'_, crate::play::PlayController>,
+    req: crate::play::config_io::ImportGameConfigRequest,
+) -> Result<crate::play::GameLaunchProfile, DbError> {
+    crate::play::config_io::import_game_config(play.app_data_dir(), req)
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn get_play_game_savedata_config_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<crate::play::savedata::GameSavedataConfig, DbError> {
+    Ok(crate::play::savedata::get_game_savedata_config(
+        play.app_data_dir(),
+        &work_uid,
+    ))
+}
+
+#[tauri::command]
+pub async fn save_play_game_savedata_config_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+    config: crate::play::savedata::GameSavedataConfig,
+) -> Result<crate::play::savedata::GameSavedataConfig, DbError> {
+    crate::play::savedata::save_game_savedata_config(play.app_data_dir(), &work_uid, config)
+}
+
+#[tauri::command]
+pub async fn auto_detect_play_game_savedata_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<Vec<crate::play::savedata::DetectedSavedataCandidate>, DbError> {
+    let shelf = play.list_play_shelf(false).await?;
+    let game = shelf
+        .into_iter()
+        .find(|g| g.work_uid == work_uid)
+        .ok_or_else(|| DbError::NotFound(format!("Work '{work_uid}' not found on Play shelf")))?;
+    let exe_path = game
+        .profile
+        .as_ref()
+        .map(|p| p.exe_path.as_str())
+        .unwrap_or("");
+    let prefix_path = game.profile.as_ref().and_then(|p| {
+        if let Some(ref name) = p.managed_prefix {
+            crate::play::runtime::prefixes::load_prefixes(play.app_data_dir())
+                .into_iter()
+                .find(|pfx| pfx.name == *name)
+                .map(|pfx| pfx.path)
+        } else {
+            p.wine_prefix.clone()
+        }
+    });
+    Ok(crate::play::savedata::auto_detect_game_savedata(
+        exe_path,
+        prefix_path.as_deref(),
+        &game.title,
+    ))
+}
+
+#[tauri::command]
+pub async fn sync_play_game_savedata_cmd(
+    play: State<'_, crate::play::PlayController>,
+    sync: State<'_, crate::sync::SyncController>,
+    work_uid: String,
+    resolution: Option<crate::play::savedata::ConflictResolution>,
+) -> Result<crate::play::savedata::SavedataSyncResult, DbError> {
+    let transport = sync
+        .open_active_transport()
+        .await
+        .map_err(|e| DbError::Validation(format!("Sync transport unavailable: {e}")))?;
+    crate::play::savedata::sync_game_savedata(
+        play.app_data_dir(),
+        &work_uid,
+        transport.as_ref(),
+        resolution.unwrap_or_default(),
+    )
+    .await
+    .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn reset_play_game_sync_manifest_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<(), DbError> {
+    crate::play::savedata::reset_game_sync_manifest(play.app_data_dir(), &work_uid)
+}
+
+#[tauri::command]
 pub async fn list_remote_play_catalog_cmd(
     connect: State<'_, crate::connect::ConnectController>,
 ) -> Result<Vec<crate::connect::RemotePlayCatalogItem>, DbError> {

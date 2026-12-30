@@ -12,6 +12,7 @@ import {
 import type {
   AgentScriptEntry,
   AppServices,
+  EmulatorPlatform,
   EnvPreset,
   GameLauncherKind,
   HookEngineKind,
@@ -21,6 +22,7 @@ import type {
   PlayShelfGame,
   PrefixView,
 } from "../services/types";
+import { GameAdvancedPanel } from "./GameAdvancedPanel";
 
 export interface GameBindModalProps {
   open: boolean;
@@ -117,6 +119,10 @@ export function GameBindModal({
   const [preLaunchScript, setPreLaunchScript] = useState("");
   const [preLaunchScriptWait, setPreLaunchScriptWait] = useState(false);
   const [exitScript, setExitScript] = useState("");
+  const [registryKey, setRegistryKey] = useState("");
+  const [emulatorPlatform, setEmulatorPlatform] = useState<
+    EmulatorPlatform | ""
+  >("");
 
   const [preferredEngine, setPreferredEngine] = useState<HookEngineKind>("luna");
   const [agentScriptPath, setAgentScriptPath] = useState("");
@@ -183,6 +189,8 @@ export function GameBindModal({
       setPreLaunchScript(p?.preLaunchScript ?? "");
       setPreLaunchScriptWait(Boolean(p?.preLaunchScriptWait));
       setExitScript(p?.exitScript ?? "");
+      setRegistryKey(p?.registryKey ?? "");
+      setEmulatorPlatform(p?.emulatorPlatform ?? "");
       setPreferredEngine(p?.preferredEngine ?? "luna");
       setAgentScriptPath(p?.agentScriptPath ?? "");
       setWebsocketUrl(p?.websocketUrl ?? "");
@@ -215,6 +223,8 @@ export function GameBindModal({
       setPreLaunchScript("");
       setPreLaunchScriptWait(false);
       setExitScript("");
+      setRegistryKey("");
+      setEmulatorPlatform("");
       setPreferredEngine("luna");
       setAgentScriptPath("");
       setWebsocketUrl("");
@@ -365,6 +375,11 @@ export function GameBindModal({
         preLaunchScript: preLaunchScript.trim(),
         preLaunchScriptWait,
         exitScript: exitScript.trim(),
+        registryKey: registryKey.trim(),
+        emulatorPlatform:
+          launcherKind === "emulator" && emulatorPlatform
+            ? emulatorPlatform
+            : null,
         preferredEngine,
         agentScriptPath: agentScriptPath.trim() || null,
         websocketUrl: websocketUrl.trim() || null,
@@ -1126,7 +1141,47 @@ export function GameBindModal({
                     </pre>
                   </div>
                 )}
+
+                {launcherKind === "emulator" && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Emulator Platform
+                    </span>
+                    <select
+                      value={emulatorPlatform}
+                      onChange={(e) =>
+                        setEmulatorPlatform(
+                          e.target.value as EmulatorPlatform | "",
+                        )
+                      }
+                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs"
+                    >
+                      <option value="">Select emulator platform…</option>
+                      <option value="psx">PSX</option>
+                      <option value="ps2">PS2</option>
+                      <option value="ps3">PS3</option>
+                      <option value="psp">PSP</option>
+                      <option value="switch">Switch</option>
+                      <option value="three_ds">3DS</option>
+                      <option value="nds">NDS</option>
+                      <option value="ps_vita">PS Vita</option>
+                      <option value="pc98">PC-98 (RetroArch + np2kai)</option>
+                    </select>
+                  </label>
+                )}
               </div>
+            )}
+
+            {services.kind !== "web" && isEditing && initialGame && (
+              <GameAdvancedPanel
+                services={services}
+                workUid={initialGame.workUid}
+                managedPrefix={managedPrefix}
+                managedPrefixes={managedPrefixes}
+                registryKey={registryKey}
+                onRegistryKeyChange={setRegistryKey}
+                onProfileReloadRequested={() => onSaved(initialGame.workUid)}
+              />
             )}
           </div>
         </div>

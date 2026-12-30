@@ -1501,6 +1501,58 @@ export function createDesktopServices(): AppServices {
     openPlayPrefixTerminal(prefixName) {
       return invoke("open_play_prefix_terminal_cmd", { prefixName });
     },
+    getPlayEmulatorsSettings() {
+      return invoke("get_play_emulators_settings_cmd");
+    },
+    savePlayEmulatorsSettings(settings) {
+      return invoke("save_play_emulators_settings_cmd", { settings });
+    },
+    getPlayPc98BiosStatus(systemPath) {
+      return invoke("get_play_pc98_bios_status_cmd", {
+        systemPath: systemPath ?? null,
+      });
+    },
+    detectPlayGameRegistryKeys(workUid, prefixName) {
+      return invoke("detect_play_game_registry_keys_cmd", {
+        workUid,
+        prefixName: prefixName ?? null,
+      });
+    },
+    migratePlayGamePrefix(req) {
+      return invoke("migrate_play_game_prefix_cmd", { req });
+    },
+    exportPlayGameConfig(workUid, destPath, format, includePrefix) {
+      return invoke("export_play_game_config_cmd", {
+        workUid,
+        destPath,
+        format,
+        includePrefix,
+      });
+    },
+    inspectPlayConfigFile(filePath) {
+      return invoke("inspect_play_config_file_cmd", { filePath });
+    },
+    importPlayGameConfig(req) {
+      return invoke("import_play_game_config_cmd", { req });
+    },
+    getPlayGameSavedataConfig(workUid) {
+      return invoke("get_play_game_savedata_config_cmd", { workUid });
+    },
+    savePlayGameSavedataConfig(workUid, config) {
+      return invoke("save_play_game_savedata_config_cmd", { workUid, config });
+    },
+    autoDetectPlayGameSavedata(workUid) {
+      return invoke("auto_detect_play_game_savedata_cmd", { workUid });
+    },
+    syncPlayGameSavedata(workUid, resolution) {
+      return invoke("sync_play_game_savedata_cmd", {
+        workUid,
+        resolution: resolution ?? "defer",
+      });
+    },
+    resetPlayGameSyncManifest(workUid) {
+      return invoke("reset_play_game_sync_manifest_cmd", { workUid });
+    },
     subscribePlayLaunchLogs(cb) {
       let active = true;
       let unlisten: (() => void) | null = null;

@@ -4,6 +4,7 @@ import {
   Cpu,
   Download,
   FolderOpen,
+  Gamepad2,
   Layers,
   Loader2,
   Plus,
@@ -18,7 +19,9 @@ import {
 import type {
   AppServices,
   CodecInfo,
+  EmulatorsSettings,
   InstalledRunner,
+  Pc98BiosStatus,
   PrefixArch,
   PrefixView,
   ResolvedRuntimePaths,
@@ -37,7 +40,7 @@ export interface PlayRuntimeModalProps {
   onMutated?: () => void;
 }
 
-type RuntimeTab = "runners" | "prefixes" | "paths" | "system";
+type RuntimeTab = "runners" | "prefixes" | "emulators" | "paths" | "system";
 
 const RUNNER_SOURCES: Array<{ id: RunnerSource; label: string }> = [
   { id: "proton_ge", label: "Proton-GE" },
@@ -83,6 +86,18 @@ export function PlayRuntimeModal({
   const [prefixes, setPrefixes] = useState<PrefixView[]>([]);
   const [codecs, setCodecs] = useState<CodecInfo[]>([]);
   const [winetricks, setWinetricks] = useState<WinetrickPreset[]>([]);
+  const [emulators, setEmulators] = useState<EmulatorsSettings>({
+    psx: { path: "", args: "" },
+    ps2: { path: "", args: "" },
+    ps3: { path: "", args: "" },
+    psp: { path: "", args: "" },
+    switch: { path: "", args: "" },
+    threeDs: { path: "", args: "" },
+    nds: { path: "", args: "" },
+    psVita: { path: "", args: "" },
+    pc98: { retroarchPath: "", corePath: "", systemPath: "", args: "" },
+  });
+  const [pc98Bios, setPc98Bios] = useState<Pc98BiosStatus | null>(null);
 
   // Runner browser
   const [runnerSource, setRunnerSource] = useState<RunnerSource>("proton_ge");
@@ -121,6 +136,8 @@ export function PlayRuntimeModal({
         pfxList,
         codecList,
         wtList,
+        emuSettings,
+        biosStatus,
       ] = await Promise.all([
         services.getPlaySystemDependencies?.() ??
           Promise.resolve({ dependencies: [], isLinux: false, isHyprland: false }),
@@ -137,6 +154,10 @@ export function PlayRuntimeModal({
         services.listPlayPrefixes?.() ?? Promise.resolve([]),
         services.getPlayCodecCatalog?.() ?? Promise.resolve([]),
         services.getPlayWinetrickPresets?.() ?? Promise.resolve([]),
+        services.getPlayEmulatorsSettings?.().catch(() => null) ??
+          Promise.resolve(null),
+        services.getPlayPc98BiosStatus?.().catch(() => null) ??
+          Promise.resolve(null),
       ]);
       setDeps(sysDeps);
       setSettings(rtSettings);
@@ -145,6 +166,8 @@ export function PlayRuntimeModal({
       setPrefixes(pfxList);
       setCodecs(codecList);
       setWinetricks(wtList);
+      if (emuSettings) setEmulators(emuSettings);
+      if (biosStatus) setPc98Bios(biosStatus);
       if (instRunners.length > 0) {
         setNewPrefixRunner((prev) => prev || instRunners[0].path);
       }
@@ -301,6 +324,21 @@ export function PlayRuntimeModal({
     }
   };
 
+  const handleSaveEmulators = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      await services.savePlayEmulatorsSettings?.(emulators);
+      const bios = await services.getPlayPc98BiosStatus?.(
+        emulators.pc98.systemPath,
+      );
+      if (bios) setPc98Bios(bios);
+      setNotice("Emulator settings saved.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   if (!open) return null;
 
   const toggleItem = (
@@ -328,7 +366,7 @@ export function PlayRuntimeModal({
                 Play Runtime &amp; Settings
               </h2>
               <p className="text-xs text-[var(--m3-on-surface-variant)]">
-                Manage Wine/Proton runners, VN prefixes, codecs, winetricks, and
+                Manage Wine/Proton runners, VN prefixes, emulators, codecs, and
                 launcher paths
               </p>
             </div>
@@ -348,6 +386,7 @@ export function PlayRuntimeModal({
             [
               { id: "prefixes", label: "Prefixes", icon: Layers },
               { id: "runners", label: "Runners", icon: Download },
+              { id: "emulators", label: "Emulators", icon: Gamepad2 },
               { id: "paths", label: "Paths & Defaults", icon: FolderOpen },
               { id: "system", label: "System Check", icon: Cpu },
             ] as const
@@ -859,6 +898,145 @@ export function PlayRuntimeModal({
                     ))}
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {tab === "emulators" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    { key: "psx", label: "PSX (DuckStation)" },
+                    { key: "ps2", label: "PS2 (PCSX2)" },
+                    { key: "ps3", label: "PS3 (RPCS3)" },
+                    { key: "psp", label: "PSP (PPSSPP)" },
+                    { key: "switch", label: "Switch (Ryujinx / Eden)" },
+                    { key: "threeDs", label: "3DS (Azahar / Citra)" },
+                    { key: "nds", label: "NDS (melonDS)" },
+                    { key: "psVita", label: "PS Vita (Vita3K)" },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <div
+                    key={key}
+                    className="space-y-1.5 rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] p-3 text-xs"
+                  >
+                    <div className="font-semibold text-[var(--m3-on-surface)]">
+                      {label}
+                    </div>
+                    <input
+                      type="text"
+                      value={emulators[key].path}
+                      onChange={(e) =>
+                        setEmulators({
+                          ...emulators,
+                          [key]: { ...emulators[key], path: e.target.value },
+                        })
+                      }
+                      placeholder="/usr/bin/emulator or .AppImage"
+                      className="w-full rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={emulators[key].args}
+                      onChange={(e) =>
+                        setEmulators({
+                          ...emulators,
+                          [key]: { ...emulators[key], args: e.target.value },
+                        })
+                      }
+                      placeholder="Default arguments (optional)"
+                      className="w-full rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1 font-mono text-[11px]"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-2.5 rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface-low)] p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-[var(--m3-on-surface)]">
+                    PC-98 (RetroArch + np2kai Core)
+                  </div>
+                  {pc98Bios && (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                        pc98Bios.missingFiles.length === 0
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      BIOS: {pc98Bios.foundFiles.length}/4 found
+                      {pc98Bios.missingFiles.length > 0
+                        ? ` (missing: ${pc98Bios.missingFiles.join(", ")})`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={emulators.pc98.retroarchPath}
+                    onChange={(e) =>
+                      setEmulators({
+                        ...emulators,
+                        pc98: {
+                          ...emulators.pc98,
+                          retroarchPath: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="RetroArch path (/usr/bin/retroarch)"
+                    className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                  <input
+                    type="text"
+                    value={emulators.pc98.corePath}
+                    onChange={(e) =>
+                      setEmulators({
+                        ...emulators,
+                        pc98: { ...emulators.pc98, corePath: e.target.value },
+                      })
+                    }
+                    placeholder="np2kai_libretro.so path"
+                    className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                  <input
+                    type="text"
+                    value={emulators.pc98.systemPath}
+                    onChange={(e) =>
+                      setEmulators({
+                        ...emulators,
+                        pc98: { ...emulators.pc98, systemPath: e.target.value },
+                      })
+                    }
+                    placeholder={
+                      pc98Bios?.resolvedSystemDir ?? "BIOS system dir (optional)"
+                    }
+                    className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                  <input
+                    type="text"
+                    value={emulators.pc98.args}
+                    onChange={(e) =>
+                      setEmulators({
+                        ...emulators,
+                        pc98: { ...emulators.pc98, args: e.target.value },
+                      })
+                    }
+                    placeholder="Extra RetroArch args"
+                    className="rounded-xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEmulators()}
+                  className="rounded-full bg-[var(--m3-primary)] px-4 py-2 text-xs font-medium text-[var(--m3-on-primary)]"
+                >
+                  Save Emulator Settings
+                </button>
               </div>
             </div>
           )}

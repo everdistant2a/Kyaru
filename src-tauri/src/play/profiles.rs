@@ -98,6 +98,12 @@ pub struct GameLaunchProfile {
     #[serde(default)]
     pub exit_script: String,
     #[serde(default)]
+    pub registry_key: String,
+    #[serde(default)]
+    pub emulator_platform: Option<super::emulator::EmulatorPlatform>,
+    #[serde(default)]
+    pub pc98: super::emulator::Pc98Overrides,
+    #[serde(default)]
     pub preferred_engine: HookEngineKind,
     #[serde(default)]
     pub saved_hook_signature: Option<HookSignature>,
@@ -169,6 +175,9 @@ impl GameLaunchProfile {
             pre_launch_script: String::new(),
             pre_launch_script_wait: false,
             exit_script: String::new(),
+            registry_key: String::new(),
+            emulator_platform: None,
+            pc98: super::emulator::Pc98Overrides::default(),
             preferred_engine: HookEngineKind::Luna,
             saved_hook_signature: None,
             manual_hcode: None,
@@ -201,6 +210,7 @@ impl GameLaunchProfile {
         copy.dll_overrides.clear();
         copy.pre_launch_script.clear();
         copy.exit_script.clear();
+        copy.registry_key.clear();
         copy.agent_script_path = copy.agent_script_path.as_deref().and_then(|p| {
             Path::new(p)
                 .file_name()
@@ -250,6 +260,12 @@ pub struct SaveGameProfileInput {
     pub pre_launch_script_wait: Option<bool>,
     #[serde(default)]
     pub exit_script: Option<String>,
+    #[serde(default)]
+    pub registry_key: Option<String>,
+    #[serde(default)]
+    pub emulator_platform: Option<Option<super::emulator::EmulatorPlatform>>,
+    #[serde(default)]
+    pub pc98: Option<super::emulator::Pc98Overrides>,
     #[serde(default)]
     pub preferred_engine: Option<HookEngineKind>,
     #[serde(default)]
@@ -412,6 +428,15 @@ pub fn apply_profile_update(
     if let Some(v) = input.exit_script {
         profile.exit_script = v.trim().to_string();
     }
+    if let Some(v) = input.registry_key {
+        profile.registry_key = v.trim().to_string();
+    }
+    if let Some(v) = input.emulator_platform {
+        profile.emulator_platform = v;
+    }
+    if let Some(v) = input.pc98 {
+        profile.pc98 = v;
+    }
     if let Some(v) = input.preferred_engine {
         profile.preferred_engine = v;
     }
@@ -521,6 +546,7 @@ mod tests {
                 locale_emulator: None,
                 ocr_region_norm: Some(Some(NormalizedRect::default_vn_dialogue())),
                 ocr_binarize: Some(true),
+                ..Default::default()
             },
         )
         .unwrap();
