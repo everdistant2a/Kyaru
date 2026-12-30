@@ -4747,6 +4747,34 @@ export function createMockServices(): AppServices {
       };
     },
 
+    async scanDataDuplicates() {
+      return {
+        duplicateSessions: 0,
+        duplicateReadingEvents: 0,
+        duplicateLookupEvents: 0,
+        duplicateMiningEvents: 0,
+        duplicateMilestones: 0,
+        duplicateWorkGroups: [],
+        duplicateWorksCount: 0,
+        totalDuplicates: 0,
+        sessionSamples: [],
+      };
+    },
+
+    async applyDataDeduplication() {
+      return {
+        removedSessions: 0,
+        removedReadingEvents: 0,
+        removedLookupEvents: 0,
+        removedMiningEvents: 0,
+        removedMilestones: 0,
+        mergedWorks: 0,
+        totalRemoved: 0,
+        emergencyBackupFilename: null,
+        rollupsRebuilt: 0,
+      };
+    },
+
     async exportFullBackup() {
       const snapshot = {
         kyaruMockBackup: 1,

@@ -57,6 +57,7 @@ import { KYARU_THEME_LIST } from "../theme/colorEngine";
 import { useTheme } from "../theme/ThemeContext";
 import { AnkiSettingsPanel } from "./AnkiSettingsPanel";
 import { BackupCsvPanel } from "./BackupCsvPanel";
+import { DataDeduplicationPanel } from "./DataDeduplicationPanel";
 import { DesktopQolPanel } from "./DesktopQolPanel";
 import { JimakuSettingsPanel } from "./JimakuSettingsPanel";
 import { KyaruConnectPanel } from "./KyaruConnectPanel";
@@ -699,7 +700,7 @@ export function TelemetrySettingsModal({
               className={tabButtonClass("backup")}
             >
               <Archive className="h-3.5 w-3.5" />
-              Backup
+              Data Management
             </button>
           </div>
 
@@ -883,7 +884,11 @@ export function TelemetrySettingsModal({
               />
             </div>
           ) : activeTab === "backup" ? (
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 space-y-6 overflow-y-auto p-6">
+              <DataDeduplicationPanel
+                services={services}
+                onDataChanged={() => onSaved?.()}
+              />
               <BackupCsvPanel
                 services={services}
                 onDataChanged={() => onSaved?.()}

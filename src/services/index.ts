@@ -168,6 +168,10 @@ export function createAutoWebServices(options?: {
     exportFullBackup: () => resolveBackend().then((s) => s.exportFullBackup()),
     importFullBackup: (zipBase64) =>
       resolveBackend().then((s) => s.importFullBackup(zipBase64)),
+    scanDataDuplicates: () =>
+      resolveBackend().then((s) => s.scanDataDuplicates()),
+    applyDataDeduplication: (options) =>
+      resolveBackend().then((s) => s.applyDataDeduplication(options)),
     exportMediaCsv: () => resolveBackend().then((s) => s.exportMediaCsv()),
     analyzeMediaCsv: (csvContent) =>
       resolveBackend().then((s) => s.analyzeMediaCsv(csvContent)),
@@ -520,7 +524,13 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.importYoutubeVideo(req);
       }),
-    resolveUnitVideoStream: (unitUid, quality, startSeconds, maxHeight) =>
+    resolveUnitVideoStream: (
+      unitUid,
+      quality,
+      startSeconds,
+      maxHeight,
+      forceRefresh,
+    ) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
         return s.resolveUnitVideoStream(
@@ -528,6 +538,7 @@ export function createAutoWebServices(options?: {
           quality,
           startSeconds,
           maxHeight,
+          forceRefresh,
         );
       }),
     initYoutubeChat: (urlOrId) =>
@@ -612,10 +623,10 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.nativeVideoSetRect(rect);
       }),
-    nativeVideoLoad: (unitUid, maxHeight) =>
+    nativeVideoLoad: (unitUid, maxHeight, forceRefresh) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
-        return s.nativeVideoLoad(unitUid, maxHeight);
+        return s.nativeVideoLoad(unitUid, maxHeight, forceRefresh);
       }),
     nativeVideoCommand: (command) =>
       resolveBackend().then((s) => {

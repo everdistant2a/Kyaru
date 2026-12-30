@@ -5,6 +5,7 @@ pub mod connect;
 pub mod covers;
 pub mod csv_import;
 pub mod db;
+pub mod dedup;
 pub mod dictionary;
 pub mod discord;
 pub mod fs_utils;
@@ -1140,6 +1141,8 @@ pub fn run() {
             commands::apply_gsm_import_cmd,
             commands::export_full_backup_cmd,
             commands::import_full_backup_cmd,
+            commands::scan_data_duplicates_cmd,
+            commands::apply_data_deduplication_cmd,
             commands::export_media_csv_cmd,
             commands::analyze_media_csv_cmd,
             commands::apply_media_csv_cmd,

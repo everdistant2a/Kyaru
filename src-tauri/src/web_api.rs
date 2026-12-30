@@ -464,6 +464,11 @@ pub fn build_router_with_connect(
                 "/api/v1/backup/import",
                 post(import_full_backup_handler).layer(DefaultBodyLimit::max(360 * 1024 * 1024)),
             )
+            .route("/api/v1/data/duplicates", get(scan_data_duplicates_handler))
+            .route(
+                "/api/v1/data/deduplicate",
+                post(apply_data_deduplication_handler),
+            )
             .route("/api/v1/csv/media/export", get(export_media_csv_handler))
             .route("/api/v1/csv/media/analyze", post(analyze_media_csv_handler))
             .route("/api/v1/csv/media/apply", post(apply_media_csv_handler))
@@ -2203,6 +2208,28 @@ async fn export_full_backup_handler(
         &state.db,
         &state.covers,
         state.sync.app_data_dir(),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn scan_data_duplicates_handler(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ApiError> {
+    let res = state.db.read(crate::dedup::scan_duplicates).await?;
+    Ok(Json(res))
+}
+
+async fn apply_data_deduplication_handler(
+    State(state): State<AppState>,
+    options: Option<Json<crate::dedup::DeduplicateOptions>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let opts = options.map(|Json(o)| o).unwrap_or_default();
+    let res = crate::dedup::apply_deduplication(
+        &state.db,
+        &state.covers,
+        state.sync.app_data_dir(),
+        opts,
     )
     .await?;
     Ok(Json(res))
@@ -4143,6 +4170,8 @@ struct ResolveVideoStreamQuery {
     start: Option<f64>,
     #[serde(default)]
     max_height: Option<u32>,
+    #[serde(default)]
+    force_refresh: Option<bool>,
 }
 
 async fn resolve_unit_video_stream_handler(
@@ -4196,8 +4225,13 @@ async fn resolve_unit_video_stream_handler(
         )));
     }
     if crate::video::is_youtube_url(&uri) {
-        let info =
-            crate::video::resolve_youtube_stream_info(&uri, query.max_height, false).await?;
+        let info = crate::video::resolve_youtube_stream_info_with_options(
+            &uri,
+            query.max_height,
+            false,
+            query.force_refresh.unwrap_or(false),
+        )
+        .await?;
         let youtube_video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));

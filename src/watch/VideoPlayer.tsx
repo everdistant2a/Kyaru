@@ -3529,6 +3529,10 @@ export function VideoPlayer({
                     }
                     onEnded={() => html5Handlers.onEnded()}
                     onError={(e) => {
+                      if (html5Handlers.onError()) {
+                        setHtml5PlaybackError(null);
+                        return;
+                      }
                       const code = e.currentTarget.error?.code;
                       const base =
                         code === 4

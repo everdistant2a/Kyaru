@@ -3296,7 +3296,7 @@ struct YoutubeFormatCatalog {
     fetched_at: std::time::Instant,
 }
 
-const YOUTUBE_CATALOG_CACHE_TTL_SECS: u64 = 20 * 60;
+const YOUTUBE_CATALOG_CACHE_TTL_SECS: u64 = 10 * 60;
 const YOUTUBE_LIVE_CATALOG_CACHE_TTL_SECS: u64 = 60;
 const DEFAULT_AUTO_YOUTUBE_MAX_HEIGHT: u32 = 1080;
 
@@ -3619,16 +3619,35 @@ fn select_youtube_format(
         })
 }
 
+pub fn invalidate_youtube_catalog_cache(raw_url: Option<&str>) {
+    if let Ok(mut cache) = youtube_catalog_cache().lock() {
+        match raw_url {
+            Some(url) => {
+                cache.remove(url);
+                if let Ok(validated) = validate_video_url(url) {
+                    cache.remove(&validated);
+                }
+            }
+            None => cache.clear(),
+        }
+    }
+}
+
 async fn fetch_youtube_format_catalog(
     url: &str,
     fallback_vid: Option<String>,
+    force_refresh: bool,
 ) -> Result<YoutubeFormatCatalog, DbError> {
-    if let Ok(cache) = youtube_catalog_cache().lock() {
-        if let Some(entry) = cache.get(url) {
-            if entry.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(entry) {
-                return Ok(entry.clone());
+    if !force_refresh {
+        if let Ok(cache) = youtube_catalog_cache().lock() {
+            if let Some(entry) = cache.get(url) {
+                if entry.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(entry) {
+                    return Ok(entry.clone());
+                }
             }
         }
+    } else if let Ok(mut cache) = youtube_catalog_cache().lock() {
+        cache.remove(url);
     }
 
     let output = run_ytdlp(
@@ -3667,10 +3686,21 @@ pub async fn resolve_youtube_stream_info(
     max_height: Option<u32>,
     allow_split_audio: bool,
 ) -> Result<ResolvedYoutubeStream, DbError> {
+    resolve_youtube_stream_info_with_options(raw_url, max_height, allow_split_audio, false).await
+}
+
+pub async fn resolve_youtube_stream_info_with_options(
+    raw_url: &str,
+    max_height: Option<u32>,
+    allow_split_audio: bool,
+    force_refresh: bool,
+) -> Result<ResolvedYoutubeStream, DbError> {
     let url = validate_video_url(raw_url)?;
     let fallback_vid = crate::youtube_chat::extract_youtube_video_id(&url);
 
-    if let Ok(catalog) = fetch_youtube_format_catalog(&url, fallback_vid.clone()).await {
+    if let Ok(catalog) =
+        fetch_youtube_format_catalog(&url, fallback_vid.clone(), force_refresh).await
+    {
         if let Some(selected) = select_youtube_format(&catalog, max_height, allow_split_audio) {
             return Ok(selected);
         }

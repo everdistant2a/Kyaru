@@ -454,6 +454,12 @@ export function createDesktopServices(): AppServices {
       clearDesktopCoverCache();
       return res;
     },
+    scanDataDuplicates() {
+      return invoke("scan_data_duplicates_cmd");
+    },
+    applyDataDeduplication(options) {
+      return invoke("apply_data_deduplication_cmd", { options: options ?? null });
+    },
     exportMediaCsv() {
       return invoke("export_media_csv_cmd");
     },
@@ -880,13 +886,20 @@ export function createDesktopServices(): AppServices {
     importYoutubeVideo(req) {
       return invoke("import_youtube_video_cmd", { req });
     },
-    resolveUnitVideoStream(unitUid, quality, startSeconds, maxHeight) {
+    resolveUnitVideoStream(
+      unitUid,
+      quality,
+      startSeconds,
+      maxHeight,
+      forceRefresh,
+    ) {
       const args: Record<string, unknown> = { unitUid };
       if (quality !== undefined) args.quality = quality;
       if (startSeconds !== undefined) args.startSeconds = startSeconds;
       if (maxHeight !== undefined && maxHeight !== null) {
         args.maxHeight = maxHeight;
       }
+      if (forceRefresh) args.forceRefresh = true;
       return invoke("resolve_unit_video_stream_cmd", args);
     },
     initYoutubeChat(urlOrId) {
@@ -938,11 +951,12 @@ export function createDesktopServices(): AppServices {
     nativeVideoSetRect(rect) {
       return invoke("native_video_set_rect_cmd", { rect });
     },
-    nativeVideoLoad(unitUid, maxHeight) {
+    nativeVideoLoad(unitUid, maxHeight, forceRefresh) {
       const args: Record<string, unknown> = { unitUid };
       if (maxHeight !== undefined && maxHeight !== null) {
         args.maxHeight = maxHeight;
       }
+      if (forceRefresh) args.forceRefresh = true;
       return invoke("native_video_load_cmd", args);
     },
     nativeVideoCommand(command) {

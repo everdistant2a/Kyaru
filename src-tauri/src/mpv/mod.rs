@@ -33,7 +33,8 @@ use tokio::sync::broadcast;
 use crate::db::error::DbError;
 use crate::mpv::ffi::{
     mpv_event_end_file, mpv_event_property, mpv_handle, mpv_node, mpv_node_u, LibMpv,
-    MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_NONE, MPV_EVENT_PROPERTY_CHANGE,
+    MPV_END_FILE_REASON_ERROR, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_NONE,
+    MPV_EVENT_PROPERTY_CHANGE,
     MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE,
     MPV_FORMAT_NODE_ARRAY, MPV_FORMAT_NODE_MAP, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
 };
@@ -404,6 +405,7 @@ struct ControllerInner {
     resource_dirs: Vec<PathBuf>,
     load_probe: Mutex<Option<Result<Arc<LibMpv>, String>>>,
     instance: Mutex<Option<Arc<MpvInstance>>>,
+    lifecycle_lock: Mutex<()>,
     plugin_plan: Mutex<Option<plugins::MpvRuntimePluginPlan>>,
     plugin_plan_dirty: AtomicBool,
     surface: Box<dyn NativeVideoSurface>,
@@ -440,6 +442,7 @@ impl NativeVideoController {
                 resource_dirs,
                 load_probe: Mutex::new(None),
                 instance: Mutex::new(None),
+                lifecycle_lock: Mutex::new(()),
                 plugin_plan: Mutex::new(None),
                 plugin_plan_dirty: AtomicBool::new(false),
                 surface,
@@ -903,7 +906,7 @@ impl NativeVideoController {
                         MPV_EVENT_END_FILE => {
                             if !ev.data.is_null() {
                                 let ef = unsafe { &*(ev.data as *const mpv_event_end_file) };
-                                if ef.error < 0 {
+                                if ef.reason == MPV_END_FILE_REASON_ERROR && ef.error < 0 {
                                     let msg = thread_lib.err_to_string(ef.error);
                                     if let Ok(mut st) = thread_state.lock() {
                                         st.error = Some(msg);
@@ -973,6 +976,11 @@ impl NativeVideoController {
     }
 
     pub fn mount(&self, window: &WebviewWindow, rect: SurfaceRect) -> Result<NativeVideoState, DbError> {
+        let _lifecycle = self
+            .inner
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !self.inner.surface.is_supported() {
             return Err(DbError::Validation(format!(
                 "Native GPU underlay ({}) is not supported on this OS",
@@ -1294,6 +1302,11 @@ impl NativeVideoController {
     ///    next video session boots cleanly with the updated plugin plan.
     /// 5. Reset visible state.
     pub fn unmount(&self, window: &WebviewWindow) -> Result<(), DbError> {
+        let _lifecycle = self
+            .inner
+            .lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         self.inner.mount_generation.fetch_add(1, Ordering::AcqRel);
         let dirty = self
             .inner
@@ -1309,6 +1322,9 @@ impl NativeVideoController {
             inst.stream_registry.cancel_all();
             let _ = self.set_prop_string(&inst.lib, inst.handle, "vid", "auto");
             let _ = self.set_prop_string(&inst.lib, inst.handle, "pause", "yes");
+            let _ = self.set_prop_string_list(&inst.lib, inst.handle, "audio-files", &[]);
+            let _ = self.set_prop_string_list(&inst.lib, inst.handle, "http-header-fields", &[]);
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "");
             let _ = self.send_command(&inst.lib, inst.handle, &["stop"]);
         }
         let _ = self.inner.surface.unmount(window);

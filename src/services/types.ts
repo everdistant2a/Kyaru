@@ -675,6 +675,10 @@ export interface AppServices {
   applyGsmImport(req: GsmImportApplyRequest): Promise<GsmImportResult>;
   exportFullBackup(): Promise<FullBackupExportResponse>;
   importFullBackup(zipBase64: string): Promise<FullBackupRestoreResult>;
+  scanDataDuplicates(): Promise<DeduplicateScanResult>;
+  applyDataDeduplication(
+    options?: DeduplicateOptions,
+  ): Promise<DeduplicateApplyResult>;
   exportMediaCsv(): Promise<CsvExportResponse>;
   analyzeMediaCsv(csvContent: string): Promise<MediaCsvAnalysis>;
   applyMediaCsv(req: MediaCsvApplyRequest): Promise<MediaCsvApplyResult>;
@@ -819,6 +823,7 @@ export interface AppServices {
     quality?: ConnectVideoQuality,
     startSeconds?: number,
     maxHeight?: number | null,
+    forceRefresh?: boolean,
   ): Promise<ResolvedVideoStream>;
   initYoutubeChat(urlOrId: string): Promise<YoutubeChatSession>;
   pollYoutubeChat(input: PollYoutubeChatInput): Promise<PollYoutubeChatResult>;
@@ -843,6 +848,7 @@ export interface AppServices {
   nativeVideoLoad(
     unitUid: string,
     maxHeight?: number | null,
+    forceRefresh?: boolean,
   ): Promise<NativeVideoLoadResult>;
   nativeVideoCommand(command: NativeVideoCommand): Promise<NativeVideoState>;
   nativeVideoUnmount(): Promise<void>;
@@ -4919,3 +4925,54 @@ export interface RemotePlaySessionState {
 }
 
 
+
+export interface DuplicateWorkGroupPreview {
+  normalizedTitle: string;
+  variant: string;
+  category: string;
+  keepWorkUid: string;
+  keepTitle: string;
+  mergeWorkUids: string[];
+  mergeTitles: string[];
+}
+
+export interface DuplicateSessionSample {
+  workTitle: string;
+  anchorDate: string;
+  duplicateCount: number;
+  charactersRead: number;
+  activeReadingSeconds: number;
+}
+
+export interface DeduplicateScanResult {
+  duplicateSessions: number;
+  duplicateReadingEvents: number;
+  duplicateLookupEvents: number;
+  duplicateMiningEvents: number;
+  duplicateMilestones: number;
+  duplicateWorkGroups: DuplicateWorkGroupPreview[];
+  duplicateWorksCount: number;
+  totalDuplicates: number;
+  sessionSamples: DuplicateSessionSample[];
+}
+
+export interface DeduplicateOptions {
+  sessions: boolean;
+  readingEvents: boolean;
+  lookupEvents: boolean;
+  miningEvents: boolean;
+  milestones: boolean;
+  mergeDuplicateWorks: boolean;
+}
+
+export interface DeduplicateApplyResult {
+  removedSessions: number;
+  removedReadingEvents: number;
+  removedLookupEvents: number;
+  removedMiningEvents: number;
+  removedMilestones: number;
+  mergedWorks: number;
+  totalRemoved: number;
+  emergencyBackupFilename: string | null;
+  rollupsRebuilt: number;
+}

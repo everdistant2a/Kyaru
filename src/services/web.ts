@@ -508,6 +508,15 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify({ zipBase64 }),
       });
     },
+    scanDataDuplicates() {
+      return requestJson(api("/data/duplicates"));
+    },
+    applyDataDeduplication(options) {
+      return requestJson(api("/data/deduplicate"), {
+        method: "POST",
+        body: JSON.stringify(options ?? {}),
+      });
+    },
     exportMediaCsv() {
       return requestJson(api("/csv/media/export"));
     },
@@ -1204,7 +1213,13 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify(req),
       });
     },
-    async resolveUnitVideoStream(unitUid, quality, startSeconds, maxHeight) {
+    async resolveUnitVideoStream(
+      unitUid,
+      quality,
+      startSeconds,
+      maxHeight,
+      forceRefresh,
+    ) {
       const params = new URLSearchParams();
       if (quality) params.set("quality", quality);
       if (startSeconds !== undefined && startSeconds !== null && startSeconds > 0) {
@@ -1212,6 +1227,9 @@ export function createWebServices(baseUrl = ""): AppServices {
       }
       if (maxHeight !== undefined && maxHeight !== null && maxHeight > 0) {
         params.set("maxHeight", String(maxHeight));
+      }
+      if (forceRefresh) {
+        params.set("forceRefresh", "true");
       }
       const qs = params.toString();
       const res = await requestJson<import("./types").ResolvedVideoStream>(

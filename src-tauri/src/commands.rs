@@ -835,6 +835,32 @@ pub async fn import_full_backup_cmd(
 }
 
 #[tauri::command]
+pub async fn scan_data_duplicates_cmd(
+    db: State<'_, DbHandle>,
+) -> Result<crate::dedup::DeduplicateScanResult, String> {
+    db.read(crate::dedup::scan_duplicates)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn apply_data_deduplication_cmd(
+    db: State<'_, DbHandle>,
+    covers: State<'_, CoverStore>,
+    sync: State<'_, crate::sync::SyncController>,
+    options: Option<crate::dedup::DeduplicateOptions>,
+) -> Result<crate::dedup::DeduplicateApplyResult, String> {
+    crate::dedup::apply_deduplication(
+        db.inner(),
+        covers.inner(),
+        sync.app_data_dir(),
+        options.unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn export_media_csv_cmd(
     db: State<'_, DbHandle>,
 ) -> Result<crate::csv_import::CsvExportResponse, String> {
@@ -2194,6 +2220,7 @@ pub async fn resolve_unit_video_stream_cmd(
     quality: Option<crate::connect::ConnectVideoQuality>,
     start_seconds: Option<f64>,
     max_height: Option<u32>,
+    force_refresh: Option<bool>,
 ) -> Result<crate::video::ResolvedVideoStream, DbError> {
     let unit_opt = db
         .read({
@@ -2236,7 +2263,13 @@ pub async fn resolve_unit_video_stream_cmd(
     }
 
     if crate::video::is_youtube_url(&uri) {
-        let info = crate::video::resolve_youtube_stream_info(&uri, max_height, false).await?;
+        let info = crate::video::resolve_youtube_stream_info_with_options(
+            &uri,
+            max_height,
+            false,
+            force_refresh.unwrap_or(false),
+        )
+        .await?;
         let youtube_video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(&uri));
@@ -2419,6 +2452,7 @@ pub async fn native_video_load_cmd(
     native_video: State<'_, crate::mpv::NativeVideoController>,
     unit_uid: String,
     max_height: Option<u32>,
+    force_refresh: Option<bool>,
 ) -> Result<crate::mpv::NativeVideoLoadResult, DbError> {
     let mount_gen = native_video.current_mount_generation();
     let uid_lookup = unit_uid.clone();
@@ -2435,7 +2469,13 @@ pub async fn native_video_load_cmd(
         return native_video.load_source(&unit_uid, &stream_url, false, Some(mount_gen));
     }
     if crate::video::is_youtube_url(trimmed) {
-        let info = crate::video::resolve_youtube_stream_info(trimmed, max_height, true).await?;
+        let info = crate::video::resolve_youtube_stream_info_with_options(
+            trimmed,
+            max_height,
+            true,
+            force_refresh.unwrap_or(false),
+        )
+        .await?;
         let video_id = info
             .video_id
             .or_else(|| crate::youtube_chat::extract_youtube_video_id(trimmed))

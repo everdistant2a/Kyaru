@@ -54,6 +54,7 @@ pub const MPV_EVENT_QUEUE_OVERFLOW: mpv_event_id = 24;
 
 pub const MPV_ERROR_SUCCESS: c_int = 0;
 pub const MPV_ERROR_GENERIC: c_int = -20;
+pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 // `mpv_render_param_type`
 pub type mpv_render_param_type = c_int;
