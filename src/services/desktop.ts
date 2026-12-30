@@ -1358,6 +1358,12 @@ export function createDesktopServices(): AppServices {
     savePlayTextReplacements(rules) {
       return invoke("save_play_text_replacements_cmd", { rules });
     },
+    getPlayTexthookerSettings() {
+      return invoke("get_play_texthooker_settings_cmd");
+    },
+    savePlayTexthookerSettings(settings) {
+      return invoke("save_play_texthooker_settings_cmd", { settings });
+    },
     autoPickPlayHookThread(lines) {
       return invoke("auto_pick_play_hook_thread_cmd", { lines });
     },

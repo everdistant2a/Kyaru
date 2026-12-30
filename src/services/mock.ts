@@ -406,6 +406,27 @@ export function createMockServices(): AppServices {
     matchedAgent: null,
   };
   let mockPlayReplacements: import("./types").TextReplacementRule[] = [];
+  let mockTexthookerSettings: import("./types").TexthookerSettingsSnapshot = {
+    defaults: {
+      showCard: "always",
+      cardLook: "theme",
+      autoAlign: true,
+      textSize: "medium",
+      backgroundOpacity: 1.0,
+      hookAutomatically: true,
+      agentScripts: true,
+      customScripts: false,
+      lineDelayMs: 100,
+      separateSpeakerNames: true,
+      repeatedCharacters: "auto",
+      joinSplitLines: true,
+      removeScriptCodes: true,
+      ocrOtherText: true,
+      autoOcrOtherText: true,
+      showOcrInLog: false,
+    },
+    perGame: {},
+  };
   const mockCustomHookProcesses = new Map<string, string>();
   let mockCapturePreview: import("./types").CapturePreviewSnapshot | null =
     null;
@@ -427,6 +448,10 @@ export function createMockServices(): AppServices {
       showFurigana: true,
       gamepadMode: "game",
       cardRectNorm: { x: 0.1, y: 0.74, width: 0.8, height: 0.2 },
+      showCard: "always",
+      cardLook: "theme",
+      autoAlign: true,
+      separateSpeakerNames: true,
     },
     currentLineId: null,
     currentText: "",
@@ -10480,6 +10505,40 @@ export function createMockServices(): AppServices {
       mockPlayReplacements = [...rules];
       return [...mockPlayReplacements];
     },
+    async getPlayTexthookerSettings() {
+      return structuredClone(mockTexthookerSettings);
+    },
+    async savePlayTexthookerSettings(settings) {
+      const cloned = structuredClone(settings);
+      cloned.defaults.lineDelayMs = Math.max(
+        50,
+        Math.min(1200, cloned.defaults.lineDelayMs),
+      );
+      cloned.defaults.backgroundOpacity = Math.max(
+        0.4,
+        Math.min(1.0, cloned.defaults.backgroundOpacity),
+      );
+      if (cloned.defaults.cardLook === "transparent") {
+        cloned.defaults.autoAlign = true;
+      }
+      mockTexthookerSettings = cloned;
+      mockPlayOverlay = {
+        ...mockPlayOverlay,
+        config: {
+          ...mockPlayOverlay.config,
+          showCard: cloned.defaults.showCard,
+          cardLook: cloned.defaults.cardLook,
+          autoAlign: cloned.defaults.autoAlign,
+          opacity: cloned.defaults.backgroundOpacity,
+          separateSpeakerNames: cloned.defaults.separateSpeakerNames,
+          ...(cloned.defaults.cardLook === "transparent"
+            ? { mode: "in_place_aligned" as const }
+            : {}),
+        },
+      };
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      return structuredClone(mockTexthookerSettings);
+    },
     async searchPlayAgentScripts(query) {
       const all: import("./types").AgentScriptEntry[] = [
         {
@@ -10696,34 +10755,45 @@ export function createMockServices(): AppServices {
       return { ...mockPlayOverlay };
     },
     async updatePlayOverlayConfig(patch) {
+      const nextConfig = {
+        ...mockPlayOverlay.config,
+        ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+        ...(patch.opacity !== undefined ? { opacity: patch.opacity } : {}),
+        ...(patch.fontSizePx !== undefined
+          ? { fontSizePx: patch.fontSizePx }
+          : {}),
+        ...(patch.maxWidthPx !== undefined
+          ? { maxWidthPx: patch.maxWidthPx }
+          : {}),
+        ...(patch.clickThrough !== undefined
+          ? { clickThrough: patch.clickThrough }
+          : {}),
+        ...(patch.autoPauseOnLookup !== undefined
+          ? { autoPauseOnLookup: patch.autoPauseOnLookup }
+          : {}),
+        ...(patch.showFurigana !== undefined
+          ? { showFurigana: patch.showFurigana }
+          : {}),
+        ...(patch.gamepadMode !== undefined
+          ? { gamepadMode: patch.gamepadMode }
+          : {}),
+        ...(patch.cardRectNorm !== undefined
+          ? { cardRectNorm: patch.cardRectNorm }
+          : {}),
+        ...(patch.showCard !== undefined ? { showCard: patch.showCard } : {}),
+        ...(patch.cardLook !== undefined ? { cardLook: patch.cardLook } : {}),
+        ...(patch.autoAlign !== undefined ? { autoAlign: patch.autoAlign } : {}),
+        ...(patch.separateSpeakerNames !== undefined
+          ? { separateSpeakerNames: patch.separateSpeakerNames }
+          : {}),
+      };
+      if (nextConfig.cardLook === "transparent") {
+        nextConfig.autoAlign = true;
+        nextConfig.mode = "in_place_aligned";
+      }
       mockPlayOverlay = {
         ...mockPlayOverlay,
-        config: {
-          ...mockPlayOverlay.config,
-          ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
-          ...(patch.opacity !== undefined ? { opacity: patch.opacity } : {}),
-          ...(patch.fontSizePx !== undefined
-            ? { fontSizePx: patch.fontSizePx }
-            : {}),
-          ...(patch.maxWidthPx !== undefined
-            ? { maxWidthPx: patch.maxWidthPx }
-            : {}),
-          ...(patch.clickThrough !== undefined
-            ? { clickThrough: patch.clickThrough }
-            : {}),
-          ...(patch.autoPauseOnLookup !== undefined
-            ? { autoPauseOnLookup: patch.autoPauseOnLookup }
-            : {}),
-          ...(patch.showFurigana !== undefined
-            ? { showFurigana: patch.showFurigana }
-            : {}),
-          ...(patch.gamepadMode !== undefined
-            ? { gamepadMode: patch.gamepadMode }
-            : {}),
-          ...(patch.cardRectNorm !== undefined
-            ? { cardRectNorm: patch.cardRectNorm }
-            : {}),
-        },
+        config: nextConfig,
         lookupPaused:
           patch.autoPauseOnLookup === false
             ? false

@@ -22,6 +22,7 @@ export interface CaptureSourcePickerProps {
   services: AppServices;
   selectedSourceId: string;
   probeNonce?: number;
+  embedded?: boolean;
   onSelectSource: (
     source: CaptureSourceInfo,
     target: HookTargetInfo | null,
@@ -109,6 +110,7 @@ export function CaptureSourcePicker({
   services,
   selectedSourceId,
   probeNonce = 0,
+  embedded = false,
   onSelectSource,
   onSourcesLoaded,
 }: CaptureSourcePickerProps) {
@@ -307,7 +309,11 @@ export function CaptureSourcePicker({
   return (
     <div
       aria-label="Capture Source Picker"
-      className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4"
+      className={
+        embedded
+          ? "space-y-3"
+          : "space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4"
+      }
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">

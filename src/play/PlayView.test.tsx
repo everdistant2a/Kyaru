@@ -19,6 +19,32 @@ afterEach(() => {
   cleanup();
 });
 
+async function chooseSourceInModal(
+  workbench: HTMLElement,
+  sourceId: string,
+): Promise<void> {
+  const chooseBtn =
+    within(workbench).queryByRole("button", { name: /Choose a source/i }) ??
+    within(workbench).getByRole("button", { name: /Change source/i });
+  fireEvent.click(chooseBtn);
+
+  const dialog = await screen.findByRole("dialog", {
+    name: /Choose a source/i,
+  });
+
+  const card = (await waitFor(() => {
+    const el = dialog.querySelector(`[data-capture-source-id="${sourceId}"]`);
+    expect(el).toBeTruthy();
+    return el as HTMLElement;
+  })) as HTMLElement;
+
+  fireEvent.click(card);
+
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: /Choose a source/i })).toBeNull();
+  });
+}
+
 describe("PlayView", () => {
   it("renders the stat-free Play shelf and calls onTitleChange('Play')", async () => {
     const services = createMockServices();
@@ -108,11 +134,15 @@ describe("PlayView", () => {
     expect(within(scriptsCard).getByText("Built-in")).toBeTruthy();
     expect(within(fridaNativeCard).getByText("Built-in")).toBeTruthy();
     expect(within(fridaWineCard).getByText("Built-in")).toBeTruthy();
-    expect(within(lunaCard).queryByRole("button", { name: /Uninstall/i })).toBeNull();
+    expect(
+      within(lunaCard).queryByRole("button", { name: /Uninstall/i }),
+    ).toBeNull();
 
     expect(within(vocrCard).getByText("Not installed")).toBeTruthy();
     expect(within(meikiCard).getByText("Not installed")).toBeTruthy();
-    expect(within(meikiCard).getByRole("button", { name: /^Download$/i })).toBeTruthy();
+    expect(
+      within(meikiCard).getByRole("button", { name: /^Download$/i }),
+    ).toBeTruthy();
 
     fireEvent.click(
       within(vocrCard).getByRole("button", { name: /^Download$/i }),
@@ -257,20 +287,24 @@ describe("PlayView", () => {
       ).toBeNull();
     });
 
-    // Cleanly settle the mocked in-flight promise after modal dismiss.
     await act(async () => {
       rejectInstall(new Error("Download cancelled"));
     });
   });
 
-  it("starts a hook session in HookWorkbench, filters likely-noise threads, and renders ingested Japanese dialogue", async () => {
+  it("opens SourcePickerModal via 'Choose a source', selects a window, switches Text selector to Hook, and filters likely-noise threads in HookControls", async () => {
     const services = createMockServices();
+    const baseStartFromSource = services.startPlayHookFromSource.bind(services);
+    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
 
-    const baseStart = services.startPlayHookSession.bind(services);
-    vi.spyOn(services, "startPlayHookSession").mockImplementation(
-      async (input) => {
-        const snap = await baseStart(input);
-        const enriched: PlaySessionSnapshot = {
+    startFromSourceSpy.mockImplementation(
+      async (sourceId, workUid, engineOverride) => {
+        const snap = await baseStartFromSource(
+          sourceId,
+          workUid,
+          engineOverride,
+        );
+        return {
           ...snap,
           preloadedModules: ["TextractorHook.dll"],
           signatureAutoSaved: true,
@@ -290,8 +324,7 @@ describe("PlayView", () => {
               updatedAtMs: Date.now(),
             },
           ],
-        };
-        return enriched;
+        } satisfies PlaySessionSnapshot;
       },
     );
 
@@ -301,7 +334,6 @@ describe("PlayView", () => {
       expect(screen.getByText("STEINS;GATE")).toBeTruthy();
     });
 
-    // Click Play / Hook on STEINS;GATE card
     const sgCard = document.querySelector(
       '[data-play-work-uid="work-steinsgate"]',
     ) as HTMLElement;
@@ -313,46 +345,54 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
-    // Expand Advanced / Manual Attach
-    fireEvent.click(
-      within(workbench).getByRole("button", {
-        name: /Advanced \/ Manual Attach/i,
-      }),
+    await chooseSourceInModal(
+      workbench,
+      "wayland-ext:window:0x4242:4242",
     );
 
-    // Wait for running process list to load
-    await waitFor(() => {
-      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+    // Switch Text selector to Hook -> immediately starts hook
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
     });
-
-    // Attach / Start session
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
-    );
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
 
     await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x4242:4242",
+        "work-steinsgate",
+        null,
+      );
       expect(within(workbench).getByText("Auto-saved")).toBeTruthy();
       expect(within(workbench).getByText(/TextractorHook\.dll/)).toBeTruthy();
     });
 
-    // Open expandable thread selector in HookControls
+    // Open Kimochi single-line Hooked Text menu (HookControls)
     fireEvent.click(
       within(workbench).getByRole("button", { name: /Select hook thread/i }),
     );
 
-    await waitFor(() => {
-      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
     });
+    expect(within(listbox).getByText(/LunaHook → Automatic/i)).toBeTruthy();
+    expect(within(listbox).getByText("Detected text")).toBeTruthy();
+    expect(within(listbox).getByText("Dialogue")).toBeTruthy();
 
-    // Noise thread is hidden by default
-    expect(within(workbench).queryByText("GetGlyphOutlineA")).toBeNull();
-    expect(within(workbench).getByText(/\(\+1\)/)).toBeTruthy();
+    // Noise thread hidden by default
+    expect(within(listbox).queryByText("GetGlyphOutlineA")).toBeNull();
+    expect(within(listbox).getByText(/\(\+1\)/)).toBeTruthy();
 
     // Toggle "Show all" on
-    fireEvent.click(within(workbench).getByLabelText(/Show all/i));
-    expect(within(workbench).getByText("GetGlyphOutlineA")).toBeTruthy();
+    fireEvent.click(within(listbox).getByLabelText(/Show all/i));
+    expect(within(listbox).getByText("GetGlyphOutlineA")).toBeTruthy();
 
-    // Ingest a Japanese dialogue line
+    // Expand Tools / Manual H-Code & Test Line to ingest a Japanese dialogue line
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Tools \/ Manual H-Code & Test Line/i,
+      }),
+    );
+
     const ingestInput = within(workbench).getByLabelText(
       /Test \/ External Dialogue Line/i,
     );
@@ -367,9 +407,140 @@ describe("PlayView", () => {
     });
   });
 
-  it("starts an OCR Mode session with a visual capture window and ingests an OCR observation line", async () => {
+  it("shows inline 'This window can't be hooked' → 'Choose the game…' flow opening HookProcessDialog and re-probing", async () => {
+    const services = createMockServices();
+    const customMap = new Map<string, string>();
+    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
+
+    vi.spyOn(services, "setPlayCustomHookProcess").mockImplementation(
+      async (windowApp, targetProgram) => {
+        const key = windowApp.trim().toLowerCase();
+        if (targetProgram) {
+          customMap.set(key, targetProgram);
+        } else {
+          customMap.delete(key);
+        }
+      },
+    );
+
+    vi.spyOn(services, "probePlayHookTargets").mockImplementation(
+      async (sourceIds) => {
+        const out: Record<
+          string,
+          Awaited<ReturnType<typeof services.probePlayHookTargets>>[string]
+        > = {};
+        for (const sid of sourceIds) {
+          if (sid.includes("4242")) {
+            const linked = customMap.get("subahibi.exe");
+            out[sid] = linked
+              ? {
+                  sourceId: sid,
+                  hookable: true,
+                  pid: 4242,
+                  bits: 32,
+                  exe: linked,
+                  emulator: false,
+                  reason: null,
+                  agent: null,
+                  via: { app: linked, auto: false },
+                }
+              : {
+                  sourceId: sid,
+                  hookable: false,
+                  pid: null,
+                  bits: null,
+                  exe: "gamescope",
+                  emulator: false,
+                  reason:
+                    "Compositor did not disclose a PID; choose a Custom Hook Process.",
+                  agent: null,
+                  via: null,
+                };
+          } else {
+            out[sid] = {
+              sourceId: sid,
+              hookable: false,
+              pid: null,
+              bits: null,
+              exe: null,
+              emulator: false,
+              reason: "Display source cannot be text-hooked (use OCR).",
+              agent: null,
+              via: null,
+            };
+          }
+        }
+        return out;
+      },
+    );
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await chooseSourceInModal(
+      workbench,
+      "wayland-ext:window:0x4242:4242",
+    );
+
+    // Select Hook on an unhookable wrapper window -> shows inline Kimochi callout
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
+    await waitFor(() => {
+      expect(
+        within(workbench).getByText("This window can't be hooked"),
+      ).toBeTruthy();
+    });
+    expect(startFromSourceSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Choose the game…/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Custom Hook Process/i,
+    });
+
+    const procRow = (await waitFor(() => {
+      const el = dialog.querySelector('[data-hook-process-pid="4242"]');
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    })) as HTMLElement;
+
+    fireEvent.click(
+      within(procRow).getByRole("button", { name: /Use Process/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Custom Hook Process/i }),
+      ).toBeNull();
+      expect(
+        within(workbench).queryByText("This window can't be hooked"),
+      ).toBeNull();
+      expect(within(workbench).getByText(/via subahibi\.exe/i)).toBeTruthy();
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x4242:4242",
+        null,
+        null,
+      );
+    });
+  });
+
+  it("opens SourcePickerModal, selects Ryujinx, toggles Crop preview, and starts OCR Mode", async () => {
     const services = createMockServices();
     const startSpy = vi.spyOn(services, "startPlayHookSession");
+    const captureSpy = vi.spyOn(services, "capturePlaySourceFrame");
     const ingestOcrSpy = vi.spyOn(services, "ingestPlayOcrObservation");
 
     render(<PlayView services={services} />);
@@ -389,26 +560,78 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
-    // Wait for CaptureSourcePicker to populate Windows & Displays
-    const ryujinxCard = (await waitFor(() => {
-      const el = workbench.querySelector(
-        '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
-      );
-      expect(el).toBeTruthy();
-      return el as HTMLElement;
-    })) as HTMLElement;
+    // Open SourcePickerModal and inspect Windows & Displays badges
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Choose a source/i }),
+    );
+    const pickerDialog = await screen.findByRole("dialog", {
+      name: /Choose a source/i,
+    });
 
+    await waitFor(() => {
+      expect(within(pickerDialog).getByText("wayland-ext")).toBeTruthy();
+      expect(within(pickerDialog).getByText("Granted")).toBeTruthy();
+      expect(
+        pickerDialog.querySelector('[data-capture-section="windows"]'),
+      ).toBeTruthy();
+      expect(
+        pickerDialog.querySelector('[data-capture-section="displays"]'),
+      ).toBeTruthy();
+      expect(within(pickerDialog).getByText("LunaHook ready")).toBeTruthy();
+      expect(within(pickerDialog).getByText("Agent: Tsukihime")).toBeTruthy();
+      expect(within(pickerDialog).getByText("DP-1")).toBeTruthy();
+      expect(within(pickerDialog).getByText("OCR only")).toBeTruthy();
+    });
+
+    const ryujinxCard = pickerDialog.querySelector(
+      '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
+    ) as HTMLElement;
     fireEvent.click(ryujinxCard);
 
-    // Toggle Binarize inside CapturePreviewPanel
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /Choose a source/i }),
+      ).toBeNull();
+    });
+
+    // Open Crop preview inside Source Card
+    fireEvent.click(within(workbench).getByRole("button", { name: /Crop/i }));
     const previewPanel = within(workbench).getByLabelText(/Capture Preview/i);
+
+    fireEvent.click(
+      within(previewPanel).getByRole("button", { name: /Capture Frame/i }),
+    );
+    await waitFor(() => {
+      expect(captureSpy).toHaveBeenCalledWith({
+        sourceId: "wayland-ext:window:0x5150:5150",
+        crop: null,
+        binarize: false,
+      });
+      expect(within(previewPanel).getByText("Frame: 1280×720")).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(previewPanel).getByRole("button", { name: /Reset Full Frame/i }),
+    );
+    expect(
+      within(previewPanel).getByText(/Crop: x=0\.00 y=0\.00 w=1\.00 h=1\.00/),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(previewPanel).getByRole("button", { name: /VN Dialogue Preset/i }),
+    );
+    expect(
+      within(previewPanel).getByText(/Crop: x=0\.05 y=0\.68 w=0\.90 h=0\.28/),
+    ).toBeTruthy();
+
     fireEvent.click(
       within(previewPanel).getByLabelText(/Binarize text for OCR/i),
     );
 
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Start OCR Mode/i }),
-    );
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^OCR$/i }));
 
     await waitFor(() => {
       expect(startSpy).toHaveBeenCalledWith(
@@ -425,10 +648,10 @@ describe("PlayView", () => {
       ).toBeTruthy();
     });
 
-    // Open Advanced / Manual Attach to feed a test OCR observation line
+    // Open Tools footer to ingest a test OCR observation line
     fireEvent.click(
       within(workbench).getByRole("button", {
-        name: /Advanced \/ Manual Attach/i,
+        name: /Tools \/ Manual H-Code & Test Line/i,
       }),
     );
 
@@ -446,13 +669,17 @@ describe("PlayView", () => {
         expect.objectContaining({ text: ocrLine }),
       ]);
       expect(within(workbench).getByText(ocrLine)).toBeTruthy();
-      expect(within(workbench).getByText("kyaru:ocr")).toBeTruthy();
+      expect(within(workbench).getByText(/kyaru:ocr/)).toBeTruthy();
     });
   });
 
-  it("triggers Auto-Pick Thread and renders the OCR Witness Vouched badge and note", async () => {
+  it("switches Agent Script vs LunaHook Automatic and Detected text in HookControls", async () => {
     const services = createMockServices();
-    const autoPickSpy = vi.spyOn(services, "autoPickPlayHookThread");
+    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
+    const selectOptionalSpy = vi.spyOn(
+      services,
+      "selectPlayHookThreadOptional",
+    );
 
     render(<PlayView services={services} />);
 
@@ -471,32 +698,156 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
-    // Wait for CaptureSourcePicker to auto-select the first window
+    await chooseSourceInModal(
+      workbench,
+      "wayland-ext:window:0x5150:5150",
+    );
+
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
     await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        "work-steinsgate",
+        null,
+      );
+      const hookControls = within(workbench).getByLabelText(
+        /Texthooker Controls/i,
+      );
+      expect(within(hookControls).getByText("Agent Script")).toBeTruthy();
       expect(
-        workbench.querySelector(
-          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
-        ),
+        hookControls.querySelector('[data-hook-status-tone="green"]'),
       ).toBeTruthy();
+    });
+
+    // Open HookControls menu and switch to LunaHook -> Automatic
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    fireEvent.click(
+      within(listbox).getByRole("option", { name: /LunaHook → Automatic/i }),
+    );
+
+    await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        "work-steinsgate",
+        "luna",
+      );
+    });
+
+    // Re-open HookControls and pick Detected text thread then Automatic
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+    const listbox2 = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    fireEvent.click(
+      within(listbox2).getByRole("option", {
+        name: /Agent Script\s+月姫のテストテキストです/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith("agent:script");
     });
 
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
     );
-
-    const autoPickBtn = await within(workbench).findByRole("button", {
-      name: /Auto-Pick Thread/i,
+    const listbox3 = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
     });
-    fireEvent.click(autoPickBtn);
+    fireEvent.click(
+      within(listbox3).getByRole("option", { name: /LunaHook → Automatic/i }),
+    );
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith(null);
+      expect(within(workbench).getByText("Automatic")).toBeTruthy();
+    });
+  });
+
+  it("opens TexthookerSettingsModal, adjusts Line delay / Repeated characters / Transparent card look (locking Auto align), and saves via savePlayTexthookerSettings", async () => {
+    const services = createMockServices();
+    const saveSettingsSpy = vi.spyOn(services, "savePlayTexthookerSettings");
+
+    render(<PlayView services={services} />);
 
     await waitFor(() => {
-      expect(autoPickSpy).toHaveBeenCalled();
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Open Text Hooker settings from Options Card
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Text Hooker settings…/i,
+      }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Text Hooker Settings/i,
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByLabelText(/Line delay/i)).toBeTruthy();
+    });
+
+    // Uncheck Auto align first to reveal Text size
+    const autoAlignCheckbox = within(dialog).getByLabelText(
+      /Auto align/i,
+    ) as HTMLInputElement;
+    expect(autoAlignCheckbox.checked).toBe(true);
+    fireEvent.click(autoAlignCheckbox);
+    expect(within(dialog).getByLabelText(/Text size/i)).toBeTruthy();
+
+    // Switch Card look to Transparent -> locks Auto align ON and hides Text size & Opacity
+    fireEvent.change(within(dialog).getByLabelText(/Card look/i), {
+      target: { value: "transparent" },
+    });
+
+    expect((within(dialog).getByLabelText(/Auto align/i) as HTMLInputElement).checked).toBe(true);
+    expect((within(dialog).getByLabelText(/Auto align/i) as HTMLInputElement).disabled).toBe(true);
+    expect(within(dialog).queryByLabelText(/Text size/i)).toBeNull();
+    expect(within(dialog).queryByLabelText(/Background opacity/i)).toBeNull();
+
+    // Adjust Line delay & Repeated characters
+    fireEvent.change(within(dialog).getByLabelText(/Line delay/i), {
+      target: { value: "250" },
+    });
+    expect(within(dialog).getByText("250 ms")).toBeTruthy();
+
+    fireEvent.change(within(dialog).getByLabelText(/Repeated characters/i), {
+      target: { value: "fixed_2" },
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(saveSettingsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaults: expect.objectContaining({
+            cardLook: "transparent",
+            autoAlign: true,
+            lineDelayMs: 250,
+            repeatedCharacters: "fixed_2",
+          }),
+        }),
+      );
       expect(
-        within(workbench).getByText("OCR Witness Vouched"),
-      ).toBeTruthy();
-      expect(
-        within(workbench).getByText(/Auto-picked thread 4242:main:1234:0/i),
-      ).toBeTruthy();
+        screen.queryByRole("dialog", { name: /Text Hooker Settings/i }),
+      ).toBeNull();
     });
   });
 
@@ -557,7 +908,6 @@ describe("PlayView", () => {
     expect(subahibiCard).toBeTruthy();
     expect(within(subahibiCard).getByText("OCR Mode")).toBeTruthy();
 
-    // Unbind profile
     fireEvent.click(
       within(subahibiCard).getByRole("button", { name: /Unbind/i }),
     );
@@ -567,7 +917,7 @@ describe("PlayView", () => {
     });
   });
 
-  it("opens Play Overlay, switches Floating Card vs In-Place Aligned, toggles Game ↔ Lookup and Auto-pause on lookup", async () => {
+  it("opens Play Overlay, toggles Overlay & Gamepad from Overlay Card, switches Floating Card vs In-Place Aligned, and triggers Auto-pause on lookup", async () => {
     const services = createMockServices();
     const toggleOverlaySpy = vi.spyOn(services, "togglePlayOverlay");
     const updateConfigSpy = vi.spyOn(services, "updatePlayOverlayConfig");
@@ -590,26 +940,25 @@ describe("PlayView", () => {
     const workbench = await screen.findByRole("region", {
       name: /Hook Workbench/i,
     });
-    await waitFor(() => {
-      expect(
-        workbench.querySelector(
-          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
-        ),
-      ).toBeTruthy();
-    });
 
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
+    await chooseSourceInModal(
+      workbench,
+      "wayland-ext:window:0x4242:4242",
     );
+
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
 
     await waitFor(() => {
       expect(within(workbench).getByText(/Attached via luna/i)).toBeTruthy();
     });
 
-    // Open Advanced / Manual Attach to ingest a Japanese dialogue line
+    // Open Tools footer to ingest a Japanese dialogue line
     fireEvent.click(
       within(workbench).getByRole("button", {
-        name: /Advanced \/ Manual Attach/i,
+        name: /Tools \/ Manual H-Code & Test Line/i,
       }),
     );
 
@@ -625,9 +974,10 @@ describe("PlayView", () => {
       expect(within(workbench).getByText(dialogueLine)).toBeTruthy();
     });
 
-    // Open Play Overlay
+    // Toggle Overlay & Gamepad from Overlay Card
+    const overlayCard = within(workbench).getByLabelText(/^Overlay Card$/i);
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Show Overlay/i }),
+      within(overlayCard).getByRole("button", { name: /Show Overlay/i }),
     );
 
     const overlay = await within(workbench).findByRole("region", {
@@ -640,7 +990,6 @@ describe("PlayView", () => {
       overlay.querySelector('[data-overlay-mode="floating_card"]'),
     ).toBeTruthy();
 
-    // Toggle Auto-pause on lookup
     fireEvent.click(
       within(overlay).getByLabelText(/Auto-pause on lookup/i),
     );
@@ -650,7 +999,6 @@ describe("PlayView", () => {
       });
     });
 
-    // Clicking a Japanese segment in Floating Card triggers lookup pause & inline lookup trigger
     const floatingCard = overlay.querySelector(
       '[data-overlay-mode="floating_card"]',
     ) as HTMLElement;
@@ -666,17 +1014,14 @@ describe("PlayView", () => {
       ).toBeTruthy();
     });
 
-    // Toggle Gamepad Mode (Game Mode -> Lookup Mode)
+    // Toggle Gamepad Mode from Overlay Card
     fireEvent.click(
-      within(overlay).getByRole("button", { name: /Game Mode/i }),
+      within(overlayCard).getByRole("button", { name: /Game ↔ Lookup/i }),
     );
     await waitFor(() => {
       expect(updateConfigSpy).toHaveBeenCalledWith({ gamepadMode: "lookup" });
       expect(
-        within(overlay).getByRole("button", { name: /Lookup Mode/i }),
-      ).toBeTruthy();
-      expect(
-        within(workbench).getByRole("button", {
+        within(overlayCard).getByRole("button", {
           name: /Game ↔ Lookup: Lookup/i,
         }),
       ).toBeTruthy();
@@ -728,25 +1073,23 @@ describe("PlayView", () => {
     const workbench = await screen.findByRole("region", {
       name: /Hook Workbench/i,
     });
-    await waitFor(() => {
-      expect(
-        workbench.querySelector(
-          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
-        ),
-      ).toBeTruthy();
-    });
 
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
+    await chooseSourceInModal(
+      workbench,
+      "wayland-ext:window:0x4242:4242",
     );
+
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
     await waitFor(() => {
       expect(within(workbench).getByText(/Attached via luna/i)).toBeTruthy();
     });
 
-    // Open Advanced / Manual Attach to ingest two lines
     fireEvent.click(
       within(workbench).getByRole("button", {
-        name: /Advanced \/ Manual Attach/i,
+        name: /Tools \/ Manual H-Code & Test Line/i,
       }),
     );
 
@@ -773,7 +1116,6 @@ describe("PlayView", () => {
       expect(listSnapshotsSpy).toHaveBeenCalledWith(20);
     });
 
-    // Mine the first line specifically via its per-line Mine button
     const firstLineCard = workbench.querySelectorAll("[data-play-line-id]");
     const targetCard = Array.from(firstLineCard).find((el) =>
       el.textContent?.includes(firstLine),
@@ -795,13 +1137,8 @@ describe("PlayView", () => {
       expect(within(toast).getByText(/Audio/i)).toBeTruthy();
     });
 
-    // Open overlay and press Shift+M while not focused in an input
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Show Overlay/i }),
-    );
-    await within(workbench).findByRole("region", { name: /Play Overlay/i });
+    // Shift+M mines the latest line
     (document.activeElement as HTMLElement | null)?.blur?.();
-
     fireEvent.keyDown(window, { key: "M", shiftKey: true });
 
     await waitFor(() => {
@@ -813,232 +1150,7 @@ describe("PlayView", () => {
     });
   });
 
-  it("renders Windows & Displays with probed Agent/LunaHook/OCR badges in CaptureSourcePicker and captures a preview frame", async () => {
-    const services = createMockServices();
-    const captureSpy = vi.spyOn(services, "capturePlaySourceFrame");
-
-    render(<PlayView services={services} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
-    const workbench = await screen.findByRole("region", {
-      name: /Hook Workbench/i,
-    });
-
-    const picker = within(workbench).getByLabelText(/Capture Source Picker/i);
-
-    await waitFor(() => {
-      expect(within(picker).getByText("wayland-ext")).toBeTruthy();
-      expect(within(picker).getByText("Granted")).toBeTruthy();
-      expect(
-        picker.querySelector('[data-capture-section="windows"]'),
-      ).toBeTruthy();
-      expect(
-        picker.querySelector('[data-capture-section="displays"]'),
-      ).toBeTruthy();
-      expect(
-        within(picker).getByText("SubaHibi — Wonderful Everyday"),
-      ).toBeTruthy();
-      expect(within(picker).getByText("1280×720")).toBeTruthy();
-      expect(within(picker).getByText("LunaHook ready")).toBeTruthy();
-      expect(within(picker).getByText("Agent: Tsukihime")).toBeTruthy();
-      expect(within(picker).getByText("DP-1")).toBeTruthy();
-      expect(within(picker).getByText("OCR only")).toBeTruthy();
-    });
-
-    // Select the Ryujinx window
-    const ryujinxCard = picker.querySelector(
-      '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
-    ) as HTMLElement;
-    fireEvent.click(ryujinxCard);
-
-    expect(ryujinxCard.getAttribute("aria-pressed")).toBe("true");
-
-    // Capture a preview frame and check dimensions & latency
-    const previewPanel = within(workbench).getByLabelText(/Capture Preview/i);
-    fireEvent.click(
-      within(previewPanel).getByRole("button", { name: /Capture Frame/i }),
-    );
-
-    await waitFor(() => {
-      expect(captureSpy).toHaveBeenCalledWith({
-        sourceId: "wayland-ext:window:0x5150:5150",
-        crop: null,
-        binarize: false,
-      });
-      expect(within(previewPanel).getByText("Frame: 1280×720")).toBeTruthy();
-      expect(within(previewPanel).getByText("Latency: 4.2 ms")).toBeTruthy();
-    });
-
-    // Test Reset Full Frame & VN Dialogue Preset
-    fireEvent.click(
-      within(previewPanel).getByRole("button", { name: /Reset Full Frame/i }),
-    );
-    expect(
-      within(previewPanel).getByText(/Crop: x=0\.00 y=0\.00 w=1\.00 h=1\.00/),
-    ).toBeTruthy();
-
-    fireEvent.click(
-      within(previewPanel).getByRole("button", {
-        name: /VN Dialogue Preset/i,
-      }),
-    );
-    expect(
-      within(previewPanel).getByText(/Crop: x=0\.05 y=0\.68 w=0\.90 h=0\.28/),
-    ).toBeTruthy();
-  });
-
-  it("starts window-first text hook via startPlayHookFromSource, switches Agent/LunaHook, and selects Automatic vs Manual threads in HookControls", async () => {
-    const services = createMockServices();
-    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
-    const selectOptionalSpy = vi.spyOn(
-      services,
-      "selectPlayHookThreadOptional",
-    );
-
-    render(<PlayView services={services} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
-    });
-
-    const sgCard = document.querySelector(
-      '[data-play-work-uid="work-steinsgate"]',
-    ) as HTMLElement;
-    fireEvent.click(
-      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
-    );
-
-    const workbench = await screen.findByRole("region", {
-      name: /Hook Workbench/i,
-    });
-
-    // Select Ryujinx (which has both Agent script and LunaHook available)
-    const ryujinxCard = (await waitFor(() => {
-      const el = workbench.querySelector(
-        '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
-      );
-      expect(el).toBeTruthy();
-      return el as HTMLElement;
-    })) as HTMLElement;
-    fireEvent.click(ryujinxCard);
-
-    // Click Start Text Hook
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
-    );
-
-    await waitFor(() => {
-      expect(startFromSourceSpy).toHaveBeenCalledWith(
-        "wayland-ext:window:0x5150:5150",
-        "work-steinsgate",
-        null,
-      );
-      const hookControls = within(workbench).getByLabelText(
-        /Texthooker Controls/i,
-      );
-      expect(within(hookControls).getByText("Agent: Tsukihime")).toBeTruthy();
-      expect(
-        hookControls.querySelector('[data-hook-status-tone="green"]'),
-      ).toBeTruthy();
-    });
-
-    // One-click switch to LunaHook
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Switch to LunaHook/i }),
-    );
-
-    await waitFor(() => {
-      expect(startFromSourceSpy).toHaveBeenCalledWith(
-        "wayland-ext:window:0x5150:5150",
-        "work-steinsgate",
-        "luna",
-      );
-    });
-
-    // Open thread selector and pick Automatic (null)
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Select hook thread/i }),
-    );
-
-    const listbox = await within(workbench).findByRole("listbox", {
-      name: /Hook Threads/i,
-    });
-    fireEvent.click(within(listbox).getByRole("option", { name: /Automatic/i }));
-
-    await waitFor(() => {
-      expect(selectOptionalSpy).toHaveBeenCalledWith(null);
-      expect(within(workbench).getByText("Thread: Automatic")).toBeTruthy();
-    });
-
-    // Pick manual thread again
-    fireEvent.click(
-      within(listbox).getByRole("option", { name: /Agent Script/i }),
-    );
-    await waitFor(() => {
-      expect(selectOptionalSpy).toHaveBeenCalledWith("agent:script");
-    });
-  });
-
-  it("opens HookProcessDialog, overrides custom hook process, and re-probes targets", async () => {
-    const services = createMockServices();
-    const setCustomSpy = vi.spyOn(services, "setPlayCustomHookProcess");
-    const probeSpy = vi.spyOn(services, "probePlayHookTargets");
-
-    render(<PlayView services={services} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
-    const workbench = await screen.findByRole("region", {
-      name: /Hook Workbench/i,
-    });
-
-    await waitFor(() => {
-      expect(
-        workbench.querySelector(
-          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
-        ),
-      ).toBeTruthy();
-    });
-
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Custom process…/i }),
-    );
-
-    const dialog = await screen.findByRole("dialog", {
-      name: /Custom Hook Process/i,
-    });
-
-    const procRow = (await waitFor(() => {
-      const el = dialog.querySelector('[data-hook-process-pid="4242"]');
-      expect(el).toBeTruthy();
-      return el as HTMLElement;
-    })) as HTMLElement;
-
-    expect(within(procRow).getByText("32-bit")).toBeTruthy();
-    expect(within(procRow).getByText("Wine")).toBeTruthy();
-
-    const initialProbeCalls = probeSpy.mock.calls.length;
-    fireEvent.click(
-      within(procRow).getByRole("button", { name: /Use Process/i }),
-    );
-
-    await waitFor(() => {
-      expect(setCustomSpy).toHaveBeenCalledWith("subahibi.exe", "subahibi.exe");
-      expect(probeSpy.mock.calls.length).toBeGreaterThan(initialProbeCalls);
-      expect(
-        within(workbench).getByText(/LunaHook ready via subahibi\.exe/i),
-      ).toBeTruthy();
-    });
-  });
-
-  it("opens ReplacementsModal, adds/edits a rule with live preview, and saves rules", async () => {
+  it("opens ReplacementsModal from Options Card, adds/edits a rule with live preview, and saves rules", async () => {
     const services = createMockServices();
     const saveSpy = vi.spyOn(services, "savePlayTextReplacements");
 
@@ -1053,8 +1165,9 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
+    const optionsCard = within(workbench).getByLabelText(/Options Card/i);
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Replacements/i }),
+      within(optionsCard).getByRole("button", { name: /Replacements/i }),
     );
 
     const dialog = await screen.findByRole("dialog", {
@@ -1095,4 +1208,107 @@ describe("PlayView", () => {
       ).toBeNull();
     });
   });
+
+  it("remembers Text mode per appKey, auto-hooks on re-select, and manages per-game Hook codes & Forget thread in TexthookerSettingsModal", async () => {
+    const services = createMockServices();
+    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
+    const insertHcodeSpy = vi.spyOn(services, "insertPlayManualHcode");
+    const selectOptionalSpy = vi.spyOn(
+      services,
+      "selectPlayHookThreadOptional",
+    );
+    const saveSettingsSpy = vi.spyOn(services, "savePlayTexthookerSettings");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Pick SubaHibi and switch Text -> Hook (remembered as textMode: "hook" for subahibi.exe)
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x4242:4242");
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
+    await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Pin thread manually so per-game rememberedThreadKey is populated
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    fireEvent.click(within(listbox).getByRole("option", { name: /Dialogue/i }));
+
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith("4242:main:1234:0");
+    });
+
+    // Switch to DP-1 then switch back to SubaHibi -> should auto-hook because remembered textMode is "hook"
+    await chooseSourceInModal(workbench, "wayland-ext:display:DP-1");
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x4242:4242");
+
+    await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledTimes(2);
+    });
+
+    // Open Text Hooker settings from the Source Card sub-row -> opens directly to subahibi.exe
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /^Settings…$/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Text Hooker Settings/i,
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText("4242:main:1234:0")).toBeTruthy();
+    });
+
+    // Add persistent hook code (also injects into active session)
+    fireEvent.change(within(dialog).getByLabelText(/Add hook code/i), {
+      target: { value: "HS-4@1234:subahibi.exe" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Add$/i }));
+
+    await waitFor(() => {
+      expect(insertHcodeSpy).toHaveBeenCalledWith("HS-4@1234:subahibi.exe");
+      expect(within(dialog).getByText("HS-4@1234:subahibi.exe")).toBeTruthy();
+    });
+
+    // Forget remembered thread
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Forget$/i }));
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith(null);
+      expect(
+        within(dialog).getByText(/Automatic \(not pinned\)/i),
+      ).toBeTruthy();
+    });
+
+    // Save per-game changes
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => {
+      expect(saveSettingsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          perGame: expect.objectContaining({
+            "subahibi.exe": expect.objectContaining({
+              rememberedThreadKey: null,
+              hookCodes: ["HS-4@1234:subahibi.exe"],
+            }),
+          }),
+        }),
+      );
+    });
+  });
 });
+

@@ -11,16 +11,20 @@ export interface HookProcessDialogProps {
   open: boolean;
   services: AppServices;
   source: CaptureSourceInfo | null;
+  windowAppOverride?: string | null;
   onClose: () => void;
   onUpdated: () => void;
+  onProcessSelected?: (targetProgram: string | null) => void;
 }
 
 export function HookProcessDialog({
   open,
   services,
   source,
+  windowAppOverride = null,
   onClose,
   onUpdated,
+  onProcessSelected,
 }: HookProcessDialogProps) {
   const [data, setData] = useState<HookProcessesResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -85,7 +89,7 @@ export function HookProcessDialog({
 
   if (!open) return null;
 
-  const windowApp = data?.window ?? source?.appName ?? "";
+  const windowApp = windowAppOverride || data?.window || source?.appName || "";
 
   const handleUseProcess = async (proc: HookProcessChoice) => {
     if (!windowApp || saving) return;
@@ -94,6 +98,7 @@ export function HookProcessDialog({
     try {
       await services.setPlayCustomHookProcess(windowApp, proc.name);
       if (!mountedRef.current) return;
+      onProcessSelected?.(proc.name);
       onUpdated();
       onClose();
     } catch (err) {
@@ -114,6 +119,7 @@ export function HookProcessDialog({
     try {
       await services.setPlayCustomHookProcess(windowApp, null);
       if (!mountedRef.current) return;
+      onProcessSelected?.(null);
       onUpdated();
       onClose();
     } catch (err) {

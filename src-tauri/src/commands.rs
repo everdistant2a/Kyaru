@@ -3793,6 +3793,21 @@ pub async fn save_play_text_replacements_cmd(
 }
 
 #[tauri::command]
+pub async fn get_play_texthooker_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::TexthookerSettingsSnapshot, DbError> {
+    Ok(play.get_texthooker_settings())
+}
+
+#[tauri::command]
+pub async fn save_play_texthooker_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+    settings: crate::play::TexthookerSettingsSnapshot,
+) -> Result<crate::play::TexthookerSettingsSnapshot, DbError> {
+    play.save_texthooker_settings(settings)
+}
+
+#[tauri::command]
 pub async fn auto_pick_play_hook_thread_cmd(
     play: State<'_, crate::play::PlayController>,
     lines: Vec<crate::play::OcrLine>,

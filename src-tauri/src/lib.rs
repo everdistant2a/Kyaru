@@ -1330,6 +1330,8 @@ pub fn run() {
             commands::select_play_hook_thread_optional_cmd,
             commands::get_play_text_replacements_cmd,
             commands::save_play_text_replacements_cmd,
+            commands::get_play_texthooker_settings_cmd,
+            commands::save_play_texthooker_settings_cmd,
             commands::auto_pick_play_hook_thread_cmd,
             commands::ingest_play_ocr_observation_cmd,
             commands::get_play_overlay_state_cmd,

@@ -24,6 +24,41 @@ fn default_rule_enabled() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatHandling {
+    #[default]
+    Auto,
+    Off,
+    Fixed2,
+    Fixed3,
+    Fixed4,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextCleaningOptions {
+    #[serde(default)]
+    pub repeated_characters: RepeatHandling,
+    #[serde(default = "default_rule_enabled")]
+    pub join_split_lines: bool,
+    #[serde(default = "default_rule_enabled")]
+    pub remove_script_codes: bool,
+    #[serde(default = "default_rule_enabled")]
+    pub separate_speaker_names: bool,
+}
+
+impl Default for TextCleaningOptions {
+    fn default() -> Self {
+        Self {
+            repeated_characters: RepeatHandling::Auto,
+            join_split_lines: true,
+            remove_script_codes: true,
+            separate_speaker_names: true,
+        }
+    }
+}
+
 /// Applies ordered user plain-text and regex replacement rules to a cleaned
 /// hook line (ignoring disabled or invalid regex rules safely).
 pub fn apply_text_replacements(input: &str, rules: &[TextReplacementRule]) -> String {
@@ -41,6 +76,134 @@ pub fn apply_text_replacements(input: &str, rules: &[TextReplacementRule]) -> St
         }
     }
     clean_hook_text(&current)
+}
+
+/// Collapses game-engine repeated characters (e.g. `ここここ` -> `こ`).
+pub fn undo_repeated_characters(input: &str, mode: RepeatHandling) -> String {
+    if mode == RepeatHandling::Off || input.is_empty() {
+        return input.to_string();
+    }
+    let chars: Vec<char> = input.chars().collect();
+    if chars.len() < 4 {
+        return input.to_string();
+    }
+
+    let detect_n = |n: usize| -> bool {
+        if !chars.len().is_multiple_of(n) || chars.len() < n * 2 {
+            return false;
+        }
+        chars.chunks_exact(n).all(|chunk| {
+            let first = chunk[0];
+            chunk.iter().all(|&c| c == first)
+        })
+    };
+
+    let factor = match mode {
+        RepeatHandling::Off => return input.to_string(),
+        RepeatHandling::Fixed2 => 2,
+        RepeatHandling::Fixed3 => 3,
+        RepeatHandling::Fixed4 => 4,
+        RepeatHandling::Auto => {
+            if detect_n(4) {
+                4
+            } else if detect_n(3) {
+                3
+            } else if detect_n(2) {
+                2
+            } else {
+                return input.to_string();
+            }
+        }
+    };
+
+    let mut out = String::with_capacity(input.len() / factor + 1);
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let mut run = 1;
+        while i + run < chars.len() && chars[i + run] == ch {
+            run += 1;
+        }
+        let emit = (run / factor).max(1);
+        for _ in 0..emit {
+            out.push(ch);
+        }
+        i += run;
+    }
+    out
+}
+
+/// Strips RPG Maker / VN engine markup and asset codes (e.g. `\c[1]`, `[color=#fff]`,
+/// `chr01chr02`) when `remove_script_codes` is enabled.
+pub fn remove_engine_script_codes(input: &str) -> String {
+    let mut s = input.to_string();
+    // RPG Maker escape codes: \c[1], \v[12], \n[1], \i[4], \{, \}, \., \|, \!, \<, \>, \^
+    if let Ok(re) = regex::Regex::new(r"\\([cCvVnNiIpPgG]\[\d+\]|[{}|!.<>^$])") {
+        s = re.replace_all(&s, "").into_owned();
+    }
+    // BBCode-like engine tags: [color=...], [/color], [ruby=...], [font=...]
+    if let Ok(re) = regex::Regex::new(r"\[/?(?:color|font|size|ruby|rt|b|i|wait|speed|se|bgm|voice)(?:=[^\]]*)?\]") {
+        s = re.replace_all(&s, "").into_owned();
+    }
+    // Asset/label identifiers embedded in Japanese lines (e.g. chr01chr02, bg_03a)
+    if contains_japanese(&s) {
+        if let Ok(re) = regex::Regex::new(r"(?:^|[\s\u3000])(?:chr|bg|cg|se|bgm|ev|sys|msg)[0-9_a-zA-Z]{2,}(?:[\s\u3000]|$)") {
+            s = re.replace_all(&s, " ").into_owned();
+        }
+    }
+    s
+}
+
+/// Joins lines broken mid-sentence by row-at-a-time engines (e.g. SiglusEngine).
+pub fn join_unfinished_lines(input: &str) -> String {
+    if !input.contains('\n') {
+        return input.to_string();
+    }
+    let lines: Vec<&str> = input.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.len() <= 1 {
+        return lines.first().copied().unwrap_or("").to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            let prev = lines[idx - 1];
+            let ends_sentence = prev.ends_with(['。', '！', '？', '!', '?', '」', '』', '）', ')']);
+            let starts_quote = line.starts_with(['「', '『', '（', '(', '【']);
+            if ends_sentence || starts_quote {
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Full Kimochi-style cleaning pipeline: basic control-char strip, repeat undo,
+/// script-code removal, split-line joining, and ordered user replacements.
+pub fn apply_text_cleaning(
+    raw: &str,
+    opts: &TextCleaningOptions,
+    rules: &[TextReplacementRule],
+) -> String {
+    let mut text = clean_hook_text(raw);
+    if text.is_empty() {
+        return text;
+    }
+    if opts.remove_script_codes {
+        text = remove_engine_script_codes(&text);
+    }
+    if opts.repeated_characters != RepeatHandling::Off {
+        text = undo_repeated_characters(&text, opts.repeated_characters);
+    }
+    if opts.join_split_lines {
+        text = join_unfinished_lines(&text);
+    }
+    if !rules.is_empty() {
+        text = apply_text_replacements(&text, rules);
+    } else {
+        text = clean_hook_text(&text);
+    }
+    text
 }
 
 /// Strips control characters and common VN script markup (`\r`, ruby tags,

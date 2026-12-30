@@ -1,15 +1,5 @@
-import { useMemo, useState } from "react";
-import {
-  ArrowLeftRight,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Cpu,
-  Loader2,
-  Replace,
-  Sparkles,
-  Square,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import type {
   HookEngineKind,
   HookTargetInfo,
@@ -25,10 +15,6 @@ export interface HookControlsProps {
   onToggleShowAllThreads: (showAll: boolean) => void;
   onSelectThread: (threadKey: string | null) => void;
   onSwitchEngine: (engine: HookEngineKind) => void;
-  onStopHook: () => void;
-  onOpenCustomProcess: () => void;
-  onOpenReplacements: () => void;
-  onAutoPickThread?: () => void;
 }
 
 type StatusTone = "green" | "blue" | "neutral";
@@ -44,21 +30,27 @@ function getStatusInfo(
     return { tone: "neutral", label: "Idle" };
   }
 
-  if (session.selectedBy === "agent" || session.engine === "agent") {
-    const title = session.matchedAgent?.title;
+  if (session.engine === "agent" || session.selectedBy === "agent") {
     return {
       tone: "green",
-      label: title ? `Agent: ${title}` : "Agent",
+      label: "Agent Script",
     };
   }
 
-  if (session.selectedBy === "auto" || session.selectedThreadKey === null) {
+  if (session.selectedBy === "auto") {
     return { tone: "blue", label: "Automatic" };
+  }
+
+  if (session.selectedThreadKey === null) {
+    if (session.autoPickNote) {
+      return { tone: "blue", label: "Automatic" };
+    }
+    return { tone: "neutral", label: "Choose the text…" };
   }
 
   return {
     tone: "neutral",
-    label: selectedThread?.name ?? "Manual",
+    label: selectedThread?.name ?? session.selectedThreadKey,
   };
 }
 
@@ -70,12 +62,32 @@ export function HookControls({
   onToggleShowAllThreads,
   onSelectThread,
   onSwitchEngine,
-  onStopHook,
-  onOpenCustomProcess,
-  onOpenReplacements,
-  onAutoPickThread,
 }: HookControlsProps) {
-  const [threadsExpanded, setThreadsExpanded] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   const isSessionActive =
     session.phase === "attached" || session.phase === "starting";
@@ -113,15 +125,21 @@ export function HookControls({
   );
 
   const statusInfo = getStatusInfo(session, selectedThread);
-
-  const canSwitchAgentLuna = Boolean(
+  const agentMeta = session.matchedAgent ?? selectedTarget?.agent ?? null;
+  const hasAgentOption = Boolean(agentMeta);
+  const isAgentActive =
     isSessionActive &&
-      selectedTarget?.hookable &&
-      (selectedTarget?.agent || session.matchedAgent),
-  );
+    (session.engine === "agent" || session.selectedBy === "agent");
+  const isAutoActive =
+    isSessionActive &&
+    !isAgentActive &&
+    (session.selectedBy === "auto" ||
+      (session.selectedThreadKey === null && Boolean(session.autoPickNote)));
 
-  const isAutoSelected =
-    session.selectedThreadKey === null || session.selectedBy === "auto";
+  const latestPreview =
+    selectedThread?.latestText?.trim() ||
+    session.recentLines[session.recentLines.length - 1]?.text?.trim() ||
+    (isAgentActive && agentMeta?.title ? agentMeta.title : "");
 
   const dotClass =
     statusInfo.tone === "green"
@@ -130,221 +148,192 @@ export function HookControls({
         ? "bg-sky-400"
         : "bg-[var(--m3-on-surface-variant)]";
 
-  const pillClass =
-    statusInfo.tone === "green"
-      ? "bg-emerald-500/15 text-emerald-300"
-      : statusInfo.tone === "blue"
-        ? "bg-sky-500/15 text-sky-300"
-        : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]";
-
   return (
     <div
+      ref={containerRef}
       aria-label="Texthooker Controls"
-      className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3 text-xs"
+      className="relative text-xs"
     >
-      {/* Compact Single-Row Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {/* Status Indicator */}
+      {/* Single-line hooked text menu trigger */}
+      <button
+        type="button"
+        aria-expanded={menuOpen}
+        aria-haspopup="listbox"
+        aria-label="Select hook thread"
+        onClick={() => setMenuOpen((v) => !v)}
+        className="flex h-9 w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-left transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+      >
+        <span
+          data-hook-status-tone={statusInfo.tone}
+          className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`}
+        />
+        <span className="shrink-0 font-semibold text-[var(--m3-on-surface)]">
+          {statusInfo.label}
+        </span>
+        {latestPreview && (
           <span
-            data-hook-status-tone={statusInfo.tone}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold ${pillClass}`}
+            lang="ja"
+            className="min-w-0 flex-1 truncate text-[11px] text-[var(--m3-on-surface-variant)]"
           >
-            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-            <span className="truncate max-w-[200px]">{statusInfo.label}</span>
+            {latestPreview}
           </span>
+        )}
+        {!latestPreview && <span className="flex-1" />}
+        {menuOpen ? (
+          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
+        )}
+      </button>
 
-          {/* Expandable Thread Selector Trigger */}
-          <button
-            type="button"
-            aria-expanded={threadsExpanded}
-            aria-label="Select hook thread"
-            onClick={() => setThreadsExpanded((v) => !v)}
-            className="inline-flex h-8 max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-          >
-            <span className="truncate">
-              {session.selectedThreadKey === null
-                ? "Thread: Automatic"
-                : `Thread: ${selectedThread?.name ?? session.selectedThreadKey}`}
-            </span>
-            <span className="rounded-full bg-[var(--m3-surface-high)] px-1.5 py-0.25 text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
-              {visibleThreads.length}
-            </span>
-            {threadsExpanded ? (
-              <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
-            )}
-          </button>
-
-          {/* Show All (Noise) Toggle */}
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-[11px] font-medium text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]">
-            <input
-              type="checkbox"
-              checked={showAllThreads}
-              onChange={(e) => onToggleShowAllThreads(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
-            />
-            <span>Show all</span>
-            {hiddenNoiseCount > 0 && !showAllThreads && (
-              <span className="text-[10px] opacity-75">
-                (+{hiddenNoiseCount})
-              </span>
-            )}
-          </label>
-        </div>
-
-        {/* Right Actions */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {canSwitchAgentLuna && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                onSwitchEngine(session.engine === "agent" ? "luna" : "agent")
-              }
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-              <span>
-                {session.engine === "agent"
-                  ? "Switch to LunaHook"
-                  : "Use Agent Script"}
-              </span>
-            </button>
-          )}
-
-          {isSessionActive && session.threads.length > 0 && onAutoPickThread && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onAutoPickThread}
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-              <span>Auto-Pick Thread</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onOpenCustomProcess}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-          >
-            <Cpu className="h-3.5 w-3.5" />
-            <span>Custom process…</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenReplacements}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-          >
-            <Replace className="h-3.5 w-3.5" />
-            <span>Replacements</span>
-          </button>
-
-          {isSessionActive && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onStopHook}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
-            >
-              {busy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Square className="h-3.5 w-3.5" />
-              )}
-              <span>Stop Hook</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Expandable Thread Selector List */}
-      {threadsExpanded && (
+      {/* Popover Menu */}
+      {menuOpen && (
         <div
           role="listbox"
           aria-label="Hook Threads"
-          className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2"
+          className="absolute left-0 right-0 z-30 mt-1.5 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] shadow-xl"
         >
-          {/* Automatic Option at Top */}
-          <button
-            type="button"
-            role="option"
-            aria-selected={session.selectedThreadKey === null}
-            disabled={busy || !isSessionActive}
-            onClick={() => onSelectThread(null)}
-            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition cursor-pointer disabled:cursor-default disabled:opacity-60 ${
-              isAutoSelected && isSessionActive
-                ? "bg-sky-500/15 text-sky-200"
-                : "hover:bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)]"
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
-              <span className="font-semibold">Automatic</span>
-              <span className="truncate text-[11px] text-[var(--m3-on-surface-variant)]">
-                Let Kyaru pick the best dialogue thread automatically
-              </span>
-            </div>
-            {session.selectedThreadKey === null && isSessionActive && (
-              <Check className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-            )}
-          </button>
-
-          {visibleThreads.length === 0 ? (
-            <div className="px-3 py-4 text-center text-[11px] text-[var(--m3-on-surface-variant)]">
-              {session.threads.length === 0
-                ? "No hook threads detected yet."
-                : "All detected threads are marked as likely noise. Enable \"Show all\" to inspect them."}
-            </div>
-          ) : (
-            visibleThreads.map((thread) => {
-              const selected = thread.key === session.selectedThreadKey;
-              return (
-                <button
-                  key={thread.key}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  disabled={busy}
-                  onClick={() => onSelectThread(thread.key)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition cursor-pointer ${
-                    selected
-                      ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                      : "hover:bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)]"
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    {thread.hasJapanese && (
-                      <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                        JA
-                      </span>
-                    )}
-                    {thread.likelyNoise && (
-                      <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                        Noise
-                      </span>
-                    )}
-                    <span className="shrink-0 font-semibold">{thread.name}</span>
-                    <span className="shrink-0 rounded bg-black/20 px-1.5 py-0.5 font-mono text-[10px] opacity-80">
-                      {thread.hookcode}
+          <div className="max-h-72 space-y-1 overflow-y-auto p-1.5">
+            {hasAgentOption && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={isAgentActive}
+                disabled={busy}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onSwitchEngine("agent");
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition cursor-pointer disabled:opacity-50 ${
+                  isAgentActive
+                    ? "bg-emerald-500/15 text-emerald-200"
+                    : "text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                  <span className="shrink-0 font-semibold">Agent Script</span>
+                  {agentMeta?.title && (
+                    <span className="truncate text-[11px] text-[var(--m3-on-surface-variant)]">
+                      {agentMeta.title}
                     </span>
-                    {thread.latestText && (
-                      <span className="min-w-0 flex-1 truncate text-[11px] opacity-85">
-                        {thread.latestText}
+                  )}
+                </div>
+                {isAgentActive && (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="option"
+              aria-selected={isAutoActive}
+              disabled={busy || (!isSessionActive && session.engine !== "agent")}
+              onClick={() => {
+                setMenuOpen(false);
+                if (session.engine === "agent") {
+                  onSwitchEngine("luna");
+                } else {
+                  onSelectThread(null);
+                }
+              }}
+              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition cursor-pointer disabled:cursor-default disabled:opacity-60 ${
+                isAutoActive
+                  ? "bg-sky-500/15 text-sky-200"
+                  : "text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
+                <span className="shrink-0 font-semibold">
+                  LunaHook → Automatic
+                </span>
+                <span className="truncate text-[11px] text-[var(--m3-on-surface-variant)]">
+                  Matched to screen
+                </span>
+              </div>
+              {isAutoActive && (
+                <Check className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+              )}
+            </button>
+
+            <div className="px-2.5 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
+              Detected text
+            </div>
+
+            {visibleThreads.length === 0 ? (
+              <div className="px-2.5 py-3 text-center text-[11px] text-[var(--m3-on-surface-variant)]">
+                {session.threads.length === 0
+                  ? "No hook threads detected yet."
+                  : "All detected threads are likely noise."}
+              </div>
+            ) : (
+              visibleThreads.map((thread) => {
+                const selected =
+                  isSessionActive &&
+                  !isAgentActive &&
+                  session.selectedBy !== "auto" &&
+                  thread.key === session.selectedThreadKey;
+                return (
+                  <button
+                    key={thread.key}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={busy}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSelectThread(thread.key);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition cursor-pointer ${
+                      selected
+                        ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                        : "text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="shrink-0 font-semibold">
+                        {thread.name}
                       </span>
-                    )}
-                  </div>
-                  <span className="shrink-0 text-[10px] tabular-nums opacity-75">
-                    {thread.sampleCount}
-                  </span>
-                </button>
-              );
-            })
-          )}
+                      {thread.likelyNoise && (
+                        <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.25 text-[9px] font-semibold text-amber-300">
+                          Noise
+                        </span>
+                      )}
+                      {thread.latestText && (
+                        <span
+                          lang="ja"
+                          className="min-w-0 flex-1 truncate text-[11px] opacity-80"
+                        >
+                          {thread.latestText}
+                        </span>
+                      )}
+                    </div>
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* Bottom Show All Checkbox */}
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] font-medium text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]">
+              <input
+                type="checkbox"
+                checked={showAllThreads}
+                onChange={(e) => onToggleShowAllThreads(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+              />
+              <span>Show all</span>
+              {hiddenNoiseCount > 0 && !showAllThreads && (
+                <span className="text-[10px] opacity-75">
+                  (+{hiddenNoiseCount})
+                </span>
+              )}
+            </label>
+          </div>
         </div>
       )}
     </div>
