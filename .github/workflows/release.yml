@@ -121,7 +121,7 @@ jobs:
             archlinux:base-devel \
             bash -euo pipefail -c '
               pacman -Syu --noconfirm --needed \
-                rust nodejs npm webkit2gtk-4.1 gtk3 openssl hicolor-icon-theme librsvg pkgconf git zstd pipewire clang
+                rust nodejs npm webkit2gtk-4.1 gtk3 openssl hicolor-icon-theme librsvg pkgconf git zstd pipewire clang libayatana-appindicator
               groupadd -f -g "${HOST_GID}" builder
               useradd -m -u "${HOST_UID}" -g "${HOST_GID}" builder
               mkdir -p /build/kyaru /build/pkg /cache/lindera /cache/cargo /out
@@ -200,6 +200,7 @@ jobs:
             libpipewire-0.3-dev \
             libspa-0.2-dev \
             libclang-dev \
+            libayatana-appindicator3-dev \
             patchelf \
             squashfs-tools \
             desktop-file-utils \

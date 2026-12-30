@@ -647,13 +647,18 @@ pub fn stop_launched_process(pid: u32) -> Result<(), String> {
     if pid == 0 {
         return Ok(());
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         let res = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
         if res != 0 {
             return Err(format!("Failed sending SIGTERM to PID {pid}"));
         }
         Ok(())
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = pid;
+        Err("Stopping local game processes is not supported on Android".to_string())
     }
     #[cfg(windows)]
     {

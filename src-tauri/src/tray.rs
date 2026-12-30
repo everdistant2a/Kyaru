@@ -3,9 +3,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(not(target_os = "android"))]
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
+#[cfg(not(target_os = "android"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(not(target_os = "android"))]
+use tauri::Manager;
 
 #[derive(Clone, Default)]
 pub struct TrayMinimizeState {
@@ -28,6 +32,7 @@ impl TrayMinimizeState {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn setup_system_tray(app: &AppHandle) -> Result<(), String> {
     let show_item = MenuItemBuilder::with_id("tray_show", "Show Kyaru")
         .build(app)
@@ -82,5 +87,10 @@ pub fn setup_system_tray(app: &AppHandle) -> Result<(), String> {
     builder
         .build(app)
         .map_err(|e| format!("Build system tray: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+pub fn setup_system_tray(_app: &AppHandle) -> Result<(), String> {
     Ok(())
 }

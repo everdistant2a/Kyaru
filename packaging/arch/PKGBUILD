@@ -12,6 +12,7 @@ depends=(
   'openssl'
   'hicolor-icon-theme'
   'pipewire'
+  'libayatana-appindicator'
 )
 makedepends=(
   'rust'
