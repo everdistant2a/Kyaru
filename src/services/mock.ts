@@ -402,7 +402,13 @@ export function createMockServices(): AppServices {
     witnessVouchedAtMs: null,
     witnessMissedClicks: 0,
     autoPickNote: null,
+    selectedBy: null,
+    matchedAgent: null,
   };
+  let mockPlayReplacements: import("./types").TextReplacementRule[] = [];
+  const mockCustomHookProcesses = new Map<string, string>();
+  let mockCapturePreview: import("./types").CapturePreviewSnapshot | null =
+    null;
   const mockPlaySessionListeners = new Set<
     (snap: import("./types").PlaySessionSnapshot) => void
   >();
@@ -10217,24 +10223,262 @@ export function createMockServices(): AppServices {
     async listPlayCaptureSources() {
       return [
         {
-          id: "hypr:0x4242",
+          id: "wayland-ext:window:0x4242:4242",
+          kind: "window" as const,
           title: "SubaHibi — Wonderful Everyday",
-          appClass: "subahibi.exe",
+          appName: "subahibi.exe",
           pid: 4242,
-          width: 1280,
-          height: 720,
-          backend: "hyprland",
+          bounds: { x: 0, y: 0, width: 1280, height: 720 },
+          onScreen: true,
+          backend: "wayland-ext",
         },
         {
-          id: "hypr:0x5150",
-          title: "Ryujinx — Tsukihime",
-          appClass: "ryujinx",
+          id: "wayland-ext:window:0x5150:5150",
+          kind: "window" as const,
+          title: "Ryujinx — Tsukihime [0100123456789ABC]",
+          appName: "ryujinx",
           pid: 5150,
-          width: 1920,
-          height: 1080,
-          backend: "hyprland",
+          bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+          onScreen: true,
+          backend: "wayland-ext",
+        },
+        {
+          id: "wayland-ext:display:DP-1",
+          kind: "display" as const,
+          title: "DP-1",
+          appName: "Display",
+          pid: null,
+          bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+          onScreen: true,
+          backend: "wayland-ext",
         },
       ];
+    },
+    async getPlayCaptureStatus() {
+      return {
+        capabilities: {
+          backend: "wayland-ext",
+          enumeration: true,
+          systemPickerRequired: false,
+          retainedSession: true,
+        },
+        permission: "granted" as const,
+        lastError: null,
+      };
+    },
+    async requestPlayCapturePermission() {
+      return {
+        capabilities: {
+          backend: "wayland-ext",
+          enumeration: true,
+          systemPickerRequired: false,
+          retainedSession: true,
+        },
+        permission: "granted" as const,
+        lastError: null,
+      };
+    },
+    async capturePlaySourceFrame(request) {
+      const snap: import("./types").CapturePreviewSnapshot = {
+        frameId: (mockCapturePreview?.frameId ?? 0) + 1,
+        sourceId: request.sourceId,
+        width: 1280,
+        height: 720,
+        fullWidth: 1280,
+        fullHeight: 720,
+        cropPixels: [0, 0, 1280, 720],
+        capturedAtMs: Date.now(),
+        totalMs: 4.2,
+      };
+      mockCapturePreview = snap;
+      return snap;
+    },
+    async getPlayCapturePreviewMeta() {
+      return mockCapturePreview ? { ...mockCapturePreview } : null;
+    },
+    getPlayCapturePreviewUrl(cacheBust) {
+      const svg = encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="100%" height="100%" fill="#18181b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#a1a1aa" font-family="sans-serif" font-size="18">Mock Capture Preview</text></svg>`,
+      );
+      return `data:image/svg+xml;charset=utf-8,${svg}${cacheBust ? `#${cacheBust}` : ""}`;
+    },
+    getPlayCaptureThumbnailUrl(sourceId, cacheBust) {
+      const label = sourceId.slice(0, 24);
+      const svg = encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="100%" height="100%" fill="#1e1b2e"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#c4b5fd" font-family="sans-serif" font-size="12">${label}</text></svg>`,
+      );
+      return `data:image/svg+xml;charset=utf-8,${svg}${cacheBust ? `#${cacheBust}` : ""}`;
+    },
+    async probePlayHookTargets(sourceIds) {
+      const out: Record<string, import("./types").HookTargetInfo> = {};
+      for (const sid of sourceIds) {
+        if (sid.includes("5150")) {
+          out[sid] = {
+            sourceId: sid,
+            hookable: true,
+            pid: 5150,
+            bits: 64,
+            exe: "ryujinx",
+            emulator: true,
+            reason: null,
+            agent: {
+              path: "/mock/texthook/agent_scripts/NS_0100123456789ABC_Tsukihime.js",
+              fileName: "NS_0100123456789ABC_Tsukihime.js",
+              title: "Tsukihime",
+              platform: "Switch",
+              custom: false,
+              matchedBy: "title_id:0100123456789ABC",
+            },
+            via: null,
+          };
+        } else if (sid.includes("4242")) {
+          const custom = mockCustomHookProcesses.get("subahibi.exe");
+          out[sid] = {
+            sourceId: sid,
+            hookable: true,
+            pid: 4242,
+            bits: 32,
+            exe: custom ?? "subahibi.exe",
+            emulator: false,
+            reason: null,
+            agent: null,
+            via: custom ? { app: "subahibi.exe", auto: false } : null,
+          };
+        } else {
+          out[sid] = {
+            sourceId: sid,
+            hookable: false,
+            pid: null,
+            bits: null,
+            exe: null,
+            emulator: false,
+            reason: "Display source cannot be text-hooked (use OCR).",
+            agent: null,
+            via: null,
+          };
+        }
+      }
+      return out;
+    },
+    async listPlayHookProcesses(sourceId) {
+      return {
+        window: sourceId?.includes("4242") ? "subahibi.exe" : "ryujinx",
+        windowExe: sourceId?.includes("4242")
+          ? "SubaHibi — Wonderful Everyday"
+          : "Ryujinx — Tsukihime",
+        processes: [
+          {
+            pid: 4242,
+            name: "subahibi.exe",
+            exe: "subahibi.exe",
+            bits: 32,
+            wine: true,
+            emulatorPlatform: null,
+          },
+          {
+            pid: 5150,
+            name: "ryujinx",
+            exe: "ryujinx",
+            bits: 64,
+            wine: false,
+            emulatorPlatform: "ns",
+          },
+        ],
+      };
+    },
+    async setPlayCustomHookProcess(windowApp, targetProgram) {
+      const key = windowApp.trim().toLowerCase();
+      if (targetProgram && targetProgram.trim()) {
+        mockCustomHookProcesses.set(key, targetProgram.trim().toLowerCase());
+      } else {
+        mockCustomHookProcesses.delete(key);
+      }
+    },
+    async startPlayHookFromSource(sourceId, workUid, engineOverride) {
+      const isSwitch = sourceId.includes("5150");
+      const engine = engineOverride ?? (isSwitch ? "agent" : "luna");
+      const work = workUid ? (works.get(workUid) ?? null) : null;
+      mockPlaySession = {
+        generation: mockPlaySession.generation + 1,
+        phase: "attached",
+        workUid: workUid ?? null,
+        workTitle: work?.title ?? null,
+        engine,
+        pid: isSwitch ? 5150 : 4242,
+        selectedThreadKey: isSwitch ? "agent:script" : "4242:main:1234:0",
+        threads: isSwitch
+          ? [
+              {
+                key: "agent:script",
+                pid: 5150,
+                name: "Agent Script",
+                hookcode: "AGENT",
+                ctxLow16: 0,
+                ctx2Low16: 0,
+                latestText: "月姫のテストテキストです。",
+                sampleCount: 1,
+                likelyNoise: false,
+                hasJapanese: true,
+                updatedAtMs: Date.now(),
+              },
+            ]
+          : [
+              {
+                key: "4242:main:1234:0",
+                pid: 4242,
+                name: "Dialogue",
+                hookcode: "HB0@1234",
+                ctxLow16: 0x1234,
+                ctx2Low16: 0,
+                latestText: "空と海と、そして君の声が聞こえる。",
+                sampleCount: 3,
+                likelyNoise: false,
+                hasJapanese: true,
+                updatedAtMs: Date.now(),
+              },
+            ],
+        recentLines: [],
+        preloadedModules: [],
+        statusMessage: `Attached via ${engine}`,
+        lastError: null,
+        signatureAutoSaved: false,
+        captureSourceId: sourceId,
+        ocrRegionNorm: null,
+        ocrBinarize: false,
+        witnessVouchedAtMs: null,
+        witnessMissedClicks: 0,
+        autoPickNote: null,
+        selectedBy: engine === "agent" ? "agent" : "auto",
+        matchedAgent: isSwitch
+          ? {
+              path: "/mock/texthook/agent_scripts/NS_0100123456789ABC_Tsukihime.js",
+              fileName: "NS_0100123456789ABC_Tsukihime.js",
+              title: "Tsukihime",
+              platform: "Switch",
+              custom: false,
+              matchedBy: "title_id:0100123456789ABC",
+            }
+          : null,
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return { ...mockPlaySession };
+    },
+    async selectPlayHookThreadOptional(threadKey) {
+      mockPlaySession = {
+        ...mockPlaySession,
+        selectedThreadKey: threadKey ?? null,
+        selectedBy: threadKey ? "manual" : null,
+        autoPickNote: threadKey ? null : "Automatic thread selection active",
+      };
+      for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
+      return { ...mockPlaySession };
+    },
+    async getPlayTextReplacements() {
+      return [...mockPlayReplacements];
+    },
+    async savePlayTextReplacements(rules) {
+      mockPlayReplacements = [...rules];
+      return [...mockPlayReplacements];
     },
     async searchPlayAgentScripts(query) {
       const all: import("./types").AgentScriptEntry[] = [
@@ -10311,6 +10555,8 @@ export function createMockServices(): AppServices {
         witnessVouchedAtMs: null,
         witnessMissedClicks: 0,
         autoPickNote: null,
+        selectedBy: engine === "agent" ? "agent" : isOcr ? null : "auto",
+        matchedAgent: null,
       };
       for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
       return { ...mockPlaySession };

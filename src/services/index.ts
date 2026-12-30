@@ -1138,6 +1138,79 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.listPlayCaptureSources();
       }),
+    getPlayCaptureStatus: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayCaptureStatus();
+      }),
+    requestPlayCapturePermission: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.requestPlayCapturePermission();
+      }),
+    capturePlaySourceFrame: (request) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.capturePlaySourceFrame(request);
+      }),
+    getPlayCapturePreviewMeta: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayCapturePreviewMeta();
+      }),
+    getPlayCapturePreviewUrl: (cacheBust) => {
+      if (lastAutoResolvedBackend) {
+        return lastAutoResolvedBackend.getPlayCapturePreviewUrl(cacheBust);
+      }
+      return cacheBust != null
+        ? `/api/v1/play/capture/preview?t=${cacheBust}`
+        : "/api/v1/play/capture/preview";
+    },
+    getPlayCaptureThumbnailUrl: (sourceId, cacheBust) => {
+      if (lastAutoResolvedBackend) {
+        return lastAutoResolvedBackend.getPlayCaptureThumbnailUrl(
+          sourceId,
+          cacheBust,
+        );
+      }
+      const base = `/api/v1/play/capture/thumb/${encodeURIComponent(sourceId)}`;
+      return cacheBust != null ? `${base}?t=${cacheBust}` : base;
+    },
+    probePlayHookTargets: (sourceIds) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.probePlayHookTargets(sourceIds);
+      }),
+    listPlayHookProcesses: (sourceId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayHookProcesses(sourceId);
+      }),
+    setPlayCustomHookProcess: (windowApp, targetProgram) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayCustomHookProcess(windowApp, targetProgram);
+      }),
+    startPlayHookFromSource: (sourceId, workUid, engineOverride) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.startPlayHookFromSource(sourceId, workUid, engineOverride);
+      }),
+    selectPlayHookThreadOptional: (threadKey) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.selectPlayHookThreadOptional(threadKey);
+      }),
+    getPlayTextReplacements: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayTextReplacements();
+      }),
+    savePlayTextReplacements: (rules) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.savePlayTextReplacements(rules);
+      }),
     autoPickPlayHookThread: (lines) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

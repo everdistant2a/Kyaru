@@ -11,13 +11,20 @@ pub mod pause_guard;
 pub mod pick;
 pub mod profiles;
 pub mod session;
+pub mod through;
 pub mod wine;
+pub mod witness;
 
-pub use agent::AgentScriptEntry;
+pub use agent::{AgentScriptEntry, MatchedAgentScript};
 pub use audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
-pub use capture::{CaptureSourceInfo, NormalizedRect, PixelRect};
+pub use capture::{
+    CaptureCapabilities, CaptureManager, CapturePermission, CapturePreviewSnapshot, CaptureRect,
+    CaptureRequest, CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
+    NormalizedRect, PixelRect,
+};
+pub use clean::TextReplacementRule;
 pub use engine_store::{
     default_system_resource_dirs, EngineDownloadProgressEvent, EnginePackageId,
     EnginePackageStatus, HookEnginesOverview, PackageInstallSource,
@@ -35,7 +42,9 @@ pub use profiles::{
     SaveGameProfileInput,
 };
 pub use session::{
-    PlayController, PlayHookThread, PlayLineEvent, PlaySessionPhase, PlaySessionSnapshot,
-    StartPlayHookInput,
+    HookTargetInfo, PlayController, PlayHookThread, PlayLineEvent, PlaySessionPhase,
+    PlaySessionSnapshot, StartPlayHookInput,
 };
+pub use through::{HookProcessChoice, HookProcessesResponse, HookVia};
 pub use wine::RunningGameProcess;
+pub use witness::WitnessVerdict;

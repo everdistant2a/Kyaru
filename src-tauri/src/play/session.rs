@@ -25,14 +25,20 @@ use crate::db::models::MediaCategory;
 use crate::db::DbHandle;
 use crate::telemetry::runtime::{MiningEventInput, ReadingEventInput, TelemetryRuntime};
 
-use super::agent::{compose_frida_bundle, search_agent_scripts, AgentScriptEntry, AGENT_EVENT_PREFIX};
+use super::agent::{
+    compose_frida_bundle, match_agent_script_for_target, search_agent_scripts, AgentScriptEntry,
+    MatchedAgentScript, AGENT_EVENT_PREFIX,
+};
 use super::audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
-use super::capture::{list_capture_sources, CaptureSourceInfo, NormalizedRect};
+use super::capture::{
+    CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource, CaptureSourceInfo,
+    CaptureStatusOverview, NormalizedRect,
+};
 use super::clean::{
-    clean_hook_text, contains_japanese, extract_cumulative_delta, is_likely_noise_thread,
-    RevisionWindow,
+    apply_text_replacements, clean_hook_text, contains_japanese, extract_cumulative_delta,
+    is_likely_noise_thread, RevisionWindow, TextReplacementRule,
 };
 use super::engine_store::{
     download_and_install_package, get_engines_overview, locate_hook_helper,
@@ -53,10 +59,30 @@ use super::profiles::{
     apply_profile_update, load_profiles, save_profiles, GameLaunchProfile, HookEngineKind,
     HookSignature, PlayShelfGame, SaveGameProfileInput,
 };
-use super::wine::{list_running_game_processes, unix_path_to_wine_z, RunningGameProcess};
+use super::through::{
+    list_hookable_process_choices, program_name, resolve_target_process, HookProcessesResponse,
+    HookVia,
+};
+use super::wine::{
+    detect_emulator_platform, list_running_game_processes, unix_path_to_wine_z, RunningGameProcess,
+};
 
 const MAX_RECENT_LINES: usize = 200;
 const AUTO_SAVE_LINE_THRESHOLD: u32 = 3;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookTargetInfo {
+    pub source_id: String,
+    pub hookable: bool,
+    pub pid: Option<u32>,
+    pub bits: Option<u32>,
+    pub exe: Option<String>,
+    pub emulator: bool,
+    pub reason: Option<String>,
+    pub agent: Option<MatchedAgentScript>,
+    pub via: Option<HookVia>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +131,8 @@ pub struct PlaySessionSnapshot {
     pub engine: Option<HookEngineKind>,
     pub pid: Option<u32>,
     pub selected_thread_key: Option<String>,
+    pub selected_by: Option<String>,
+    pub matched_agent: Option<MatchedAgentScript>,
     pub threads: Vec<PlayHookThread>,
     pub recent_lines: Vec<PlayLineEvent>,
     pub preloaded_modules: Vec<String>,
@@ -129,6 +157,8 @@ impl Default for PlaySessionSnapshot {
             engine: None,
             pid: None,
             selected_thread_key: None,
+            selected_by: None,
+            matched_agent: None,
             threads: Vec::new(),
             recent_lines: Vec::new(),
             preloaded_modules: Vec::new(),
@@ -182,6 +212,8 @@ struct ActiveRuntime {
     engine: Option<HookEngineKind>,
     pid: Option<u32>,
     selected_thread_key: Option<String>,
+    selected_by: Option<String>,
+    matched_agent: Option<MatchedAgentScript>,
     threads: BTreeMap<String, PlayHookThread>,
     thread_last_box: BTreeMap<String, String>,
     recent_lines: VecDeque<PlayLineEvent>,
@@ -217,6 +249,8 @@ impl Default for ActiveRuntime {
             engine: None,
             pid: None,
             selected_thread_key: None,
+            selected_by: None,
+            matched_agent: None,
             threads: BTreeMap::new(),
             thread_last_box: BTreeMap::new(),
             recent_lines: VecDeque::with_capacity(MAX_RECENT_LINES),
@@ -261,6 +295,8 @@ impl ActiveRuntime {
             engine: self.engine,
             pid: self.pid,
             selected_thread_key: self.selected_thread_key.clone(),
+            selected_by: self.selected_by.clone(),
+            matched_agent: self.matched_agent.clone(),
             threads,
             recent_lines: self.recent_lines.iter().cloned().collect(),
             preloaded_modules: self.preloaded_modules.clone(),
@@ -291,12 +327,34 @@ impl ActiveRuntime {
     }
 }
 
+fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path) -> T {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Result<(), DbError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|e| DbError::Validation(format!("JSON serialize failed: {e}")))?;
+    std::fs::write(&tmp, bytes)?;
+    crate::fs_utils::rename_with_retry(&tmp, path)?;
+    Ok(())
+}
+
 struct PlayInner {
     app_data_dir: PathBuf,
     resource_dirs: Vec<PathBuf>,
     db: DbHandle,
     telemetry: TelemetryRuntime,
+    capture: CaptureManager,
     profiles: Mutex<BTreeMap<String, GameLaunchProfile>>,
+    custom_hook_processes: Mutex<BTreeMap<String, String>>,
+    replacements: Mutex<Vec<TextReplacementRule>>,
     runtime: Mutex<ActiveRuntime>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     state_tx: broadcast::Sender<PlaySessionSnapshot>,
@@ -329,6 +387,10 @@ impl PlayController {
         telemetry: TelemetryRuntime,
     ) -> Self {
         let profiles = load_profiles(&app_data_dir);
+        let custom_hook_processes: BTreeMap<String, String> =
+            load_json_or_default(&app_data_dir.join("play").join("custom_hook_processes.json"));
+        let replacements: Vec<TextReplacementRule> =
+            load_json_or_default(&app_data_dir.join("play").join("replacements.json"));
         let (state_tx, _) = broadcast::channel(64);
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
@@ -339,7 +401,10 @@ impl PlayController {
                 resource_dirs,
                 db,
                 telemetry,
+                capture: CaptureManager::new(),
                 profiles: Mutex::new(profiles),
+                custom_hook_processes: Mutex::new(custom_hook_processes),
+                replacements: Mutex::new(replacements),
                 runtime: Mutex::new(ActiveRuntime::default()),
                 engine_cancel: Mutex::new(None),
                 state_tx,
@@ -586,8 +651,308 @@ impl PlayController {
         list_running_game_processes()
     }
 
+    pub fn get_capture_status(&self) -> CaptureStatusOverview {
+        self.inner.capture.status()
+    }
+
+    pub fn request_capture_permission(&self) -> CaptureStatusOverview {
+        self.inner.capture.request_permission()
+    }
+
     pub fn list_capture_sources(&self) -> Vec<CaptureSourceInfo> {
-        list_capture_sources()
+        self.inner.capture.enumerate().unwrap_or_default()
+    }
+
+    pub fn capture_source_frame(
+        &self,
+        request: CaptureRequest,
+    ) -> Result<CapturePreviewSnapshot, DbError> {
+        let frame = self
+            .inner
+            .capture
+            .capture_frame(&request)
+            .map_err(|e| DbError::Validation(e.to_string()))?;
+        Ok(CapturePreviewSnapshot {
+            frame_id: frame.info.frame_id,
+            source_id: frame.info.source_id,
+            width: frame.info.width,
+            height: frame.info.height,
+            full_width: frame.info.full_width,
+            full_height: frame.info.full_height,
+            crop_pixels: frame.info.crop_pixels,
+            captured_at_ms: frame.info.captured_at_ms,
+            total_ms: frame.info.total_ms,
+        })
+    }
+
+    pub fn get_capture_preview_meta(&self) -> Option<CapturePreviewSnapshot> {
+        self.inner.capture.last_preview_meta()
+    }
+
+    pub fn get_capture_preview_png(&self) -> Option<Vec<u8>> {
+        self.inner.capture.last_preview_png()
+    }
+
+    pub fn get_capture_thumbnail_png(
+        &self,
+        source_id: &str,
+        max_edge: u32,
+    ) -> Result<Vec<u8>, DbError> {
+        self.inner
+            .capture
+            .thumbnail_png(source_id, max_edge)
+            .map_err(|e| DbError::Validation(e.to_string()))
+    }
+
+    /// Probes one or more capture windows (`source_ids`) to determine whether each
+    /// can be hooked, its resolved game process (including Gamescope / custom hook
+    /// process resolution), and any automatically matched Agent script.
+    pub fn probe_hook_targets(&self, source_ids: &[String]) -> BTreeMap<String, HookTargetInfo> {
+        let sources = self.list_capture_sources();
+        let running = list_running_game_processes();
+        let custom_map = self
+            .inner
+            .custom_hook_processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let mut out = BTreeMap::new();
+        for sid in source_ids {
+            let Some(src) = sources.iter().find(|s| s.id == *sid) else {
+                out.insert(
+                    sid.clone(),
+                    HookTargetInfo {
+                        source_id: sid.clone(),
+                        hookable: false,
+                        pid: None,
+                        bits: None,
+                        exe: None,
+                        emulator: false,
+                        reason: Some("Window is no longer available".into()),
+                        agent: None,
+                        via: None,
+                    },
+                );
+                continue;
+            };
+            let info = self.resolve_single_hook_target(src, &running, &custom_map);
+            out.insert(sid.clone(), info);
+        }
+        out
+    }
+
+    fn resolve_single_hook_target(
+        &self,
+        src: &CaptureSource,
+        running: &[RunningGameProcess],
+        custom_map: &BTreeMap<String, String>,
+    ) -> HookTargetInfo {
+        let app_key = src
+            .app_name
+            .as_deref()
+            .map(program_name)
+            .unwrap_or_default();
+        let custom_override = if app_key.is_empty() {
+            None
+        } else {
+            custom_map.get(&app_key).map(String::as_str)
+        };
+        let (resolved_proc, via) =
+            resolve_target_process(src.pid, src.app_name.as_deref(), custom_override, running);
+
+        let pid = resolved_proc.map(|p| p.pid).or(src.pid);
+        let exe_name = resolved_proc
+            .map(|p| p.name.clone())
+            .or_else(|| src.app_name.clone());
+        let bits = resolved_proc.and_then(|p| p.bits);
+        let is_wine = resolved_proc.is_some_and(|p| p.is_wine);
+        let emu_platform = resolved_proc
+            .and_then(|p| p.emulator_platform.clone())
+            .or_else(|| {
+                exe_name
+                    .as_deref()
+                    .and_then(detect_emulator_platform)
+                    .map(str::to_string)
+            });
+
+        let agent = match_agent_script_for_target(
+            &self.inner.app_data_dir,
+            &self.inner.resource_dirs,
+            &src.title,
+            src.app_name.as_deref(),
+            exe_name.as_deref(),
+            emu_platform.as_deref(),
+        );
+
+        let hookable = if cfg!(target_os = "windows") {
+            pid.is_some()
+        } else {
+            is_wine || agent.is_some() || emu_platform.is_some()
+        };
+        let reason = if hookable {
+            None
+        } else if pid.is_none() {
+            Some("Compositor did not disclose a PID; choose a Custom Hook Process.".into())
+        } else {
+            Some("Native Linux window with no matching Agent script (use OCR or Custom Hook Process).".into())
+        };
+
+        HookTargetInfo {
+            source_id: src.id.clone(),
+            hookable,
+            pid,
+            bits,
+            exe: exe_name,
+            emulator: emu_platform.is_some(),
+            reason,
+            agent,
+            via,
+        }
+    }
+
+    pub fn list_hook_processes(&self, source_id: Option<&str>) -> HookProcessesResponse {
+        let running = list_running_game_processes();
+        let sources = self.list_capture_sources();
+        let src = source_id.and_then(|sid| sources.iter().find(|s| s.id == sid));
+        let exclude_pid = src.and_then(|s| s.pid);
+        HookProcessesResponse {
+            window: src.and_then(|s| s.app_name.clone()),
+            window_exe: src.map(|s| s.title.clone()),
+            processes: list_hookable_process_choices(&running, exclude_pid),
+        }
+    }
+
+    pub fn set_custom_hook_process(
+        &self,
+        window_app: &str,
+        target_program: Option<&str>,
+    ) -> Result<(), DbError> {
+        let key = program_name(window_app);
+        if key.is_empty() {
+            return Err(DbError::Validation("windowApp is required".into()));
+        }
+        let mut guard = self
+            .inner
+            .custom_hook_processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(target) = target_program.map(program_name).filter(|s| !s.is_empty()) {
+            guard.insert(key, target);
+        } else {
+            guard.remove(&key);
+        }
+        save_json_atomic(
+            &self
+                .inner
+                .app_data_dir
+                .join("play")
+                .join("custom_hook_processes.json"),
+            &*guard,
+        )
+    }
+
+    /// Kimochi-style window-first hook starter: probes `source_id`, automatically
+    /// chooses Agent when a script matches (or on native/emulator targets) else
+    /// LunaHook, and launches the session without requiring manual PID/script setup.
+    pub async fn start_hook_from_source(
+        &self,
+        source_id: String,
+        work_uid: Option<String>,
+        engine_override: Option<HookEngineKind>,
+    ) -> Result<PlaySessionSnapshot, DbError> {
+        let targets = self.probe_hook_targets(std::slice::from_ref(&source_id));
+        let target = targets.get(&source_id).ok_or_else(|| {
+            DbError::Validation("Selected capture window is no longer available.".into())
+        })?;
+        let chosen_engine = match engine_override {
+            Some(eng) => eng,
+            None if target.agent.is_some() => HookEngineKind::Agent,
+            None => HookEngineKind::Luna,
+        };
+        let agent_script_path = target.agent.as_ref().map(|a| a.path.clone());
+        let matched_agent = target.agent.clone();
+
+        let snap = self
+            .start_hook_session(StartPlayHookInput {
+                work_uid,
+                engine: Some(chosen_engine),
+                pid: target.pid,
+                bits: target.bits,
+                agent_script_path,
+                manual_hcode: None,
+                websocket_url: None,
+                revision_window_ms: None,
+                codepage: None,
+                capture_source_id: Some(source_id),
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await?;
+
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.generation == snap.generation {
+                rt.matched_agent = matched_agent;
+                if chosen_engine == HookEngineKind::Agent {
+                    rt.selected_by = Some("agent".into());
+                }
+            }
+        }
+        self.broadcast_snapshot();
+        Ok(self.session_snapshot())
+    }
+
+    pub fn select_thread_optional(
+        &self,
+        thread_key: Option<&str>,
+    ) -> Result<PlaySessionSnapshot, DbError> {
+        match thread_key {
+            Some(key) => {
+                let res = self.select_thread(key)?;
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.selected_by = Some("manual".into());
+                }
+                self.broadcast_snapshot();
+                Ok(res)
+            }
+            None => {
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.selected_thread_key = None;
+                    rt.selected_by = None;
+                    rt.auto_pick_note = Some("Automatic thread selection active".into());
+                }
+                self.broadcast_snapshot();
+                Ok(self.session_snapshot())
+            }
+        }
+    }
+
+    pub fn get_text_replacements(&self) -> Vec<TextReplacementRule> {
+        self.inner
+            .replacements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn save_text_replacements(
+        &self,
+        rules: Vec<TextReplacementRule>,
+    ) -> Result<Vec<TextReplacementRule>, DbError> {
+        let mut guard = self
+            .inner
+            .replacements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = rules.clone();
+        save_json_atomic(
+            &self.inner.app_data_dir.join("play").join("replacements.json"),
+            &*guard,
+        )?;
+        Ok(rules)
     }
 
     pub fn search_agent_scripts(
@@ -1367,6 +1732,17 @@ impl PlayController {
         raw_text: &str,
     ) -> Result<Option<PlayLineEvent>, DbError> {
         let cleaned = clean_hook_text(raw_text);
+        let rules = self
+            .inner
+            .replacements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let cleaned = if rules.is_empty() {
+            cleaned
+        } else {
+            apply_text_replacements(&cleaned, &rules)
+        };
         if cleaned.is_empty() {
             return Ok(None);
         }

@@ -11,6 +11,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Eye,
   EyeOff,
@@ -21,6 +23,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -32,6 +35,7 @@ import type {
   AppServices,
   CaptureSourceInfo,
   HookEngineKind,
+  HookTargetInfo,
   LineSnapshotEntry,
   MinePlayLineResult,
   NormalizedRect,
@@ -42,7 +46,12 @@ import type {
   PlayShelfGame,
   RunningGameProcess,
 } from "../services/types";
+import { CapturePreviewPanel } from "./CapturePreviewPanel";
+import { CaptureSourcePicker } from "./CaptureSourcePicker";
+import { HookControls } from "./HookControls";
+import { HookProcessDialog } from "./HookProcessDialog";
 import { PlayOverlayView } from "./PlayOverlayView";
+import { ReplacementsModal } from "./ReplacementsModal";
 
 export interface HookWorkbenchProps {
   services: AppServices;
@@ -90,15 +99,6 @@ function formatProcessLabel(proc: RunningGameProcess): string {
   return `${proc.name} (PID ${proc.pid})${suffix}`;
 }
 
-function formatCaptureSourceLabel(source: CaptureSourceInfo): string {
-  const dims =
-    source.width > 0 && source.height > 0
-      ? `${source.width}×${source.height}`
-      : null;
-  const meta = [dims, source.backend].filter(Boolean).join(" · ");
-  return meta ? `${source.title} (${meta})` : source.title;
-}
-
 export function HookWorkbench({
   services,
   snapshot,
@@ -109,7 +109,7 @@ export function HookWorkbench({
   onClose,
 }: HookWorkbenchProps) {
   const isSessionActive =
-    snapshot.phase === "starting" || snapshot.phase === "attached";
+    snapshot.phase === "attached" || snapshot.phase === "starting";
 
   const [selectedWorkUid, setSelectedWorkUid] = useState<string>(
     boundGame?.workUid ?? snapshot.workUid ?? "",
@@ -122,14 +122,28 @@ export function HookWorkbench({
   const [selectedPid, setSelectedPid] = useState<string>(
     snapshot.pid ? String(snapshot.pid) : "",
   );
+
   const [captureSources, setCaptureSources] = useState<CaptureSourceInfo[]>([]);
-  const [loadingCaptureSources, setLoadingCaptureSources] = useState(false);
+  const [hookTargets, setHookTargets] = useState<Record<string, HookTargetInfo>>(
+    {},
+  );
   const [selectedCaptureSourceId, setSelectedCaptureSourceId] = useState<string>(
     snapshot.captureSourceId ?? "",
+  );
+  const [probeNonce, setProbeNonce] = useState(0);
+
+  const [ocrRegionNorm, setOcrRegionNorm] = useState<NormalizedRect>(
+    snapshot.ocrRegionNorm ??
+      boundGame?.profile?.ocrRegionNorm ??
+      DEFAULT_OCR_REGION,
   );
   const [ocrBinarize, setOcrBinarize] = useState<boolean>(
     snapshot.ocrBinarize ?? boundGame?.profile?.ocrBinarize ?? false,
   );
+
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [showProcessDialog, setShowProcessDialog] = useState(false);
+  const [showReplacementsModal, setShowReplacementsModal] = useState(false);
 
   const [scriptQuery, setScriptQuery] = useState("");
   const [agentScripts, setAgentScripts] = useState<AgentScriptEntry[]>([]);
@@ -212,8 +226,12 @@ export function HookWorkbench({
         setWebsocketUrl(boundGame.profile.websocketUrl ?? "");
         setManualHcode(boundGame.profile.manualHcode ?? "");
         setOcrBinarize(Boolean(boundGame.profile.ocrBinarize));
+        setOcrRegionNorm(
+          boundGame.profile.ocrRegionNorm ?? DEFAULT_OCR_REGION,
+        );
       } else {
         setOcrBinarize(false);
+        setOcrRegionNorm(DEFAULT_OCR_REGION);
       }
       setScriptQuery(boundGame.title);
     }
@@ -228,6 +246,9 @@ export function HookWorkbench({
       if (snapshot.captureSourceId !== null) {
         setSelectedCaptureSourceId(snapshot.captureSourceId);
       }
+      if (snapshot.ocrRegionNorm) {
+        setOcrRegionNorm(snapshot.ocrRegionNorm);
+      }
       setOcrBinarize(Boolean(snapshot.ocrBinarize));
     }
   }, [
@@ -235,6 +256,7 @@ export function HookWorkbench({
     snapshot.captureSourceId,
     snapshot.engine,
     snapshot.ocrBinarize,
+    snapshot.ocrRegionNorm,
     snapshot.pid,
     snapshot.workUid,
   ]);
@@ -255,26 +277,10 @@ export function HookWorkbench({
     }
   }, [services]);
 
-  const refreshCaptureSources = useCallback(async () => {
-    setLoadingCaptureSources(true);
-    try {
-      const list = await services.listPlayCaptureSources();
-      setCaptureSources(list);
-      setSelectedCaptureSourceId((prev) => {
-        if (prev && list.some((s) => s.id === prev)) return prev;
-        return list.length > 0 ? list[0].id : "";
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingCaptureSources(false);
-    }
-  }, [services]);
-
   useEffect(() => {
+    if (!advancedOpen) return;
     void refreshProcesses();
-    void refreshCaptureSources();
-  }, [refreshProcesses, refreshCaptureSources]);
+  }, [advancedOpen, refreshProcesses]);
 
   const loadAgentScripts = useCallback(
     async (query: string) => {
@@ -297,11 +303,11 @@ export function HookWorkbench({
   );
 
   useEffect(() => {
-    if (engine !== "agent") return;
+    if (!advancedOpen || engine !== "agent") return;
     void loadAgentScripts(scriptQuery);
-    // Load when switching to Agent engine
+    // Load when switching to Agent engine inside Advanced
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine]);
+  }, [advancedOpen, engine]);
 
   const selectedGame = useMemo(
     () => shelfGames.find((g) => g.workUid === selectedWorkUid) ?? boundGame ?? null,
@@ -313,24 +319,95 @@ export function HookWorkbench({
     [processes, selectedPid],
   );
 
-  const visibleThreads = useMemo(() => {
-    if (showLikelyNoise) return snapshot.threads;
-    return snapshot.threads.filter(
-      (t) => !t.likelyNoise || t.key === snapshot.selectedThreadKey,
-    );
-  }, [showLikelyNoise, snapshot.selectedThreadKey, snapshot.threads]);
-
-  const hiddenNoiseCount = useMemo(
+  const selectedSource = useMemo(
     () =>
-      snapshot.threads.filter(
-        (t) => t.likelyNoise && t.key !== snapshot.selectedThreadKey,
-      ).length,
-    [snapshot.selectedThreadKey, snapshot.threads],
+      captureSources.find((s) => s.id === selectedCaptureSourceId) ?? null,
+    [captureSources, selectedCaptureSourceId],
+  );
+
+  const selectedTarget = useMemo(
+    () =>
+      selectedCaptureSourceId
+        ? (hookTargets[selectedCaptureSourceId] ?? null)
+        : null,
+    [hookTargets, selectedCaptureSourceId],
+  );
+
+  const handleSourcesLoaded = useCallback(
+    (
+      list: CaptureSourceInfo[],
+      probed: Record<string, HookTargetInfo>,
+    ) => {
+      setCaptureSources(list);
+      setHookTargets(probed);
+      setSelectedCaptureSourceId((prev) => {
+        if (prev && list.some((s) => s.id === prev)) return prev;
+        const firstWindow = list.find((s) => s.kind === "window");
+        return firstWindow?.id ?? list[0]?.id ?? "";
+      });
+    },
+    [],
+  );
+
+  const handleSelectSource = useCallback(
+    (source: CaptureSourceInfo, target: HookTargetInfo | null) => {
+      setSelectedCaptureSourceId(source.id);
+      if (target) {
+        setHookTargets((prev) => ({ ...prev, [source.id]: target }));
+      }
+      setError(null);
+    },
+    [],
   );
 
   const effectiveEngine = isSessionActive ? (snapshot.engine ?? engine) : engine;
 
-  const handleStart = async () => {
+  // Primary Kimochi-style window-first Start Text Hook
+  const handleStartFromSource = async (engineOverride: HookEngineKind | null = null) => {
+    if (!selectedCaptureSourceId || busyAction !== null) return;
+    setBusyAction("start");
+    setError(null);
+    setHcodeStatus(null);
+    try {
+      const next = await services.startPlayHookFromSource(
+        selectedCaptureSourceId,
+        selectedWorkUid || null,
+        engineOverride,
+      );
+      onSnapshotChange(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Primary Start OCR Mode for selected window
+  const handleStartOcrMode = async () => {
+    if (!selectedCaptureSourceId || busyAction !== null) return;
+    setBusyAction("start");
+    setError(null);
+    setHcodeStatus(null);
+    try {
+      const next = await services.startPlayHookSession({
+        workUid: selectedWorkUid || null,
+        engine: "ocr",
+        captureSourceId: selectedCaptureSourceId,
+        ocrRegionNorm,
+        ocrBinarize,
+        revisionWindowMs: selectedGame?.profile?.revisionWindowMs,
+        codepage: selectedGame?.profile?.codepage,
+      });
+      onSnapshotChange(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  // Manual Advanced Attach / Start
+  const handleStartManual = async () => {
     if (busyAction !== null) return;
     setBusyAction("start");
     setError(null);
@@ -351,8 +428,9 @@ export function HookWorkbench({
         codepage: selectedGame?.profile?.codepage,
         captureSourceId: selectedCaptureSourceId || null,
         ocrRegionNorm:
-          selectedGame?.profile?.ocrRegionNorm ??
-          (engine === "ocr" ? DEFAULT_OCR_REGION : null),
+          engine === "ocr"
+            ? ocrRegionNorm
+            : (selectedGame?.profile?.ocrRegionNorm ?? null),
         ocrBinarize,
       });
       onSnapshotChange(next);
@@ -377,18 +455,27 @@ export function HookWorkbench({
     }
   };
 
-  const handleSelectThread = async (threadKey: string) => {
+  const handleSelectThreadOptional = async (threadKey: string | null) => {
     if (busyAction !== null) return;
     setBusyAction("thread");
     setError(null);
     try {
-      const next = await services.selectPlayHookThread(threadKey);
+      const next = await services.selectPlayHookThreadOptional(threadKey);
       onSnapshotChange(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleSwitchEngine = async (nextEngine: HookEngineKind) => {
+    if (busyAction !== null) return;
+    if (selectedCaptureSourceId) {
+      await handleStartFromSource(nextEngine);
+      return;
+    }
+    setEngine(nextEngine);
   };
 
   const handleAutoPickThread = async () => {
@@ -406,6 +493,7 @@ export function HookWorkbench({
         externalText.trim() || sampleThread?.latestText.trim() || "";
       const region =
         snapshot.ocrRegionNorm ??
+        ocrRegionNorm ??
         selectedGame?.profile?.ocrRegionNorm ??
         DEFAULT_OCR_REGION;
       const probeLines: OcrLine[] = probeText
@@ -456,6 +544,7 @@ export function HookWorkbench({
     try {
       const region =
         snapshot.ocrRegionNorm ??
+        ocrRegionNorm ??
         selectedGame?.profile?.ocrRegionNorm ??
         DEFAULT_OCR_REGION;
       const line =
@@ -576,6 +665,10 @@ export function HookWorkbench({
 
   const isOverlayVisible = Boolean(overlay?.visible);
   const isGamepadLookup = overlay?.config.gamepadMode === "lookup";
+  const canTextHookSelected = Boolean(
+    selectedCaptureSourceId &&
+      (selectedTarget === null || selectedTarget.hookable),
+  );
 
   return (
     <section
@@ -710,7 +803,10 @@ export function HookWorkbench({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
             <span className="font-semibold">Mined:</span>
-            <span lang="ja" className="max-w-xl truncate font-medium text-[var(--m3-on-surface)]">
+            <span
+              lang="ja"
+              className="max-w-xl truncate font-medium text-[var(--m3-on-surface)]"
+            >
               {minedToast.sentence}
             </span>
             {minedToast.hasAudio && (
@@ -783,595 +879,555 @@ export function HookWorkbench({
         </div>
       )}
 
-      {/* Session Controls */}
+      {/* 1. Kimochi-style Visual Capture Source Picker */}
+      <CaptureSourcePicker
+        services={services}
+        selectedSourceId={selectedCaptureSourceId}
+        probeNonce={probeNonce}
+        onSelectSource={handleSelectSource}
+        onSourcesLoaded={handleSourcesLoaded}
+      />
+
+      {/* 2. Primary Window-First Action Bar */}
       <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-1"
-            role="group"
-            aria-label="Hook Engine Selector"
-          >
-            {ENGINES.map((item) => {
-              const active = engine === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={active}
-                  disabled={isSessionActive}
-                  onClick={() => setEngine(item.id)}
-                  className={`h-7 rounded-full px-3 text-xs font-medium transition cursor-pointer disabled:cursor-default ${
-                    active
-                      ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
-                      : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <label className="inline-flex items-center gap-2">
+              <span className="font-medium text-[var(--m3-on-surface-variant)]">
+                Target Game
+              </span>
+              <select
+                value={selectedWorkUid}
+                disabled={isSessionActive}
+                aria-label="Target Game"
+                onChange={(e) => {
+                  const nextUid = e.target.value;
+                  setSelectedWorkUid(nextUid);
+                  const found = shelfGames.find((g) => g.workUid === nextUid);
+                  if (found?.profile) {
+                    setEngine(found.profile.preferredEngine);
+                    setAgentScriptPath(found.profile.agentScriptPath ?? "");
+                    setWebsocketUrl(found.profile.websocketUrl ?? "");
+                    setManualHcode(found.profile.manualHcode ?? "");
+                    setOcrBinarize(Boolean(found.profile.ocrBinarize));
+                    setOcrRegionNorm(
+                      found.profile.ocrRegionNorm ?? DEFAULT_OCR_REGION,
+                    );
+                  } else {
+                    setOcrBinarize(false);
+                    setOcrRegionNorm(DEFAULT_OCR_REGION);
+                  }
+                }}
+                className="h-9 max-w-[240px] rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
+              >
+                <option value="">Unbound / Ad-hoc Session</option>
+                {shelfGames.map((g) => (
+                  <option key={g.workUid} value={g.workUid}>
+                    {g.title}
+                    {g.variant ? ` (${g.variant})` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {selectedSource && (
+              <span className="truncate text-[11px] text-[var(--m3-on-surface-variant)]">
+                Selected:{" "}
+                <strong className="font-semibold text-[var(--m3-on-surface)]">
+                  {selectedSource.title}
+                </strong>
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={busyAction !== null || isSessionActive}
-              onClick={() => void handleStart()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
+              disabled={!canTextHookSelected || busyAction !== null}
+              title={
+                selectedTarget && !selectedTarget.hookable
+                  ? (selectedTarget.reason ??
+                    "Selected source is not text-hookable")
+                  : "Auto-detect Agent script or attach LunaHook to the selected window"
+              }
+              onClick={() => void handleStartFromSource(null)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-4 text-xs font-semibold text-[var(--m3-on-primary)] shadow-sm transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
             >
               {busyAction === "start" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
-              <span>Attach / Start</span>
+              <span>Start Text Hook</span>
             </button>
 
             <button
               type="button"
-              disabled={busyAction !== null || !isSessionActive}
-              onClick={() => void handleStop()}
+              disabled={!selectedCaptureSourceId || busyAction !== null}
+              onClick={() => void handleStartOcrMode()}
               className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-4 text-xs font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
             >
-              {busyAction === "stop" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Eye className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+              <span>Start OCR Mode</span>
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 text-xs font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Advanced / Manual Attach</span>
+              {advancedOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
               ) : (
-                <Square className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5" />
               )}
-              <span>Stop</span>
             </button>
           </div>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--m3-on-surface)]">
-              Target Game
-            </span>
-            <select
-              value={selectedWorkUid}
-              disabled={isSessionActive}
-              onChange={(e) => {
-                const nextUid = e.target.value;
-                setSelectedWorkUid(nextUid);
-                const found = shelfGames.find((g) => g.workUid === nextUid);
-                if (found?.profile) {
-                  setEngine(found.profile.preferredEngine);
-                  setAgentScriptPath(found.profile.agentScriptPath ?? "");
-                  setWebsocketUrl(found.profile.websocketUrl ?? "");
-                  setManualHcode(found.profile.manualHcode ?? "");
-                  setOcrBinarize(Boolean(found.profile.ocrBinarize));
-                } else {
-                  setOcrBinarize(false);
-                }
-              }}
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
-            >
-              <option value="">Unbound / Ad-hoc Session</option>
-              {shelfGames.map((g) => (
-                <option key={g.workUid} value={g.workUid}>
-                  {g.title}
-                  {g.variant ? ` (${g.variant})` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="workbench-process-select"
-              className="block font-medium text-[var(--m3-on-surface)]"
-            >
-              Running Game / Emulator Process
-            </label>
-            <div className="flex items-center gap-2">
-              <select
-                id="workbench-process-select"
-                value={selectedPid}
-                disabled={isSessionActive}
-                onChange={(e) => setSelectedPid(e.target.value)}
-                className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
-              >
-                {processes.length === 0 ? (
-                  <option value="">No running game processes detected</option>
-                ) : (
-                  processes.map((proc) => (
-                    <option key={proc.pid} value={String(proc.pid)}>
-                      {formatProcessLabel(proc)}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                type="button"
-                disabled={loadingProcesses}
-                onClick={() => void refreshProcesses()}
-                aria-label="Refresh running processes"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${loadingProcesses ? "animate-spin" : ""}`}
-                />
-                <span>Refresh</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {(engine === "ocr" || !isSessionActive) && (
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="workbench-capture-source-select"
-                className="block font-medium text-[var(--m3-on-surface)]"
-              >
-                Capture Window {engine === "ocr" ? "(OCR Source)" : "(OCR Witness)"}
-              </label>
-              <div className="flex items-center gap-2">
-                <select
-                  id="workbench-capture-source-select"
-                  value={selectedCaptureSourceId}
-                  disabled={isSessionActive}
-                  onChange={(e) => setSelectedCaptureSourceId(e.target.value)}
-                  className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
-                >
-                  {captureSources.length === 0 ? (
-                    <option value="">No capture windows detected</option>
-                  ) : (
-                    captureSources.map((src) => (
-                      <option key={src.id} value={src.id}>
-                        {formatCaptureSourceLabel(src)}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <button
-                  type="button"
-                  disabled={loadingCaptureSources}
-                  onClick={() => void refreshCaptureSources()}
-                  aria-label="Refresh capture sources"
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${loadingCaptureSources ? "animate-spin" : ""}`}
-                  />
-                  <span>Refresh</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-end">
-              <label className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3">
-                <span className="font-medium text-[var(--m3-on-surface)]">
-                  Binarize text for OCR
-                </span>
-                <input
-                  type="checkbox"
-                  checked={ocrBinarize}
-                  disabled={isSessionActive}
-                  onChange={(e) => setOcrBinarize(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-default"
-                />
-              </label>
-            </div>
-          </div>
-        )}
-
-        {engine === "agent" && (
-          <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3">
+        {/* Collapsible Advanced / Manual Attach Section */}
+        {advancedOpen && (
+          <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
-                <FileCode2 className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                Agent Script Picker
-              </span>
-              {agentScriptPath && (
-                <span className="truncate font-mono text-[11px] text-[var(--m3-primary)]">
-                  {agentScriptPath}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
-                <input
-                  type="search"
-                  value={scriptQuery}
-                  onChange={(e) => setScriptQuery(e.target.value)}
-                  placeholder="Filter Agent scripts..."
-                  className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] pl-8 pr-2.5 text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={loadingScripts}
-                onClick={() => void loadAgentScripts(scriptQuery)}
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+              <div
+                className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-1"
+                role="group"
+                aria-label="Hook Engine Selector"
               >
-                {loadingScripts ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Search className="h-3 w-3" />
-                )}
-                <span>Search</span>
-              </button>
-            </div>
-            {agentScripts.length > 0 && (
-              <div className="max-h-32 space-y-1 overflow-y-auto">
-                {agentScripts.map((s) => {
-                  const active = agentScriptPath === s.path;
+                {ENGINES.map((item) => {
+                  const active = engine === item.id;
                   return (
                     <button
-                      key={s.path}
+                      key={item.id}
                       type="button"
-                      onClick={() => setAgentScriptPath(s.path)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition cursor-pointer ${
+                      aria-pressed={active}
+                      disabled={isSessionActive}
+                      onClick={() => setEngine(item.id)}
+                      className={`h-7 rounded-full px-3 text-xs font-medium transition cursor-pointer disabled:cursor-default ${
                         active
-                          ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                          : "hover:bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)]"
+                          ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                          : "text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
                       }`}
                     >
-                      <span className="truncate font-medium">
-                        {s.title} ·{" "}
-                        <span className="font-mono text-[11px] opacity-80">
-                          {s.fileName}
-                        </span>
-                      </span>
-                      {s.platform && (
-                        <span className="shrink-0 rounded-full bg-black/20 px-2 py-0.5 text-[10px]">
-                          {s.platform}
-                        </span>
-                      )}
+                      {item.label}
                     </button>
                   );
                 })}
               </div>
-            )}
-          </div>
-        )}
 
-        {engine === "websocket" && (
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--m3-on-surface)]">
-              WebSocket Endpoint
-            </span>
-            <input
-              type="text"
-              value={websocketUrl}
-              disabled={isSessionActive}
-              onChange={(e) => setWebsocketUrl(e.target.value)}
-              placeholder="ws://127.0.0.1:9001"
-              className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-mono text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-            />
-          </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busyAction !== null || isSessionActive}
+                  onClick={() => void handleStartManual()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3.5 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                >
+                  {busyAction === "start" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  <span>Attach / Start</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busyAction !== null || !isSessionActive}
+                  onClick={() => void handleStop()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 text-xs font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+                >
+                  {busyAction === "stop" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5" />
+                  )}
+                  <span>Stop</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="workbench-process-select"
+                  className="block font-medium text-[var(--m3-on-surface)]"
+                >
+                  Running Game / Emulator Process
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    id="workbench-process-select"
+                    value={selectedPid}
+                    disabled={isSessionActive}
+                    onChange={(e) => setSelectedPid(e.target.value)}
+                    className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
+                  >
+                    {processes.length === 0 ? (
+                      <option value="">
+                        No running game processes detected
+                      </option>
+                    ) : (
+                      processes.map((proc) => (
+                        <option key={proc.pid} value={String(proc.pid)}>
+                          {formatProcessLabel(proc)}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={loadingProcesses}
+                    onClick={() => void refreshProcesses()}
+                    aria-label="Refresh running processes"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${loadingProcesses ? "animate-spin" : ""}`}
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {engine === "websocket" && (
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--m3-on-surface)]">
+                    WebSocket Endpoint
+                  </span>
+                  <input
+                    type="text"
+                    value={websocketUrl}
+                    disabled={isSessionActive}
+                    onChange={(e) => setWebsocketUrl(e.target.value)}
+                    placeholder="ws://127.0.0.1:9001"
+                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-mono text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  />
+                </label>
+              )}
+            </div>
+
+            {engine === "agent" && (
+              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                    Agent Script Picker
+                  </span>
+                  {agentScriptPath && (
+                    <span className="truncate font-mono text-[11px] text-[var(--m3-primary)]">
+                      {agentScriptPath}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--m3-on-surface-variant)]" />
+                    <input
+                      type="search"
+                      value={scriptQuery}
+                      onChange={(e) => setScriptQuery(e.target.value)}
+                      placeholder="Filter Agent scripts..."
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] pl-8 pr-2.5 text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingScripts}
+                    onClick={() => void loadAgentScripts(scriptQuery)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                  >
+                    {loadingScripts ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Search className="h-3 w-3" />
+                    )}
+                    <span>Search</span>
+                  </button>
+                </div>
+                {agentScripts.length > 0 && (
+                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                    {agentScripts.map((s) => {
+                      const active = agentScriptPath === s.path;
+                      return (
+                        <button
+                          key={s.path}
+                          type="button"
+                          onClick={() => setAgentScriptPath(s.path)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition cursor-pointer ${
+                            active
+                              ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                              : "hover:bg-[var(--m3-surface-high)] text-[var(--m3-on-surface)]"
+                          }`}
+                        >
+                          <span className="truncate font-medium">
+                            {s.title} ·{" "}
+                            <span className="font-mono text-[11px] opacity-80">
+                              {s.fileName}
+                            </span>
+                          </span>
+                          {s.platform && (
+                            <span className="shrink-0 rounded-full bg-black/20 px-2 py-0.5 text-[10px]">
+                              {s.platform}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Manual H-Code & Quick Test/External Line */}
+            <div className="grid gap-3 border-t border-[var(--border-subtle)] pt-3 md:grid-cols-2">
+              <form
+                onSubmit={(e) => void handleInsertHcode(e)}
+                className="space-y-1.5"
+              >
+                <label
+                  htmlFor="workbench-manual-hcode"
+                  className="block font-medium text-[var(--m3-on-surface)]"
+                >
+                  Manual H-Code Injection
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="workbench-manual-hcode"
+                    type="text"
+                    value={manualHcode}
+                    onChange={(e) => setManualHcode(e.target.value)}
+                    placeholder="/HS-4@1234"
+                    className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!manualHcode.trim() || busyAction !== null}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
+                  >
+                    Inject H-Code
+                  </button>
+                </div>
+                {hcodeStatus && (
+                  <p className="text-[11px] text-emerald-300">{hcodeStatus}</p>
+                )}
+              </form>
+
+              <form
+                onSubmit={(e) => void handleIngestLine(e)}
+                className="space-y-1.5"
+              >
+                <label
+                  htmlFor="workbench-ingest-line"
+                  className="block font-medium text-[var(--m3-on-surface)]"
+                >
+                  {effectiveEngine === "ocr"
+                    ? "Test / OCR Observation Line"
+                    : "Test / External Dialogue Line"}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="workbench-ingest-line"
+                    type="text"
+                    value={externalText}
+                    onChange={(e) => setExternalText(e.target.value)}
+                    placeholder={
+                      effectiveEngine === "ocr"
+                        ? "Paste Japanese OCR observation line to ingest..."
+                        : "Paste Japanese dialogue line to ingest..."
+                    }
+                    className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!externalText.trim() || busyAction !== null}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--m3-primary)] px-3.5 font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>
+                      {effectiveEngine === "ocr"
+                        ? "Ingest OCR Line"
+                        : "Ingest Line"}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Main Split: Threads + Controls | Live Transcript */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        {/* Left: Detected Hook Threads + Manual H-code + Quick Ingest */}
-        <div className="space-y-3">
-          <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-xs font-semibold text-[var(--m3-on-surface)]">
-                  Detected Hook Threads
-                </h3>
-                <span className="m3-display-num rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
-                  {visibleThreads.length}
-                </span>
-                {hiddenNoiseCount > 0 && !showLikelyNoise && (
-                  <span className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                    ({hiddenNoiseCount} noise hidden)
-                  </span>
-                )}
-              </div>
+      {/* 3. Live Capture Preview & Interactive OCR Crop */}
+      {selectedSource && (
+        <CapturePreviewPanel
+          services={services}
+          source={selectedSource}
+          ocrRegionNorm={ocrRegionNorm}
+          ocrBinarize={ocrBinarize}
+          disabled={isSessionActive && effectiveEngine === "ocr"}
+          onChangeOcrRegionNorm={setOcrRegionNorm}
+          onChangeOcrBinarize={setOcrBinarize}
+        />
+      )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                {isSessionActive && snapshot.threads.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void handleAutoPickThread()}
-                    className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-[11px] font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
-                  >
-                    {busyAction === "autopick" ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3 w-3 text-[var(--m3-primary)]" />
-                    )}
-                    <span>Auto-Pick Thread</span>
-                  </button>
-                )}
+      {/* 4. Compact Kimochi-style Texthooker Controls */}
+      <HookControls
+        session={snapshot}
+        selectedTarget={selectedTarget}
+        busy={busyAction !== null}
+        showAllThreads={showLikelyNoise}
+        onToggleShowAllThreads={setShowLikelyNoise}
+        onSelectThread={(threadKey) => void handleSelectThreadOptional(threadKey)}
+        onSwitchEngine={(nextEngine) => void handleSwitchEngine(nextEngine)}
+        onStopHook={() => void handleStop()}
+        onOpenCustomProcess={() => setShowProcessDialog(true)}
+        onOpenReplacements={() => setShowReplacementsModal(true)}
+        onAutoPickThread={() => void handleAutoPickThread()}
+      />
 
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--m3-on-surface-variant)]">
-                  <input
-                    type="checkbox"
-                    checked={showLikelyNoise}
-                    onChange={(e) => setShowLikelyNoise(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
-                  />
-                  <span>Show likely noise</span>
-                </label>
-              </div>
-            </div>
+      {(snapshot.witnessVouchedAtMs !== null || snapshot.autoPickNote) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-4 py-2.5 text-xs">
+          {snapshot.witnessVouchedAtMs !== null && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-300">
+              <CheckCircle2 className="h-3 w-3" />
+              <span>OCR Witness Vouched</span>
+            </span>
+          )}
+          {snapshot.autoPickNote && (
+            <span className="text-[var(--m3-on-surface-variant)]">
+              {snapshot.autoPickNote}
+            </span>
+          )}
+        </div>
+      )}
 
-            {(snapshot.witnessVouchedAtMs !== null || snapshot.autoPickNote) && (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 py-2 text-[11px]">
-                {snapshot.witnessVouchedAtMs !== null && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-300">
-                    <CheckCircle2 className="h-3 w-3" />
-                    <span>OCR Witness Vouched</span>
-                  </span>
-                )}
-                {snapshot.autoPickNote && (
-                  <span className="text-[var(--m3-on-surface-variant)]">
-                    {snapshot.autoPickNote}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {visibleThreads.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-6 text-center text-xs text-[var(--m3-on-surface-variant)]">
-                {isSessionActive && effectiveEngine === "ocr"
-                  ? "OCR Mode active — capturing dialogue directly from the selected window."
-                  : snapshot.threads.length === 0
-                    ? "No hook threads detected yet. Attach a session or inject a manual H-code."
-                    : "All detected threads are marked as likely noise. Toggle \"Show likely noise\" to inspect them."}
-              </div>
-            ) : (
-              <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                {visibleThreads.map((thread) => {
-                  const selected = thread.key === snapshot.selectedThreadKey;
-                  return (
-                    <button
-                      key={thread.key}
-                      type="button"
-                      disabled={busyAction === "thread"}
-                      onClick={() => void handleSelectThread(thread.key)}
-                      aria-pressed={selected}
-                      className={`w-full rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                        selected
-                          ? "border-[var(--m3-primary)] bg-[var(--m3-primary-container)]/35"
-                          : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] hover:bg-[var(--m3-surface-high)]"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          {thread.hasJapanese && (
-                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                              JA
-                            </span>
-                          )}
-                          {thread.likelyNoise && (
-                            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                              Noise
-                            </span>
-                          )}
-                          <span className="truncate text-xs font-semibold text-[var(--m3-on-surface)]">
-                            {thread.name}
-                          </span>
-                          <span className="rounded-md bg-[var(--m3-surface-high)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--m3-on-surface-variant)]">
-                            {thread.hookcode}
-                          </span>
-                        </div>
-                        <span className="text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
-                          {thread.sampleCount} samples
-                        </span>
-                      </div>
-                      {thread.latestText && (
-                        <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--m3-on-surface)]">
-                          {thread.latestText}
-                        </p>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+      {/* 5. Live Dialogue Transcript & Snapshot Ring */}
+      <div className="flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-[var(--m3-on-surface)]">
+              Live Dialogue Transcript
+            </h3>
+            <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
+              Click any line to copy text to clipboard, or mine with Audio Ring
+              &amp; Screenshot capture.
+            </p>
           </div>
-
-          {/* Manual H-Code & Quick Test/External Line */}
-          <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4 text-xs">
-            <form
-              onSubmit={(e) => void handleInsertHcode(e)}
-              className="space-y-1.5"
-            >
-              <label
-                htmlFor="workbench-manual-hcode"
-                className="block font-medium text-[var(--m3-on-surface)]"
-              >
-                Manual H-Code Injection
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="workbench-manual-hcode"
-                  type="text"
-                  value={manualHcode}
-                  onChange={(e) => setManualHcode(e.target.value)}
-                  placeholder="/HS-4@1234"
-                  className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!manualHcode.trim() || busyAction !== null}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3.5 font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer"
-                >
-                  Inject H-Code
-                </button>
-              </div>
-              {hcodeStatus && (
-                <p className="text-[11px] text-emerald-300">{hcodeStatus}</p>
-              )}
-            </form>
-
-            <form
-              onSubmit={(e) => void handleIngestLine(e)}
-              className="space-y-1.5 border-t border-[var(--border-subtle)] pt-3"
-            >
-              <label
-                htmlFor="workbench-ingest-line"
-                className="block font-medium text-[var(--m3-on-surface)]"
-              >
-                {effectiveEngine === "ocr"
-                  ? "Test / OCR Observation Line"
-                  : "Test / External Dialogue Line"}
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  id="workbench-ingest-line"
-                  type="text"
-                  value={externalText}
-                  onChange={(e) => setExternalText(e.target.value)}
-                  placeholder={
-                    effectiveEngine === "ocr"
-                      ? "Paste Japanese OCR observation line to ingest..."
-                      : "Paste Japanese dialogue line to ingest..."
-                  }
-                  className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!externalText.trim() || busyAction !== null}
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[var(--m3-primary)] px-3.5 font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>
-                    {effectiveEngine === "ocr" ? "Ingest OCR Line" : "Ingest Line"}
-                  </span>
-                </button>
-              </div>
-            </form>
-          </div>
+          <span className="m3-display-num rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
+            {orderedLines.length} lines
+          </span>
         </div>
 
-        {/* Right: Live Dialogue Transcript */}
-        <div className="flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-4">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-semibold text-[var(--m3-on-surface)]">
-                Live Dialogue Transcript
-              </h3>
-              <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                Click any line to copy text to clipboard.
-              </p>
-            </div>
-            <span className="m3-display-num rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
-              {orderedLines.length} lines
-            </span>
+        {orderedLines.length === 0 ? (
+          <div className="flex items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-10 text-center text-xs text-[var(--m3-on-surface-variant)]">
+            {isSessionActive && effectiveEngine === "ocr"
+              ? "OCR Mode active — capturing dialogue directly from the selected window."
+              : "Waiting for dialogue lines from the selected hook thread…"}
           </div>
-
-          {orderedLines.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-12 text-center text-xs text-[var(--m3-on-surface-variant)]">
-              Waiting for dialogue lines from the selected hook thread…
-            </div>
-          ) : (
-            <div className="max-h-[420px] flex-1 space-y-2 overflow-y-auto pr-1">
-              {orderedLines.map((line, index) => {
-                const isLatest = index === 0;
-                const isCopied = copiedLineId === line.lineId;
-                const snapEntry = snapshotsById.get(line.lineId);
-                return (
-                  <div
-                    key={line.lineId}
-                    data-play-line-id={line.lineId}
-                    className={`group flex w-full flex-col gap-1.5 rounded-2xl border p-3 text-left transition ${
-                      isLatest
-                        ? "border-[var(--m3-primary)]/60 bg-[var(--m3-primary-container)]/25"
-                        : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] hover:bg-[var(--m3-surface-high)]"
-                    }`}
-                  >
-                    <div className="flex w-full items-start justify-between gap-2">
+        ) : (
+          <div className="max-h-[420px] flex-1 space-y-2 overflow-y-auto pr-1">
+            {orderedLines.map((line, index) => {
+              const isLatest = index === 0;
+              const isCopied = copiedLineId === line.lineId;
+              const snapEntry = snapshotsById.get(line.lineId);
+              return (
+                <div
+                  key={line.lineId}
+                  data-play-line-id={line.lineId}
+                  className={`group flex w-full flex-col gap-1.5 rounded-2xl border p-3 text-left transition ${
+                    isLatest
+                      ? "border-[var(--m3-primary)]/60 bg-[var(--m3-primary-container)]/25"
+                      : "border-[var(--border-subtle)] bg-[var(--m3-surface-low)] hover:bg-[var(--m3-surface-high)]"
+                  }`}
+                >
+                  <div className="flex w-full items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLine(line)}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
+                    >
+                      <p
+                        lang="ja"
+                        className={`leading-relaxed text-[var(--m3-on-surface)] ${
+                          isLatest ? "text-sm font-semibold" : "text-[13px]"
+                        }`}
+                      >
+                        {line.text}
+                      </p>
+                    </button>
+                    <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={miningBusy}
+                        onClick={() => void handleMineLine(line.lineId)}
+                        aria-label={`Mine line ${line.text}`}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>Mine</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleCopyLine(line)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)] transition hover:text-[var(--m3-on-surface)] cursor-pointer"
                       >
-                        <p
-                          lang="ja"
-                          className={`leading-relaxed text-[var(--m3-on-surface)] ${
-                            isLatest ? "text-sm font-semibold" : "text-[13px]"
-                          }`}
-                        >
-                          {line.text}
-                        </p>
+                        {isCopied ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <ClipboardCopy className="h-3 w-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
                       </button>
-                      <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={miningBusy}
-                          onClick={() => void handleMineLine(line.lineId)}
-                          aria-label={`Mine line ${line.text}`}
-                          className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2 py-0.5 text-[10px] font-semibold text-[var(--m3-on-primary-container)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                        >
-                          <Sparkles className="h-3 w-3" />
-                          <span>Mine</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyLine(line)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)] transition hover:text-[var(--m3-on-surface)] cursor-pointer"
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-400" />
-                              <span>Copied</span>
-                            </>
-                          ) : (
-                            <>
-                              <ClipboardCopy className="h-3 w-3" />
-                              <span>Copy</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--m3-on-surface-variant)]">
-                      <span>{formatLineTime(line.timestampMs)}</span>
-                      <span>·</span>
-                      <span>{line.source}</span>
-                      <span>·</span>
-                      <span className="truncate">{line.threadKey}</span>
-                      {snapEntry?.hasAudio && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-300">
-                          <Volume2 className="h-2.5 w-2.5" />
-                          <span>Audio</span>
-                        </span>
-                      )}
-                      {snapEntry?.hasScreenshot && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-300">
-                          <Camera className="h-2.5 w-2.5" />
-                          <span>Shot</span>
-                        </span>
-                      )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--m3-on-surface-variant)]">
+                    <span>{formatLineTime(line.timestampMs)}</span>
+                    <span>·</span>
+                    <span>{line.source}</span>
+                    <span>·</span>
+                    <span className="truncate">{line.threadKey}</span>
+                    {snapEntry?.hasAudio && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-300">
+                        <Volume2 className="h-2.5 w-2.5" />
+                        <span>Audio</span>
+                      </span>
+                    )}
+                    {snapEntry?.hasScreenshot && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-300">
+                        <Camera className="h-2.5 w-2.5" />
+                        <span>Shot</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {/* Custom Hook Process Modal */}
+      <HookProcessDialog
+        open={showProcessDialog}
+        services={services}
+        source={selectedSource}
+        onClose={() => setShowProcessDialog(false)}
+        onUpdated={() => setProbeNonce((n) => n + 1)}
+      />
+
+      {/* Text Replacements Modal */}
+      <ReplacementsModal
+        open={showReplacementsModal}
+        services={services}
+        onClose={() => setShowReplacementsModal(false)}
+      />
     </section>
   );
 }

@@ -3,8 +3,45 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 const MAX_LINE_CHARS: usize = 2000;
 const RECENT_DEDUPE_CAP: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextReplacementRule {
+    pub id: String,
+    pub pattern: String,
+    pub replacement: String,
+    #[serde(default)]
+    pub is_regex: bool,
+    #[serde(default = "default_rule_enabled")]
+    pub enabled: bool,
+}
+
+fn default_rule_enabled() -> bool {
+    true
+}
+
+/// Applies ordered user plain-text and regex replacement rules to a cleaned
+/// hook line (ignoring disabled or invalid regex rules safely).
+pub fn apply_text_replacements(input: &str, rules: &[TextReplacementRule]) -> String {
+    let mut current = input.to_string();
+    for rule in rules {
+        if !rule.enabled || rule.pattern.is_empty() {
+            continue;
+        }
+        if rule.is_regex {
+            if let Ok(re) = regex::Regex::new(&rule.pattern) {
+                current = re.replace_all(&current, rule.replacement.as_str()).into_owned();
+            }
+        } else {
+            current = current.replace(&rule.pattern, &rule.replacement);
+        }
+    }
+    clean_hook_text(&current)
+}
 
 /// Strips control characters and common VN script markup (`\r`, ruby tags,
 /// color/delay tags) while preserving readable dialogue text.

@@ -662,6 +662,157 @@ pub fn compose_frida_bundle(script_path: &Path) -> Result<String, String> {
     Ok(bundle)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchedAgentScript {
+    pub path: String,
+    pub file_name: String,
+    pub title: String,
+    pub platform: Option<String>,
+    pub custom: bool,
+    pub matched_by: String,
+}
+
+/// Extracts known console Title IDs / disc serials from a window title:
+/// - Nintendo Switch 16-hex Title IDs (`0100A3A00CC7E000`)
+/// - PS Vita / PSP / PS2 / PS3 serials (`PCSG00291`, `ULJM05800`, `NPJH50505`, `SLPM65000`, `BLJM60000`)
+pub fn extract_title_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let upper = text.to_ascii_uppercase();
+    // 16-hex Switch title IDs starting with 0100
+    for token in upper.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let is_switch_id = token.len() == 16
+            && token.starts_with("0100")
+            && token.bytes().all(|b| b.is_ascii_hexdigit());
+        let is_ps_serial = token.len() == 9
+            && token[..4].bytes().all(|b| b.is_ascii_uppercase())
+            && token[4..].bytes().all(|b| b.is_ascii_digit())
+            && matches!(
+                &token[..4],
+                "PCSG"
+                    | "PCSD"
+                    | "PCSE"
+                    | "PCSB"
+                    | "ULJM"
+                    | "ULJS"
+                    | "NPJH"
+                    | "UCJS"
+                    | "SLPM"
+                    | "SLPS"
+                    | "BLJM"
+                    | "BLJS"
+                    | "NPJB"
+            );
+        if is_switch_id || is_ps_serial {
+            ids.push(token.to_string());
+        }
+    }
+    ids
+}
+
+fn normalize_title_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Automatically finds the best matching Agent script for a captured window
+/// using console Title IDs / disc serials, emulator platform, or exact/strong
+/// game title match across built-in `0xDC00/scripts` + custom user scripts.
+pub fn match_agent_script_for_target(
+    app_data_dir: &Path,
+    resource_dirs: &[PathBuf],
+    window_title: &str,
+    app_name: Option<&str>,
+    exe_name: Option<&str>,
+    emulator_platform: Option<&str>,
+) -> Option<MatchedAgentScript> {
+    let all = search_agent_scripts(app_data_dir, resource_dirs, None, exe_name, 2000);
+    if all.is_empty() {
+        return None;
+    }
+
+    let title_ids = extract_title_ids(window_title);
+    if !title_ids.is_empty() {
+        for tid in &title_ids {
+            let tid_lower = tid.to_ascii_lowercase();
+            if let Some(hit) = all
+                .iter()
+                .find(|s| s.file_name.to_ascii_lowercase().contains(&tid_lower))
+            {
+                return Some(MatchedAgentScript {
+                    path: hit.path.clone(),
+                    file_name: hit.file_name.clone(),
+                    title: hit.title.clone(),
+                    platform: hit.platform.clone(),
+                    custom: hit.custom,
+                    matched_by: format!("title_id:{tid}"),
+                });
+            }
+        }
+    }
+
+    let want_platform: Option<String> = emulator_platform.map(|p| {
+        let lower = p.to_ascii_lowercase();
+        match lower.as_str() {
+            "ns" => "switch".to_string(),
+            "psvita" | "vita" => "vita".to_string(),
+            _ => lower,
+        }
+    });
+
+    let norm_window = normalize_title_key(window_title);
+    let norm_exe = exe_name
+        .or(app_name)
+        .map(|s| normalize_title_key(s.strip_suffix(".exe").unwrap_or(s)))
+        .unwrap_or_default();
+
+    let mut best: Option<(i32, &AgentScriptEntry, &'static str)> = None;
+    for s in &all {
+        if let Some(wp) = want_platform.as_deref() {
+            if !s
+                .platform
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(wp))
+            {
+                continue;
+            }
+        }
+        let norm_script = normalize_title_key(&s.title);
+        if norm_script.len() < 4 {
+            continue;
+        }
+        let (mut score, reason) = if !norm_window.is_empty() && norm_window == norm_script {
+            (200, "exact_title")
+        } else if !norm_window.is_empty() && norm_window.contains(&norm_script) {
+            (120 + (norm_script.len().min(30) as i32), "window_title")
+        } else if !norm_exe.is_empty()
+            && norm_exe.len() >= 4
+            && (norm_script == norm_exe || norm_script.contains(&norm_exe))
+        {
+            (100, "exe_name")
+        } else {
+            continue;
+        };
+        if s.custom {
+            score += 40;
+        }
+        if best.is_none_or(|(bs, _, _)| score > bs) {
+            best = Some((score, s, reason));
+        }
+    }
+
+    best.map(|(_, hit, reason)| MatchedAgentScript {
+        path: hit.path.clone(),
+        file_name: hit.file_name.clone(),
+        title: hit.title.clone(),
+        platform: hit.platform.clone(),
+        custom: hit.custom,
+        matched_by: reason.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,12 +11,14 @@ depends=(
   'gtk3'
   'openssl'
   'hicolor-icon-theme'
+  'pipewire'
 )
 makedepends=(
   'rust'
   'nodejs'
   'npm'
   'pkgconf'
+  'clang'
 )
 optdepends=(
   'mpv: native libmpv GPU video underlay and MPV plugins'

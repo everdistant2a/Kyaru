@@ -1012,6 +1012,54 @@ pub fn build_router_with_connect(
                 get(list_play_capture_sources_handler),
             )
             .route(
+                "/api/v1/play/capture/status",
+                get(get_play_capture_status_handler),
+            )
+            .route(
+                "/api/v1/play/capture/permission",
+                post(request_play_capture_permission_handler),
+            )
+            .route(
+                "/api/v1/play/capture/frame",
+                post(capture_play_source_frame_handler),
+            )
+            .route(
+                "/api/v1/play/capture/preview-meta",
+                get(get_play_capture_preview_meta_handler),
+            )
+            .route(
+                "/api/v1/play/capture/preview",
+                get(get_play_capture_preview_png_handler),
+            )
+            .route(
+                "/api/v1/play/capture/thumb/{source_id}",
+                get(get_play_capture_thumbnail_png_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/targets",
+                post(probe_play_hook_targets_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/processes",
+                get(list_play_hook_processes_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/custom-process",
+                post(set_play_custom_hook_process_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/start-from-source",
+                post(start_play_hook_from_source_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/select",
+                post(select_play_hook_thread_optional_handler),
+            )
+            .route(
+                "/api/v1/play/texthook/replacements",
+                get(get_play_text_replacements_handler).put(save_play_text_replacements_handler),
+            )
+            .route(
                 "/api/v1/play/session/auto-pick",
                 post(auto_pick_play_hook_thread_handler),
             )
@@ -5521,6 +5569,312 @@ async fn list_play_capture_sources_handler(State(state): State<AppState>) -> Res
             .into_response();
     }
     (StatusCode::OK, Json(state.play.list_capture_sources())).into_response()
+}
+
+async fn get_play_capture_status_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host capture status is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_capture_status())).into_response()
+}
+
+async fn request_play_capture_permission_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Requesting host capture permission is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let play = state.play.clone();
+    match tokio::task::spawn_blocking(move || play.request_capture_permission()).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(DbError::Validation(err.to_string())).into_response(),
+    }
+}
+
+async fn capture_play_source_frame_handler(
+    State(state): State<AppState>,
+    Json(req): Json<crate::play::CaptureRequest>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Capturing host windows is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let play = state.play.clone();
+    match tokio::task::spawn_blocking(move || play.capture_source_frame(req)).await {
+        Ok(Ok(snap)) => (StatusCode::OK, Json(snap)).into_response(),
+        Ok(Err(err)) => ApiError(err).into_response(),
+        Err(err) => ApiError(DbError::Validation(err.to_string())).into_response(),
+    }
+}
+
+async fn get_play_capture_preview_meta_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host capture preview is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_capture_preview_meta())).into_response()
+}
+
+async fn get_play_capture_preview_png_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host capture preview is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.get_capture_preview_png() {
+        Some(png) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "image/png"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            png,
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: "No capture preview available".into(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_play_capture_thumbnail_png_handler(
+    State(state): State<AppState>,
+    Path(source_id): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host capture thumbnails are disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let decoded = crate::epub::percent_decode_utf8(&source_id);
+    let play = state.play.clone();
+    match tokio::task::spawn_blocking(move || play.get_capture_thumbnail_png(&decoded, 320)).await {
+        Ok(Ok(png)) => (
+            StatusCode::OK,
+            [
+                (axum::http::header::CONTENT_TYPE, "image/png"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            png,
+        )
+            .into_response(),
+        Ok(Err(err)) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorBody {
+                error: err.to_string(),
+            }),
+        )
+            .into_response(),
+        Err(err) => ApiError(DbError::Validation(err.to_string())).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeHookTargetsBody {
+    source_ids: Vec<String>,
+}
+
+async fn probe_play_hook_targets_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ProbeHookTargetsBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Probing host hook targets is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let play = state.play.clone();
+    match tokio::task::spawn_blocking(move || play.probe_hook_targets(&body.source_ids)).await {
+        Ok(map) => (StatusCode::OK, Json(map)).into_response(),
+        Err(err) => ApiError(DbError::Validation(err.to_string())).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookProcessesQuery {
+    #[serde(default)]
+    source_id: Option<String>,
+}
+
+async fn list_play_hook_processes_handler(
+    State(state): State<AppState>,
+    Query(query): Query<HookProcessesQuery>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Listing host hook processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let play = state.play.clone();
+    match tokio::task::spawn_blocking(move || play.list_hook_processes(query.source_id.as_deref()))
+        .await
+    {
+        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        Err(err) => ApiError(DbError::Validation(err.to_string())).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetCustomHookProcessBody {
+    window_app: String,
+    #[serde(default)]
+    target_program: Option<String>,
+}
+
+async fn set_play_custom_hook_process_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetCustomHookProcessBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Configuring custom hook processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state
+        .play
+        .set_custom_hook_process(&body.window_app, body.target_program.as_deref())
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartHookFromSourceBody {
+    source_id: String,
+    #[serde(default)]
+    work_uid: Option<String>,
+    #[serde(default)]
+    engine_override: Option<crate::play::HookEngineKind>,
+}
+
+async fn start_play_hook_from_source_handler(
+    State(state): State<AppState>,
+    Json(body): Json<StartHookFromSourceBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Starting local process hooks is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state
+        .play
+        .start_hook_from_source(body.source_id, body.work_uid, body.engine_override)
+        .await
+    {
+        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectThreadOptionalBody {
+    #[serde(default)]
+    thread_key: Option<String>,
+}
+
+async fn select_play_hook_thread_optional_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SelectThreadOptionalBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Selecting local hook threads is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.select_thread_optional(body.thread_key.as_deref()) {
+        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn get_play_text_replacements_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Reading texthooker replacements is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_text_replacements())).into_response()
+}
+
+async fn save_play_text_replacements_handler(
+    State(state): State<AppState>,
+    Json(rules): Json<Vec<crate::play::TextReplacementRule>>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Saving texthooker replacements is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.save_text_replacements(rules) {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
 }
 
 async fn auto_pick_play_hook_thread_handler(

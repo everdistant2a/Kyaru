@@ -1055,6 +1055,36 @@ export interface AppServices {
     threadKey?: string,
   ): Promise<PlayLineEvent | null>;
   listPlayCaptureSources(): Promise<CaptureSourceInfo[]>;
+  getPlayCaptureStatus(): Promise<CaptureStatusOverview>;
+  requestPlayCapturePermission(): Promise<CaptureStatusOverview>;
+  capturePlaySourceFrame(
+    request: CaptureRequest,
+  ): Promise<CapturePreviewSnapshot>;
+  getPlayCapturePreviewMeta(): Promise<CapturePreviewSnapshot | null>;
+  getPlayCapturePreviewUrl(cacheBust?: number): string;
+  getPlayCaptureThumbnailUrl(sourceId: string, cacheBust?: number): string;
+  probePlayHookTargets(
+    sourceIds: string[],
+  ): Promise<Record<string, HookTargetInfo>>;
+  listPlayHookProcesses(
+    sourceId?: string | null,
+  ): Promise<HookProcessesResponse>;
+  setPlayCustomHookProcess(
+    windowApp: string,
+    targetProgram?: string | null,
+  ): Promise<void>;
+  startPlayHookFromSource(
+    sourceId: string,
+    workUid?: string | null,
+    engineOverride?: HookEngineKind | null,
+  ): Promise<PlaySessionSnapshot>;
+  selectPlayHookThreadOptional(
+    threadKey?: string | null,
+  ): Promise<PlaySessionSnapshot>;
+  getPlayTextReplacements(): Promise<TextReplacementRule[]>;
+  savePlayTextReplacements(
+    rules: TextReplacementRule[],
+  ): Promise<TextReplacementRule[]>;
   autoPickPlayHookThread(lines: OcrLine[]): Promise<ThreadPickResult | null>;
   ingestPlayOcrObservation(lines: OcrLine[]): Promise<PlayLineEvent | null>;
   getPlayOverlayState(): Promise<OverlayStateSnapshot>;
@@ -3889,14 +3919,110 @@ export interface NormalizedRect {
   height: number;
 }
 
-export interface CaptureSourceInfo {
-  id: string;
-  title: string;
-  appClass: string;
-  pid: number | null;
+export type CaptureSourceKind = "window" | "display";
+
+export type CapturePermission =
+  | "granted"
+  | "promptOnSelect"
+  | "denied"
+  | "unsupported";
+
+export interface CaptureCapabilities {
+  backend: string;
+  enumeration: boolean;
+  systemPickerRequired: boolean;
+  retainedSession: boolean;
+}
+
+export interface CaptureStatusOverview {
+  capabilities: CaptureCapabilities;
+  permission: CapturePermission;
+  lastError: string | null;
+}
+
+export interface CaptureRect {
+  x: number;
+  y: number;
   width: number;
   height: number;
+}
+
+export interface CaptureSourceInfo {
+  id: string;
+  kind: CaptureSourceKind;
+  title: string;
+  appName: string | null;
+  pid: number | null;
+  bounds: CaptureRect | null;
+  onScreen: boolean | null;
   backend: string;
+}
+
+export interface CaptureRequest {
+  sourceId: string;
+  crop?: NormalizedRect | null;
+  binarize?: boolean;
+}
+
+export interface CapturePreviewSnapshot {
+  frameId: number;
+  sourceId: string;
+  width: number;
+  height: number;
+  fullWidth: number;
+  fullHeight: number;
+  cropPixels: [number, number, number, number];
+  capturedAtMs: number;
+  totalMs: number;
+}
+
+export interface MatchedAgentScript {
+  path: string;
+  fileName: string;
+  title: string;
+  platform: string | null;
+  custom: boolean;
+  matchedBy: string;
+}
+
+export interface HookVia {
+  app: string;
+  auto: boolean;
+}
+
+export interface HookTargetInfo {
+  sourceId: string;
+  hookable: boolean;
+  pid: number | null;
+  bits: number | null;
+  exe: string | null;
+  emulator: boolean;
+  reason: string | null;
+  agent: MatchedAgentScript | null;
+  via: HookVia | null;
+}
+
+export interface HookProcessChoice {
+  pid: number;
+  name: string;
+  exe: string;
+  bits: number;
+  wine: boolean;
+  emulatorPlatform: string | null;
+}
+
+export interface HookProcessesResponse {
+  window: string | null;
+  windowExe: string | null;
+  processes: HookProcessChoice[];
+}
+
+export interface TextReplacementRule {
+  id: string;
+  pattern: string;
+  replacement: string;
+  isRegex: boolean;
+  enabled: boolean;
 }
 
 export interface OcrLine {
@@ -4080,6 +4206,8 @@ export interface PlaySessionSnapshot {
   witnessVouchedAtMs: number | null;
   witnessMissedClicks: number;
   autoPickNote: string | null;
+  selectedBy: string | null;
+  matchedAgent: MatchedAgentScript | null;
 }
 
 export interface StartPlayHookInput {

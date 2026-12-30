@@ -1306,6 +1306,58 @@ export function createDesktopServices(): AppServices {
     listPlayCaptureSources() {
       return invoke("list_play_capture_sources_cmd");
     },
+    getPlayCaptureStatus() {
+      return invoke("get_play_capture_status_cmd");
+    },
+    requestPlayCapturePermission() {
+      return invoke("request_play_capture_permission_cmd");
+    },
+    capturePlaySourceFrame(request) {
+      return invoke("capture_play_source_frame_cmd", { request });
+    },
+    getPlayCapturePreviewMeta() {
+      return invoke("get_play_capture_preview_meta_cmd");
+    },
+    getPlayCapturePreviewUrl(cacheBust) {
+      const base = buildKyaruMediaUrl("play", "capture", "preview");
+      return cacheBust != null ? `${base}?t=${cacheBust}` : base;
+    },
+    getPlayCaptureThumbnailUrl(sourceId, cacheBust) {
+      const base = buildKyaruMediaUrl("play", "capture", "thumb", sourceId);
+      return cacheBust != null ? `${base}?t=${cacheBust}` : base;
+    },
+    probePlayHookTargets(sourceIds) {
+      return invoke("probe_play_hook_targets_cmd", { sourceIds });
+    },
+    listPlayHookProcesses(sourceId) {
+      return invoke("list_play_hook_processes_cmd", {
+        sourceId: sourceId ?? null,
+      });
+    },
+    setPlayCustomHookProcess(windowApp, targetProgram) {
+      return invoke("set_play_custom_hook_process_cmd", {
+        windowApp,
+        targetProgram: targetProgram ?? null,
+      });
+    },
+    startPlayHookFromSource(sourceId, workUid, engineOverride) {
+      return invoke("start_play_hook_from_source_cmd", {
+        sourceId,
+        workUid: workUid ?? null,
+        engineOverride: engineOverride ?? null,
+      });
+    },
+    selectPlayHookThreadOptional(threadKey) {
+      return invoke("select_play_hook_thread_optional_cmd", {
+        threadKey: threadKey ?? null,
+      });
+    },
+    getPlayTextReplacements() {
+      return invoke("get_play_text_replacements_cmd");
+    },
+    savePlayTextReplacements(rules) {
+      return invoke("save_play_text_replacements_cmd", { rules });
+    },
     autoPickPlayHookThread(lines) {
       return invoke("auto_pick_play_hook_thread_cmd", { lines });
     },

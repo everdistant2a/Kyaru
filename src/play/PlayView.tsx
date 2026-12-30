@@ -52,6 +52,8 @@ const EMPTY_SESSION: PlaySessionSnapshot = {
   witnessVouchedAtMs: null,
   witnessMissedClicks: 0,
   autoPickNote: null,
+  selectedBy: null,
+  matchedAgent: null,
 };
 
 function formatEngineBadge(engine: HookEngineKind): string {

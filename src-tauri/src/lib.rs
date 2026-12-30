@@ -163,6 +163,31 @@ fn extract_protocol_manga_page(request: &Request<Vec<u8>>) -> Option<(String, us
     Some((uid_clean.to_string(), page_idx))
 }
 
+enum PlayCaptureProtocolTarget {
+    Preview,
+    Thumbnail(String),
+}
+
+fn extract_protocol_play_capture(
+    request: &Request<Vec<u8>>,
+) -> Option<PlayCaptureProtocolTarget> {
+    let uri = request.uri();
+    let rest = strip_protocol_section(uri.path(), uri.host(), "play")?;
+    let rest = rest.strip_prefix("capture/")?;
+    let clean = rest.trim_matches('/');
+    if clean == "preview" {
+        return Some(PlayCaptureProtocolTarget::Preview);
+    }
+    if let Some(raw_id) = clean.strip_prefix("thumb/") {
+        let decoded = crate::epub::percent_decode_utf8(raw_id);
+        let trimmed = decoded.trim();
+        if !trimmed.is_empty() {
+            return Some(PlayCaptureProtocolTarget::Thumbnail(trimmed.to_string()));
+        }
+    }
+    None
+}
+
 fn handle_kyaru_media_protocol<R: tauri::Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
@@ -194,6 +219,56 @@ fn handle_kyaru_media_protocol<R: tauri::Runtime>(
             &[],
             b"Method not allowed".to_vec(),
         ));
+        return;
+    }
+
+    if let Some(target) = extract_protocol_play_capture(&request) {
+        let app_handle = ctx.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let play = app_handle
+                .state::<crate::play::PlayController>()
+                .inner()
+                .clone();
+            let result = match target {
+                PlayCaptureProtocolTarget::Preview => play
+                    .get_capture_preview_png()
+                    .ok_or_else(|| (StatusCode::NOT_FOUND, "No capture preview available".to_string())),
+                PlayCaptureProtocolTarget::Thumbnail(source_id) => {
+                    tokio::task::spawn_blocking(move || {
+                        play.get_capture_thumbnail_png(&source_id, 320)
+                    })
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+                    .and_then(|res| res.map_err(|e| (StatusCode::NOT_FOUND, e.to_string())))
+                }
+            };
+            match result {
+                Ok(png_bytes) => {
+                    let body = if method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        png_bytes
+                    };
+                    responder.respond(build_protocol_response(
+                        StatusCode::OK,
+                        "image/png",
+                        &[
+                            ("Cache-Control", "no-store".to_string()),
+                            ("X-Content-Type-Options", "nosniff".to_string()),
+                        ],
+                        body,
+                    ));
+                }
+                Err((status, msg)) => {
+                    responder.respond(build_protocol_response(
+                        status,
+                        "text/plain",
+                        &[("Cache-Control", "no-store".to_string())],
+                        msg.into_bytes(),
+                    ));
+                }
+            }
+        });
         return;
     }
 
@@ -1189,6 +1264,17 @@ pub fn run() {
             commands::insert_play_manual_hcode_cmd,
             commands::ingest_play_hook_text_cmd,
             commands::list_play_capture_sources_cmd,
+            commands::get_play_capture_status_cmd,
+            commands::request_play_capture_permission_cmd,
+            commands::capture_play_source_frame_cmd,
+            commands::get_play_capture_preview_meta_cmd,
+            commands::probe_play_hook_targets_cmd,
+            commands::list_play_hook_processes_cmd,
+            commands::set_play_custom_hook_process_cmd,
+            commands::start_play_hook_from_source_cmd,
+            commands::select_play_hook_thread_optional_cmd,
+            commands::get_play_text_replacements_cmd,
+            commands::save_play_text_replacements_cmd,
             commands::auto_pick_play_hook_thread_cmd,
             commands::ingest_play_ocr_observation_cmd,
             commands::get_play_overlay_state_cmd,

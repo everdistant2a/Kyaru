@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="hyprland_toplevel_mapping_v1">
+  <copyright>
+    Copyright © 2025 Hyprland contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+  </copyright>
+
+  <interface name="hyprland_toplevel_mapping_manager_v1" version="1">
+    <description summary="map toplevel handles to Hyprland window addresses">
+      Allows clients to obtain the Hyprland window address corresponding to an
+      ext_foreign_toplevel_handle_v1 or zwlr_foreign_toplevel_handle_v1.
+    </description>
+
+    <request name="get_window_for_toplevel">
+      <arg name="handle" type="new_id" interface="hyprland_toplevel_window_mapping_handle_v1"/>
+      <arg name="toplevel" type="object" interface="ext_foreign_toplevel_handle_v1"/>
+    </request>
+
+    <request name="get_window_for_toplevel_wlr">
+      <arg name="handle" type="new_id" interface="hyprland_toplevel_window_mapping_handle_v1"/>
+      <arg name="toplevel" type="object" interface="zwlr_foreign_toplevel_handle_v1"/>
+    </request>
+
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="hyprland_toplevel_window_mapping_handle_v1" version="1">
+    <description summary="Hyprland window address for a toplevel"/>
+
+    <event name="window_address">
+      <arg name="address_hi" type="uint"/>
+      <arg name="address_lo" type="uint"/>
+    </event>
+
+    <event name="failed"/>
+
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

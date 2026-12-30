@@ -1820,6 +1820,75 @@ export function createWebServices(baseUrl = ""): AppServices {
     listPlayCaptureSources() {
       return requestJson(api("/play/capture-sources"));
     },
+    getPlayCaptureStatus() {
+      return requestJson(api("/play/capture/status"));
+    },
+    requestPlayCapturePermission() {
+      return requestJson(api("/play/capture/permission"), { method: "POST" });
+    },
+    capturePlaySourceFrame(request) {
+      return requestJson(api("/play/capture/frame"), {
+        method: "POST",
+        body: JSON.stringify(request),
+      });
+    },
+    getPlayCapturePreviewMeta() {
+      return requestJson(api("/play/capture/preview-meta"));
+    },
+    getPlayCapturePreviewUrl(cacheBust) {
+      const base = api("/play/capture/preview");
+      return cacheBust != null ? `${base}?t=${cacheBust}` : base;
+    },
+    getPlayCaptureThumbnailUrl(sourceId, cacheBust) {
+      const base = api(`/play/capture/thumb/${encodeURIComponent(sourceId)}`);
+      return cacheBust != null ? `${base}?t=${cacheBust}` : base;
+    },
+    probePlayHookTargets(sourceIds) {
+      return requestJson(api("/play/texthook/targets"), {
+        method: "POST",
+        body: JSON.stringify({ sourceIds }),
+      });
+    },
+    listPlayHookProcesses(sourceId) {
+      const suffix = sourceId
+        ? `?sourceId=${encodeURIComponent(sourceId)}`
+        : "";
+      return requestJson(api(`/play/texthook/processes${suffix}`));
+    },
+    async setPlayCustomHookProcess(windowApp, targetProgram) {
+      await requestJson(api("/play/texthook/custom-process"), {
+        method: "POST",
+        body: JSON.stringify({
+          windowApp,
+          targetProgram: targetProgram ?? null,
+        }),
+      });
+    },
+    startPlayHookFromSource(sourceId, workUid, engineOverride) {
+      return requestJson(api("/play/texthook/start-from-source"), {
+        method: "POST",
+        body: JSON.stringify({
+          sourceId,
+          workUid: workUid ?? null,
+          engineOverride: engineOverride ?? null,
+        }),
+      });
+    },
+    selectPlayHookThreadOptional(threadKey) {
+      return requestJson(api("/play/texthook/select"), {
+        method: "POST",
+        body: JSON.stringify({ threadKey: threadKey ?? null }),
+      });
+    },
+    getPlayTextReplacements() {
+      return requestJson(api("/play/texthook/replacements"));
+    },
+    savePlayTextReplacements(rules) {
+      return requestJson(api("/play/texthook/replacements"), {
+        method: "PUT",
+        body: JSON.stringify(rules),
+      });
+    },
     autoPickPlayHookThread(lines) {
       return requestJson(api("/play/session/auto-pick"), {
         method: "POST",

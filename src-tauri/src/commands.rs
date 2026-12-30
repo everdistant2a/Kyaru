@@ -3693,6 +3693,106 @@ pub async fn list_play_capture_sources_cmd(
 }
 
 #[tauri::command]
+pub async fn get_play_capture_status_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::CaptureStatusOverview, DbError> {
+    Ok(play.get_capture_status())
+}
+
+#[tauri::command]
+pub async fn request_play_capture_permission_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::CaptureStatusOverview, DbError> {
+    let ctrl = play.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.request_capture_permission())
+        .await
+        .map_err(|e| DbError::Validation(format!("Capture permission task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn capture_play_source_frame_cmd(
+    play: State<'_, crate::play::PlayController>,
+    request: crate::play::CaptureRequest,
+) -> Result<crate::play::CapturePreviewSnapshot, DbError> {
+    let ctrl = play.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.capture_source_frame(request))
+        .await
+        .map_err(|e| DbError::Validation(format!("Capture frame task failed: {e}")))?
+}
+
+#[tauri::command]
+pub async fn get_play_capture_preview_meta_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Option<crate::play::CapturePreviewSnapshot>, DbError> {
+    Ok(play.get_capture_preview_meta())
+}
+
+#[tauri::command]
+pub async fn probe_play_hook_targets_cmd(
+    play: State<'_, crate::play::PlayController>,
+    source_ids: Vec<String>,
+) -> Result<std::collections::BTreeMap<String, crate::play::HookTargetInfo>, DbError> {
+    let ctrl = play.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.probe_hook_targets(&source_ids))
+        .await
+        .map_err(|e| DbError::Validation(format!("Probe hook targets task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn list_play_hook_processes_cmd(
+    play: State<'_, crate::play::PlayController>,
+    source_id: Option<String>,
+) -> Result<crate::play::HookProcessesResponse, DbError> {
+    let ctrl = play.inner().clone();
+    tokio::task::spawn_blocking(move || ctrl.list_hook_processes(source_id.as_deref()))
+        .await
+        .map_err(|e| DbError::Validation(format!("List hook processes task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn set_play_custom_hook_process_cmd(
+    play: State<'_, crate::play::PlayController>,
+    window_app: String,
+    target_program: Option<String>,
+) -> Result<(), DbError> {
+    play.set_custom_hook_process(&window_app, target_program.as_deref())
+}
+
+#[tauri::command]
+pub async fn start_play_hook_from_source_cmd(
+    play: State<'_, crate::play::PlayController>,
+    source_id: String,
+    work_uid: Option<String>,
+    engine_override: Option<crate::play::HookEngineKind>,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    play.start_hook_from_source(source_id, work_uid, engine_override)
+        .await
+}
+
+#[tauri::command]
+pub async fn select_play_hook_thread_optional_cmd(
+    play: State<'_, crate::play::PlayController>,
+    thread_key: Option<String>,
+) -> Result<crate::play::PlaySessionSnapshot, DbError> {
+    play.select_thread_optional(thread_key.as_deref())
+}
+
+#[tauri::command]
+pub async fn get_play_text_replacements_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::TextReplacementRule>, DbError> {
+    Ok(play.get_text_replacements())
+}
+
+#[tauri::command]
+pub async fn save_play_text_replacements_cmd(
+    play: State<'_, crate::play::PlayController>,
+    rules: Vec<crate::play::TextReplacementRule>,
+) -> Result<Vec<crate::play::TextReplacementRule>, DbError> {
+    play.save_text_replacements(rules)
+}
+
+#[tauri::command]
 pub async fn auto_pick_play_hook_thread_cmd(
     play: State<'_, crate::play::PlayController>,
     lines: Vec<crate::play::OcrLine>,

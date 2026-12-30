@@ -313,6 +313,13 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
+    // Expand Advanced / Manual Attach
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Advanced \/ Manual Attach/i,
+      }),
+    );
+
     // Wait for running process list to load
     await waitFor(() => {
       expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
@@ -326,17 +333,23 @@ describe("PlayView", () => {
     await waitFor(() => {
       expect(within(workbench).getByText("Auto-saved")).toBeTruthy();
       expect(within(workbench).getByText(/TextractorHook\.dll/)).toBeTruthy();
+    });
+
+    // Open expandable thread selector in HookControls
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+
+    await waitFor(() => {
       expect(within(workbench).getByText("Dialogue")).toBeTruthy();
     });
 
     // Noise thread is hidden by default
     expect(within(workbench).queryByText("GetGlyphOutlineA")).toBeNull();
-    expect(within(workbench).getByText(/1 noise hidden/i)).toBeTruthy();
+    expect(within(workbench).getByText(/\(\+1\)/)).toBeTruthy();
 
-    // Toggle "Show likely noise" on
-    fireEvent.click(
-      within(workbench).getByLabelText(/Show likely noise/i),
-    );
+    // Toggle "Show all" on
+    fireEvent.click(within(workbench).getByLabelText(/Show all/i));
     expect(within(workbench).getByText("GetGlyphOutlineA")).toBeTruthy();
 
     // Ingest a Japanese dialogue line
@@ -354,7 +367,7 @@ describe("PlayView", () => {
     });
   });
 
-  it("starts an OCR Mode session with a capture window and ingests an OCR observation line", async () => {
+  it("starts an OCR Mode session with a visual capture window and ingests an OCR observation line", async () => {
     const services = createMockServices();
     const startSpy = vi.spyOn(services, "startPlayHookSession");
     const ingestOcrSpy = vi.spyOn(services, "ingestPlayOcrObservation");
@@ -376,42 +389,49 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
-    // Switch to OCR Mode
-    fireEvent.click(within(workbench).getByRole("button", { name: /OCR Mode/i }));
+    // Wait for CaptureSourcePicker to populate Windows & Displays
+    const ryujinxCard = (await waitFor(() => {
+      const el = workbench.querySelector(
+        '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
+      );
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    })) as HTMLElement;
 
-    // Wait for capture sources to populate
-    const captureSelect = await within(workbench).findByLabelText(
-      /Capture Window/i,
-    );
-    await waitFor(() => {
-      expect(
-        within(captureSelect).getByText(/Ryujinx — Tsukihime/i),
-      ).toBeTruthy();
-    });
+    fireEvent.click(ryujinxCard);
 
-    fireEvent.change(captureSelect, { target: { value: "hypr:0x5150" } });
+    // Toggle Binarize inside CapturePreviewPanel
+    const previewPanel = within(workbench).getByLabelText(/Capture Preview/i);
     fireEvent.click(
-      within(workbench).getByLabelText(/Binarize text for OCR/i),
+      within(previewPanel).getByLabelText(/Binarize text for OCR/i),
     );
 
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+      within(workbench).getByRole("button", { name: /Start OCR Mode/i }),
     );
 
     await waitFor(() => {
       expect(startSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           engine: "ocr",
-          captureSourceId: "hypr:0x5150",
+          captureSourceId: "wayland-ext:window:0x5150:5150",
           ocrBinarize: true,
         }),
       );
       expect(
-        within(workbench).getByText(/OCR Mode active \(hypr:0x5150\)/i),
+        within(workbench).getByText(
+          /OCR Mode active \(wayland-ext:window:0x5150:5150\)/i,
+        ),
       ).toBeTruthy();
     });
 
-    // Feed an OCR observation line
+    // Open Advanced / Manual Attach to feed a test OCR observation line
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Advanced \/ Manual Attach/i,
+      }),
+    );
+
     const ocrInput = within(workbench).getByLabelText(
       /Test \/ OCR Observation Line/i,
     );
@@ -451,12 +471,17 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
+    // Wait for CaptureSourcePicker to auto-select the first window
     await waitFor(() => {
-      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+      expect(
+        workbench.querySelector(
+          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
+        ),
+      ).toBeTruthy();
     });
 
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
     );
 
     const autoPickBtn = await within(workbench).findByRole("button", {
@@ -566,18 +591,28 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
     await waitFor(() => {
-      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+      expect(
+        workbench.querySelector(
+          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
+        ),
+      ).toBeTruthy();
     });
 
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
     );
 
     await waitFor(() => {
-      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+      expect(within(workbench).getByText(/Attached via luna/i)).toBeTruthy();
     });
 
-    // Ingest a Japanese dialogue line so the overlay displays clickable spans
+    // Open Advanced / Manual Attach to ingest a Japanese dialogue line
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Advanced \/ Manual Attach/i,
+      }),
+    );
+
     const ingestInput = within(workbench).getByLabelText(
       /Test \/ External Dialogue Line/i,
     );
@@ -694,17 +729,27 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
     await waitFor(() => {
-      expect(within(workbench).getByText(/SubaHibi\.exe/i)).toBeTruthy();
+      expect(
+        workbench.querySelector(
+          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
+        ),
+      ).toBeTruthy();
     });
 
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /Attach \/ Start/i }),
+      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
     );
     await waitFor(() => {
-      expect(within(workbench).getByText("Dialogue")).toBeTruthy();
+      expect(within(workbench).getByText(/Attached via luna/i)).toBeTruthy();
     });
 
-    // Ingest two lines: first via hook (hasAudio), second via OCR (hasScreenshot)
+    // Open Advanced / Manual Attach to ingest two lines
+    fireEvent.click(
+      within(workbench).getByRole("button", {
+        name: /Advanced \/ Manual Attach/i,
+      }),
+    );
+
     const ingestInput = within(workbench).getByLabelText(
       /Test \/ External Dialogue Line/i,
     );
@@ -765,6 +810,289 @@ describe("PlayView", () => {
         name: /Mined line confirmation/i,
       });
       expect(within(toast).getByText(secondLine)).toBeTruthy();
+    });
+  });
+
+  it("renders Windows & Displays with probed Agent/LunaHook/OCR badges in CaptureSourcePicker and captures a preview frame", async () => {
+    const services = createMockServices();
+    const captureSpy = vi.spyOn(services, "capturePlaySourceFrame");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    const picker = within(workbench).getByLabelText(/Capture Source Picker/i);
+
+    await waitFor(() => {
+      expect(within(picker).getByText("wayland-ext")).toBeTruthy();
+      expect(within(picker).getByText("Granted")).toBeTruthy();
+      expect(
+        picker.querySelector('[data-capture-section="windows"]'),
+      ).toBeTruthy();
+      expect(
+        picker.querySelector('[data-capture-section="displays"]'),
+      ).toBeTruthy();
+      expect(
+        within(picker).getByText("SubaHibi — Wonderful Everyday"),
+      ).toBeTruthy();
+      expect(within(picker).getByText("1280×720")).toBeTruthy();
+      expect(within(picker).getByText("LunaHook ready")).toBeTruthy();
+      expect(within(picker).getByText("Agent: Tsukihime")).toBeTruthy();
+      expect(within(picker).getByText("DP-1")).toBeTruthy();
+      expect(within(picker).getByText("OCR only")).toBeTruthy();
+    });
+
+    // Select the Ryujinx window
+    const ryujinxCard = picker.querySelector(
+      '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
+    ) as HTMLElement;
+    fireEvent.click(ryujinxCard);
+
+    expect(ryujinxCard.getAttribute("aria-pressed")).toBe("true");
+
+    // Capture a preview frame and check dimensions & latency
+    const previewPanel = within(workbench).getByLabelText(/Capture Preview/i);
+    fireEvent.click(
+      within(previewPanel).getByRole("button", { name: /Capture Frame/i }),
+    );
+
+    await waitFor(() => {
+      expect(captureSpy).toHaveBeenCalledWith({
+        sourceId: "wayland-ext:window:0x5150:5150",
+        crop: null,
+        binarize: false,
+      });
+      expect(within(previewPanel).getByText("Frame: 1280×720")).toBeTruthy();
+      expect(within(previewPanel).getByText("Latency: 4.2 ms")).toBeTruthy();
+    });
+
+    // Test Reset Full Frame & VN Dialogue Preset
+    fireEvent.click(
+      within(previewPanel).getByRole("button", { name: /Reset Full Frame/i }),
+    );
+    expect(
+      within(previewPanel).getByText(/Crop: x=0\.00 y=0\.00 w=1\.00 h=1\.00/),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(previewPanel).getByRole("button", {
+        name: /VN Dialogue Preset/i,
+      }),
+    );
+    expect(
+      within(previewPanel).getByText(/Crop: x=0\.05 y=0\.68 w=0\.90 h=0\.28/),
+    ).toBeTruthy();
+  });
+
+  it("starts window-first text hook via startPlayHookFromSource, switches Agent/LunaHook, and selects Automatic vs Manual threads in HookControls", async () => {
+    const services = createMockServices();
+    const startFromSourceSpy = vi.spyOn(services, "startPlayHookFromSource");
+    const selectOptionalSpy = vi.spyOn(
+      services,
+      "selectPlayHookThreadOptional",
+    );
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    const sgCard = document.querySelector(
+      '[data-play-work-uid="work-steinsgate"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(sgCard).getByRole("button", { name: /Play \/ Hook/i }),
+    );
+
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Select Ryujinx (which has both Agent script and LunaHook available)
+    const ryujinxCard = (await waitFor(() => {
+      const el = workbench.querySelector(
+        '[data-capture-source-id="wayland-ext:window:0x5150:5150"]',
+      );
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    })) as HTMLElement;
+    fireEvent.click(ryujinxCard);
+
+    // Click Start Text Hook
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Start Text Hook/i }),
+    );
+
+    await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        "work-steinsgate",
+        null,
+      );
+      const hookControls = within(workbench).getByLabelText(
+        /Texthooker Controls/i,
+      );
+      expect(within(hookControls).getByText("Agent: Tsukihime")).toBeTruthy();
+      expect(
+        hookControls.querySelector('[data-hook-status-tone="green"]'),
+      ).toBeTruthy();
+    });
+
+    // One-click switch to LunaHook
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Switch to LunaHook/i }),
+    );
+
+    await waitFor(() => {
+      expect(startFromSourceSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        "work-steinsgate",
+        "luna",
+      );
+    });
+
+    // Open thread selector and pick Automatic (null)
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    fireEvent.click(within(listbox).getByRole("option", { name: /Automatic/i }));
+
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith(null);
+      expect(within(workbench).getByText("Thread: Automatic")).toBeTruthy();
+    });
+
+    // Pick manual thread again
+    fireEvent.click(
+      within(listbox).getByRole("option", { name: /Agent Script/i }),
+    );
+    await waitFor(() => {
+      expect(selectOptionalSpy).toHaveBeenCalledWith("agent:script");
+    });
+  });
+
+  it("opens HookProcessDialog, overrides custom hook process, and re-probes targets", async () => {
+    const services = createMockServices();
+    const setCustomSpy = vi.spyOn(services, "setPlayCustomHookProcess");
+    const probeSpy = vi.spyOn(services, "probePlayHookTargets");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await waitFor(() => {
+      expect(
+        workbench.querySelector(
+          '[data-capture-source-id="wayland-ext:window:0x4242:4242"]',
+        ),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Custom process…/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Custom Hook Process/i,
+    });
+
+    const procRow = (await waitFor(() => {
+      const el = dialog.querySelector('[data-hook-process-pid="4242"]');
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    })) as HTMLElement;
+
+    expect(within(procRow).getByText("32-bit")).toBeTruthy();
+    expect(within(procRow).getByText("Wine")).toBeTruthy();
+
+    const initialProbeCalls = probeSpy.mock.calls.length;
+    fireEvent.click(
+      within(procRow).getByRole("button", { name: /Use Process/i }),
+    );
+
+    await waitFor(() => {
+      expect(setCustomSpy).toHaveBeenCalledWith("subahibi.exe", "subahibi.exe");
+      expect(probeSpy.mock.calls.length).toBeGreaterThan(initialProbeCalls);
+      expect(
+        within(workbench).getByText(/LunaHook ready via subahibi\.exe/i),
+      ).toBeTruthy();
+    });
+  });
+
+  it("opens ReplacementsModal, adds/edits a rule with live preview, and saves rules", async () => {
+    const services = createMockServices();
+    const saveSpy = vi.spyOn(services, "savePlayTextReplacements");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Replacements/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Text Replacements/i,
+    });
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole("button", { name: /Add Rule/i }),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add Rule/i }));
+
+    const patternInput = within(dialog).getByLabelText(/^Pattern$/i);
+    const replacementInput = within(dialog).getByLabelText(/^Replacement$/i);
+    fireEvent.change(patternInput, { target: { value: "（仮）" } });
+    fireEvent.change(replacementInput, { target: { value: "" } });
+
+    const testOutput = dialog.querySelector(
+      '[data-replacement-test-output="true"]',
+    ) as HTMLElement;
+    expect(testOutput.textContent).not.toContain("（仮）");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save Rules/i }));
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith([
+        expect.objectContaining({
+          pattern: "（仮）",
+          replacement: "",
+          isRegex: false,
+          enabled: true,
+        }),
+      ]);
+      expect(
+        screen.queryByRole("dialog", { name: /Text Replacements/i }),
+      ).toBeNull();
     });
   });
 });
