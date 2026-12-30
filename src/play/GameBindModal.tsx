@@ -23,6 +23,7 @@ import type {
   PrefixView,
 } from "../services/types";
 import { GameAdvancedPanel } from "./GameAdvancedPanel";
+import { detectInitialIsLinux } from "./platform";
 
 export interface GameBindModalProps {
   open: boolean;
@@ -32,10 +33,22 @@ export interface GameBindModalProps {
   onSaved: (workUid: string) => void;
 }
 
-const LAUNCHER_OPTIONS: Array<{ value: GameLauncherKind; label: string }> = [
+const LAUNCHER_OPTIONS_LINUX: Array<{
+  value: GameLauncherKind;
+  label: string;
+}> = [
   { value: "native", label: "Native" },
   { value: "wine", label: "Wine" },
   { value: "proton", label: "Proton" },
+  { value: "steam", label: "Steam" },
+  { value: "emulator", label: "Emulator" },
+];
+
+const LAUNCHER_OPTIONS_NON_LINUX: Array<{
+  value: GameLauncherKind;
+  label: string;
+}> = [
+  { value: "native", label: "Native" },
   { value: "steam", label: "Steam" },
   { value: "emulator", label: "Emulator" },
 ];
@@ -98,6 +111,7 @@ export function GameBindModal({
   onSaved,
 }: GameBindModalProps) {
   const isEditing = Boolean(initialGame);
+  const [isLinux, setIsLinux] = useState(() => detectInitialIsLinux());
 
   const [title, setTitle] = useState("");
   const [variant, setVariant] = useState("");
@@ -105,7 +119,9 @@ export function GameBindModal({
     "Visual Novel",
   );
   const [exePath, setExePath] = useState("");
-  const [launcherKind, setLauncherKind] = useState<GameLauncherKind>("wine");
+  const [launcherKind, setLauncherKind] = useState<GameLauncherKind>(() =>
+    detectInitialIsLinux() ? "wine" : "native",
+  );
   const [managedPrefix, setManagedPrefix] = useState("");
   const [winePrefix, setWinePrefix] = useState("");
   const [steamAppId, setSteamAppId] = useState("");
@@ -157,12 +173,38 @@ export function GameBindModal({
     setError(null);
     setCmdPreview(null);
     setShowLaunchLogs(false);
-    void (services.listPlayPrefixes?.() ?? Promise.resolve([]))
-      .then(setManagedPrefixes)
-      .catch(() => {});
-    void (services.listPlayEnvPresets?.() ?? Promise.resolve([]))
-      .then(setEnvPresets)
-      .catch(() => {});
+
+    let cancelled = false;
+    void (
+      services.getPlaySystemDependencies?.().catch(() => null) ??
+      Promise.resolve(null)
+    ).then((sysDeps) => {
+      if (cancelled) return;
+      const linux = sysDeps ? sysDeps.isLinux : detectInitialIsLinux();
+      setIsLinux(linux);
+      if (linux) {
+        void (services.listPlayPrefixes?.() ?? Promise.resolve([]))
+          .then((list) => {
+            if (!cancelled) setManagedPrefixes(list);
+          })
+          .catch(() => {});
+        void (services.listPlayEnvPresets?.() ?? Promise.resolve([]))
+          .then((list) => {
+            if (!cancelled) setEnvPresets(list);
+          })
+          .catch(() => {});
+      } else {
+        setManagedPrefixes([]);
+        setEnvPresets([]);
+        setLauncherKind((prev) =>
+          prev === "wine" || prev === "proton" ? "native" : prev,
+        );
+      }
+    });
+
+    const fallbackLauncher: GameLauncherKind = detectInitialIsLinux()
+      ? "wine"
+      : "native";
 
     if (initialGame) {
       const p = initialGame.profile;
@@ -175,7 +217,13 @@ export function GameBindModal({
           : "Game",
       );
       setExePath(p?.exePath ?? "");
-      setLauncherKind(p?.launcherKind ?? "wine");
+      const loadedLauncher = p?.launcherKind ?? fallbackLauncher;
+      setLauncherKind(
+        !detectInitialIsLinux() &&
+          (loadedLauncher === "wine" || loadedLauncher === "proton")
+          ? "native"
+          : loadedLauncher,
+      );
       setManagedPrefix(p?.managedPrefix ?? "");
       setWinePrefix(p?.winePrefix ?? "");
       setSteamAppId(p?.steamAppId ?? "");
@@ -209,7 +257,7 @@ export function GameBindModal({
       setVariant("");
       setSubcategory("Visual Novel");
       setExePath("");
-      setLauncherKind("wine");
+      setLauncherKind(fallbackLauncher);
       setManagedPrefix("");
       setWinePrefix("");
       setSteamAppId("");
@@ -240,6 +288,9 @@ export function GameBindModal({
       setScriptQuery("");
     }
     setScriptResults([]);
+    return () => {
+      cancelled = true;
+    };
   }, [open, initialGame, services]);
 
   useEffect(() => {
@@ -554,7 +605,10 @@ export function GameBindModal({
                   }
                   className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
                 >
-                  {LAUNCHER_OPTIONS.map((opt) => (
+                  {(isLinux
+                    ? LAUNCHER_OPTIONS_LINUX
+                    : LAUNCHER_OPTIONS_NON_LINUX
+                  ).map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -582,22 +636,23 @@ export function GameBindModal({
               </label>
             </div>
 
-            {(launcherKind === "wine" ||
-              launcherKind === "proton" ||
-              winePrefix.trim().length > 0) && (
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--m3-on-surface)]">
-                  Wine Prefix (optional)
-                </span>
-                <input
-                  type="text"
-                  value={winePrefix}
-                  onChange={(e) => setWinePrefix(e.target.value)}
-                  placeholder="/home/user/.wine or compatdata/1234/pfx"
-                  className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
-                />
-              </label>
-            )}
+            {isLinux &&
+              (launcherKind === "wine" ||
+                launcherKind === "proton" ||
+                winePrefix.trim().length > 0) && (
+                <label className="block space-y-1">
+                  <span className="font-medium text-[var(--m3-on-surface)]">
+                    Wine Prefix (optional)
+                  </span>
+                  <input
+                    type="text"
+                    value={winePrefix}
+                    onChange={(e) => setWinePrefix(e.target.value)}
+                    placeholder="/home/user/.wine or compatdata/1234/pfx"
+                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  />
+                </label>
+              )}
 
             {(launcherKind === "steam" || steamAppId.trim().length > 0) && (
               <label className="block space-y-1">
@@ -611,6 +666,34 @@ export function GameBindModal({
                   placeholder="e.g. 412830"
                   className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 font-mono text-xs text-[var(--m3-on-surface)] placeholder:text-[var(--m3-on-surface-variant)] focus:border-[var(--m3-primary)] focus:outline-none"
                 />
+              </label>
+            )}
+
+            {launcherKind === "emulator" && (
+              <label className="block space-y-1">
+                <span className="font-medium text-[var(--m3-on-surface)]">
+                  Emulator Platform
+                </span>
+                <select
+                  value={emulatorPlatform}
+                  onChange={(e) =>
+                    setEmulatorPlatform(
+                      e.target.value as EmulatorPlatform | "",
+                    )
+                  }
+                  className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                >
+                  <option value="">Select emulator platform…</option>
+                  <option value="psx">PSX</option>
+                  <option value="ps2">PS2</option>
+                  <option value="ps3">PS3</option>
+                  <option value="psp">PSP</option>
+                  <option value="switch">Switch</option>
+                  <option value="three_ds">3DS</option>
+                  <option value="nds">NDS</option>
+                  <option value="ps_vita">PS Vita</option>
+                  <option value="pc98">PC-98 (RetroArch + np2kai)</option>
+                </select>
               </label>
             )}
           </div>
@@ -870,33 +953,37 @@ export function GameBindModal({
               />
             </label>
 
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <Sparkles className="h-4 w-4 shrink-0 text-[var(--m3-primary)]" />
-                <div>
-                  <div className="font-medium text-[var(--m3-on-surface)]">
-                    Gamescope FSR Upscale
-                  </div>
-                  <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                    Wrap launch inside Gamescope when starting on Linux Wayland.
+            {isLinux && (
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 py-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles className="h-4 w-4 shrink-0 text-[var(--m3-primary)]" />
+                  <div>
+                    <div className="font-medium text-[var(--m3-on-surface)]">
+                      Gamescope FSR Upscale
+                    </div>
+                    <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
+                      Wrap launch inside Gamescope when starting on Linux Wayland.
+                    </div>
                   </div>
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={gamescopeUpscale}
-                onChange={(e) => setGamescopeUpscale(e.target.checked)}
-                className="h-4 w-4 shrink-0 accent-[var(--m3-primary)] cursor-pointer"
-              />
-            </label>
+                <input
+                  type="checkbox"
+                  checked={gamescopeUpscale}
+                  onChange={(e) => setGamescopeUpscale(e.target.checked)}
+                  className="h-4 w-4 shrink-0 accent-[var(--m3-primary)] cursor-pointer"
+                />
+              </label>
+            )}
 
             {services.kind !== "web" && (
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3">
                 <div className="text-xs font-semibold text-[var(--m3-on-surface)]">
-                  Linux Launcher &amp; Environment
+                  {isLinux
+                    ? "Linux Launcher & Environment"
+                    : "Launcher & Environment"}
                 </div>
 
-                {managedPrefixes.length > 0 && (
+                {isLinux && managedPrefixes.length > 0 && (
                   <label className="block space-y-1 text-xs">
                     <span className="text-[var(--m3-on-surface-variant)]">
                       Managed Prefix (overrides manual Wine/Proton paths)
@@ -916,72 +1003,89 @@ export function GameBindModal({
                   </label>
                 )}
 
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="space-y-1 text-xs">
+                {isLinux ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[var(--m3-on-surface-variant)]">
+                        Pre-Launch Args / Wrappers
+                      </span>
+                      <input
+                        type="text"
+                        value={preLaunchArgs}
+                        onChange={(e) => setPreLaunchArgs(e.target.value)}
+                        placeholder="gamemoderun mangohud"
+                        className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[var(--m3-on-surface-variant)]">
+                        Gamescope Params Override
+                      </span>
+                      <input
+                        type="text"
+                        value={gamescopeParams}
+                        onChange={(e) => setGamescopeParams(e.target.value)}
+                        placeholder="-W 1920 -H 1080 -f"
+                        className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[var(--m3-on-surface-variant)]">
+                        UMU GameID
+                      </span>
+                      <input
+                        type="text"
+                        value={umuGameid}
+                        onChange={(e) => setUmuGameid(e.target.value)}
+                        placeholder="umu-default"
+                        className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[var(--m3-on-surface-variant)]">
+                        UMU Store
+                      </span>
+                      <input
+                        type="text"
+                        value={umuStore}
+                        onChange={(e) => setUmuStore(e.target.value)}
+                        placeholder="none"
+                        className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <label className="block space-y-1 text-xs">
                     <span className="text-[var(--m3-on-surface-variant)]">
-                      Pre-Launch Args / Wrappers
+                      Launch Arguments (optional)
                     </span>
                     <input
                       type="text"
                       value={preLaunchArgs}
                       onChange={(e) => setPreLaunchArgs(e.target.value)}
-                      placeholder="gamemoderun mangohud"
+                      placeholder="--fullscreen"
                       className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
                     />
                   </label>
-                  <label className="space-y-1 text-xs">
-                    <span className="text-[var(--m3-on-surface-variant)]">
-                      Gamescope Params Override
-                    </span>
-                    <input
-                      type="text"
-                      value={gamescopeParams}
-                      onChange={(e) => setGamescopeParams(e.target.value)}
-                      placeholder="-W 1920 -H 1080 -f"
-                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs">
-                    <span className="text-[var(--m3-on-surface-variant)]">
-                      UMU GameID
-                    </span>
-                    <input
-                      type="text"
-                      value={umuGameid}
-                      onChange={(e) => setUmuGameid(e.target.value)}
-                      placeholder="umu-default"
-                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs">
-                    <span className="text-[var(--m3-on-surface-variant)]">
-                      UMU Store
-                    </span>
-                    <input
-                      type="text"
-                      value={umuStore}
-                      onChange={(e) => setUmuStore(e.target.value)}
-                      placeholder="none"
-                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-                    />
-                  </label>
-                </div>
+                )}
 
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={disableNetwork}
-                    onChange={(e) => setDisableNetwork(e.target.checked)}
-                  />
-                  Disable network access (<code>firejail --net=none</code>)
-                </label>
+                {isLinux && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={disableNetwork}
+                      onChange={(e) => setDisableNetwork(e.target.checked)}
+                    />
+                    Disable network access (<code>firejail --net=none</code>)
+                  </label>
+                )}
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-[var(--m3-on-surface-variant)]">
                       Environment Variables (one <code>KEY=VALUE</code> per line)
                     </span>
-                    {envPresets.length > 0 && (
+                    {isLinux && envPresets.length > 0 && (
                       <select
                         aria-label="Add environment preset"
                         defaultValue=""
@@ -1010,23 +1114,29 @@ export function GameBindModal({
                     rows={3}
                     value={envVarsText}
                     onChange={(e) => setEnvVarsText(e.target.value)}
-                    placeholder={"LANG=ja_JP.UTF-8\nTZ=Asia/Tokyo"}
+                    placeholder={
+                      isLinux
+                        ? "LANG=ja_JP.UTF-8\nTZ=Asia/Tokyo"
+                        : "KEY=VALUE"
+                    }
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2 font-mono text-xs"
                   />
                 </div>
 
-                <label className="block space-y-1 text-xs">
-                  <span className="text-[var(--m3-on-surface-variant)]">
-                    WINEDLLOVERRIDES (one <code>dll=n,b</code> per line)
-                  </span>
-                  <textarea
-                    rows={2}
-                    value={dllOverridesText}
-                    onChange={(e) => setDllOverridesText(e.target.value)}
-                    placeholder={"quartz=n,b\nd3d9=n,b"}
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2 font-mono text-xs"
-                  />
-                </label>
+                {isLinux && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      WINEDLLOVERRIDES (one <code>dll=n,b</code> per line)
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={dllOverridesText}
+                      onChange={(e) => setDllOverridesText(e.target.value)}
+                      placeholder={"quartz=n,b\nd3d9=n,b"}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2 font-mono text-xs"
+                    />
+                  </label>
+                )}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="space-y-1 text-xs">
@@ -1037,7 +1147,11 @@ export function GameBindModal({
                       type="text"
                       value={preLaunchScript}
                       onChange={(e) => setPreLaunchScript(e.target.value)}
-                      placeholder="/path/to/pre-launch.sh"
+                      placeholder={
+                        isLinux
+                          ? "/path/to/pre-launch.sh"
+                          : "C:\\Scripts\\pre-launch.bat"
+                      }
                       className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
                     />
                   </label>
@@ -1049,7 +1163,11 @@ export function GameBindModal({
                       type="text"
                       value={exitScript}
                       onChange={(e) => setExitScript(e.target.value)}
-                      placeholder="/path/to/on-exit.sh"
+                      placeholder={
+                        isLinux
+                          ? "/path/to/on-exit.sh"
+                          : "C:\\Scripts\\on-exit.bat"
+                      }
                       className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
                     />
                   </label>
@@ -1141,34 +1259,6 @@ export function GameBindModal({
                     </pre>
                   </div>
                 )}
-
-                {launcherKind === "emulator" && (
-                  <label className="block space-y-1 text-xs">
-                    <span className="text-[var(--m3-on-surface-variant)]">
-                      Emulator Platform
-                    </span>
-                    <select
-                      value={emulatorPlatform}
-                      onChange={(e) =>
-                        setEmulatorPlatform(
-                          e.target.value as EmulatorPlatform | "",
-                        )
-                      }
-                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs"
-                    >
-                      <option value="">Select emulator platform…</option>
-                      <option value="psx">PSX</option>
-                      <option value="ps2">PS2</option>
-                      <option value="ps3">PS3</option>
-                      <option value="psp">PSP</option>
-                      <option value="switch">Switch</option>
-                      <option value="three_ds">3DS</option>
-                      <option value="nds">NDS</option>
-                      <option value="ps_vita">PS Vita</option>
-                      <option value="pc98">PC-98 (RetroArch + np2kai)</option>
-                    </select>
-                  </label>
-                )}
               </div>
             )}
 
@@ -1176,6 +1266,7 @@ export function GameBindModal({
               <GameAdvancedPanel
                 services={services}
                 workUid={initialGame.workUid}
+                isLinux={isLinux}
                 managedPrefix={managedPrefix}
                 managedPrefixes={managedPrefixes}
                 registryKey={registryKey}

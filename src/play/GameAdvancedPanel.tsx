@@ -26,6 +26,7 @@ import type {
 export interface GameAdvancedPanelProps {
   services: AppServices;
   workUid: string;
+  isLinux?: boolean;
   managedPrefix: string;
   managedPrefixes: PrefixView[];
   registryKey: string;
@@ -44,6 +45,7 @@ const DEFAULT_SAVEDATA: GameSavedataConfig = {
 export function GameAdvancedPanel({
   services,
   workUid,
+  isLinux = true,
   managedPrefix,
   managedPrefixes,
   registryKey,
@@ -402,159 +404,166 @@ export function GameAdvancedPanel({
         )}
       </div>
 
-      {/* Registry Key & Prefix Migration */}
-      <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-semibold text-[var(--m3-on-surface)]">
+      {/* Registry Key & Prefix Migration (Linux / Wine only) */}
+      {isLinux && (
+        <details className="border-t border-[var(--border-subtle)] pt-3">
+          <summary className="flex cursor-pointer select-none items-center gap-1.5 font-semibold text-[var(--m3-on-surface)]">
             <KeyRound className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
             <span>Wine Registry &amp; Prefix Migration</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleDetectRegistry()}
-            className="rounded-full border border-[var(--border-subtle)] px-2.5 py-0.5 text-[11px] hover:bg-[var(--m3-surface-high)]"
-          >
-            Detect Registry Key
-          </button>
-        </div>
-
-        <input
-          type="text"
-          value={registryKey}
-          onChange={(e) => onRegistryKeyChange(e.target.value)}
-          placeholder="Software\\Vendor\\GameTitle"
-          className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-        />
-
-        {detectedKeys.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {detectedKeys.slice(0, 6).map((k) => (
+          </summary>
+          <div className="mt-2.5 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={registryKey}
+                onChange={(e) => onRegistryKeyChange(e.target.value)}
+                placeholder="Software\\Vendor\\GameTitle"
+                className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+              />
               <button
-                key={`${k.hive}-${k.keyPath}`}
                 type="button"
-                onClick={() => onRegistryKeyChange(k.keyPath)}
-                className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 py-0.5 font-mono text-[10px] hover:bg-[var(--m3-surface-high)]"
+                onClick={() => void handleDetectRegistry()}
+                className="h-8 rounded-xl border border-[var(--border-subtle)] px-2.5 text-[11px] hover:bg-[var(--m3-surface-high)]"
               >
-                {k.keyPath}
+                Detect
               </button>
-            ))}
-          </div>
-        )}
+            </div>
 
-        {managedPrefix && managedPrefixes.length > 1 && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <select
-              value={targetPrefix}
-              onChange={(e) => setTargetPrefix(e.target.value)}
-              className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-xs"
-            >
-              <option value="">Migrate to another prefix…</option>
-              {managedPrefixes
-                .filter((p) => p.name !== managedPrefix)
-                .map((p) => (
-                  <option key={p.name} value={p.name}>
-                    {p.name} ({p.runnerType})
-                  </option>
+            {detectedKeys.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {detectedKeys.slice(0, 6).map((k) => (
+                  <button
+                    key={`${k.hive}-${k.keyPath}`}
+                    type="button"
+                    onClick={() => onRegistryKeyChange(k.keyPath)}
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 py-0.5 font-mono text-[10px] hover:bg-[var(--m3-surface-high)]"
+                  >
+                    {k.keyPath}
+                  </button>
                 ))}
-            </select>
-            <button
-              type="button"
-              disabled={!targetPrefix || migrating}
-              onClick={() => void handleMigratePrefix()}
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] px-3 text-[11px] font-medium hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
-            >
-              <ArrowRightLeft className="h-3 w-3" />
-              Migrate
-            </button>
+              </div>
+            )}
+
+            {managedPrefix && managedPrefixes.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <select
+                  value={targetPrefix}
+                  onChange={(e) => setTargetPrefix(e.target.value)}
+                  className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-xs"
+                >
+                  <option value="">Migrate to another prefix…</option>
+                  {managedPrefixes
+                    .filter((p) => p.name !== managedPrefix)
+                    .map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name} ({p.runnerType})
+                      </option>
+                    ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!targetPrefix || migrating}
+                  onClick={() => void handleMigratePrefix()}
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] px-3 text-[11px] font-medium hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
+                >
+                  <ArrowRightLeft className="h-3 w-3" />
+                  Migrate
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </details>
+      )}
 
       {/* Portable Recipes Export / Import */}
-      <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-        <div className="font-semibold text-[var(--m3-on-surface)]">
+      <details className="border-t border-[var(--border-subtle)] pt-3">
+        <summary className="cursor-pointer select-none font-semibold text-[var(--m3-on-surface)]">
           Portable Launch Recipes (Kyaru / TadokuHYPR / LVNM)
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          <select
-            value={exportFormat}
-            onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
-            className="h-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-xs"
-          >
-            <option value="kyaru_play">Kyaru v1</option>
-            <option value="tadoku_hypr">TadokuHYPR v1</option>
-            <option value="lvnm">LVNM</option>
-          </select>
-          <input
-            type="text"
-            value={exportPath}
-            onChange={(e) => setExportPath(e.target.value)}
-            placeholder="/path/to/export-recipe.json"
-            className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-          />
-          <button
-            type="button"
-            disabled={!exportPath.trim()}
-            onClick={() => void handleExportRecipe()}
-            className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-2.5 text-[11px] hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
-          >
-            <Upload className="h-3 w-3" />
-            Export
-          </button>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          <input
-            type="text"
-            value={importPath}
-            onChange={(e) => setImportPath(e.target.value)}
-            placeholder="/path/to/import-recipe.json"
-            className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
-          />
-          <button
-            type="button"
-            disabled={!importPath.trim()}
-            onClick={() => void handleInspectRecipe()}
-            className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-2.5 text-[11px] hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
-          >
-            <Download className="h-3 w-3" />
-            Inspect
-          </button>
-        </div>
-
-        {importPreview && (
-          <div className="space-y-1.5 rounded-xl bg-[var(--m3-surface-low)] p-2.5 text-[11px]">
-            <div>
-              Format: <code>{importPreview.sourceFormat}</code>
-              {importPreview.game?.title ? ` · ${importPreview.game.title}` : ""}
-            </div>
-            {importPreview.warnings.map((w, i) => (
-              <div key={i} className="text-amber-300">
-                {w}
-              </div>
-            ))}
-            {importPreview.warnings.length > 0 && (
-              <label className="inline-flex cursor-pointer items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={allowWrappers}
-                  onChange={(e) => setAllowWrappers(e.target.checked)}
-                />
-                Allow pre-launch wrapper commands from this recipe
-              </label>
-            )}
-            <div>
-              <button
-                type="button"
-                onClick={() => void handleImportRecipe()}
-                className="rounded-full bg-[var(--m3-primary)] px-3 py-1 text-[11px] font-medium text-[var(--m3-on-primary)]"
-              >
-                Apply Recipe to Profile
-              </button>
-            </div>
+        </summary>
+        <div className="mt-2.5 space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            <select
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+              className="h-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-xs"
+            >
+              <option value="kyaru_play">Kyaru v1</option>
+              <option value="tadoku_hypr">TadokuHYPR v1</option>
+              <option value="lvnm">LVNM</option>
+            </select>
+            <input
+              type="text"
+              value={exportPath}
+              onChange={(e) => setExportPath(e.target.value)}
+              placeholder="/path/to/export-recipe.json"
+              className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={!exportPath.trim()}
+              onClick={() => void handleExportRecipe()}
+              className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-2.5 text-[11px] hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
+            >
+              <Upload className="h-3 w-3" />
+              Export
+            </button>
           </div>
-        )}
-      </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            <input
+              type="text"
+              value={importPath}
+              onChange={(e) => setImportPath(e.target.value)}
+              placeholder="/path/to/import-recipe.json"
+              className="h-8 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+            />
+            <button
+              type="button"
+              disabled={!importPath.trim()}
+              onClick={() => void handleInspectRecipe()}
+              className="inline-flex h-8 items-center gap-1 rounded-xl border border-[var(--border-subtle)] px-2.5 text-[11px] hover:bg-[var(--m3-surface-high)] disabled:opacity-40"
+            >
+              <Download className="h-3 w-3" />
+              Inspect
+            </button>
+          </div>
+
+          {importPreview && (
+            <div className="space-y-1.5 rounded-xl bg-[var(--m3-surface-low)] p-2.5 text-[11px]">
+              <div>
+                Format: <code>{importPreview.sourceFormat}</code>
+                {importPreview.game?.title
+                  ? ` · ${importPreview.game.title}`
+                  : ""}
+              </div>
+              {importPreview.warnings.map((w, i) => (
+                <div key={i} className="text-amber-300">
+                  {w}
+                </div>
+              ))}
+              {importPreview.warnings.length > 0 && (
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={allowWrappers}
+                    onChange={(e) => setAllowWrappers(e.target.checked)}
+                  />
+                  Allow pre-launch wrapper commands from this recipe
+                </label>
+              )}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => void handleImportRecipe()}
+                  className="rounded-full bg-[var(--m3-primary)] px-3 py-1 text-[11px] font-medium text-[var(--m3-on-primary)]"
+                >
+                  Apply Recipe to Profile
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

@@ -25,6 +25,7 @@ import type {
 import { EngineManagerModal } from "./EngineManagerModal";
 import { GameBindModal } from "./GameBindModal";
 import { HookWorkbench } from "./HookWorkbench";
+import { detectInitialIsLinux } from "./platform";
 import { PlayRuntimeModal } from "./PlayRuntimeModal";
 import { RemotePlayPlayer } from "./RemotePlayPlayer";
 
@@ -93,6 +94,7 @@ export function PlayView({
 
   const [showEnginesModal, setShowEnginesModal] = useState(false);
   const [showRuntimeModal, setShowRuntimeModal] = useState(false);
+  const [isLinux, setIsLinux] = useState(() => detectInitialIsLinux());
   const [runningWorkUids, setRunningWorkUids] = useState<string[]>([]);
   const [launchingWorkUid, setLaunchingWorkUid] = useState<string | null>(null);
   const [blurNsfwCovers, setBlurNsfwCovers] = useState(false);
@@ -119,16 +121,19 @@ export function PlayView({
     setLoading(true);
     setError(null);
     try {
-      const [list, running, qol] = await Promise.all([
+      const [list, running, qol, sysDeps] = await Promise.all([
         services.listPlayShelf(),
         services.listPlayRunningGames?.().catch(() => []) ?? Promise.resolve([]),
         services.getDesktopQolSettings?.().catch(() => null) ??
+          Promise.resolve(null),
+        services.getPlaySystemDependencies?.().catch(() => null) ??
           Promise.resolve(null),
       ]);
       if (!mountedRef.current) return;
       setGames(list);
       setRunningWorkUids(running);
       if (qol) setBlurNsfwCovers(Boolean(qol.blurNsfwCovers));
+      if (sysDeps) setIsLinux(sysDeps.isLinux);
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -318,8 +323,12 @@ export function PlayView({
               onClick={() => setShowRuntimeModal(true)}
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Runtime &amp; Settings</span>
+              {isLinux ? (
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              ) : (
+                <Gamepad2 className="h-3.5 w-3.5" />
+              )}
+              <span>{isLinux ? "Runtime & Settings" : "Emulators"}</span>
             </button>
           )}
 
