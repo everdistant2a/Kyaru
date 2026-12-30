@@ -1060,6 +1060,11 @@ pub fn build_router_with_connect(
                 get(get_play_text_replacements_handler).put(save_play_text_replacements_handler),
             )
             .route(
+                "/api/v1/play/texthook/settings",
+                get(get_play_texthooker_settings_handler)
+                    .put(save_play_texthooker_settings_handler),
+            )
+            .route(
                 "/api/v1/play/session/auto-pick",
                 post(auto_pick_play_hook_thread_handler),
             )
@@ -5872,6 +5877,38 @@ async fn save_play_text_replacements_handler(
             .into_response();
     }
     match state.play.save_text_replacements(rules) {
+        Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn get_play_texthooker_settings_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Reading texthooker settings is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_texthooker_settings())).into_response()
+}
+
+async fn save_play_texthooker_settings_handler(
+    State(state): State<AppState>,
+    Json(settings): Json<crate::play::TexthookerSettingsSnapshot>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Saving texthooker settings is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.save_texthooker_settings(settings) {
         Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
         Err(err) => ApiError(err).into_response(),
     }

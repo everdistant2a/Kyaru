@@ -37,6 +37,30 @@ pub enum GamepadMode {
     Lookup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowCardMode {
+    #[default]
+    Always,
+    WhileHoldingLookup,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardLook {
+    #[default]
+    Theme,
+    Light,
+    Dark,
+    Blend,
+    Transparent,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayConfig {
@@ -49,6 +73,14 @@ pub struct OverlayConfig {
     pub show_furigana: bool,
     pub gamepad_mode: GamepadMode,
     pub card_rect_norm: NormalizedRect,
+    #[serde(default)]
+    pub show_card: ShowCardMode,
+    #[serde(default)]
+    pub card_look: CardLook,
+    #[serde(default = "default_true")]
+    pub auto_align: bool,
+    #[serde(default = "default_true")]
+    pub separate_speaker_names: bool,
 }
 
 impl Default for OverlayConfig {
@@ -68,6 +100,10 @@ impl Default for OverlayConfig {
                 width: 0.80,
                 height: 0.20,
             },
+            show_card: ShowCardMode::Always,
+            card_look: CardLook::Theme,
+            auto_align: true,
+            separate_speaker_names: true,
         }
     }
 }
@@ -93,6 +129,14 @@ pub struct UpdateOverlayConfigInput {
     pub gamepad_mode: Option<GamepadMode>,
     #[serde(default)]
     pub card_rect_norm: Option<NormalizedRect>,
+    #[serde(default)]
+    pub show_card: Option<ShowCardMode>,
+    #[serde(default)]
+    pub card_look: Option<CardLook>,
+    #[serde(default)]
+    pub auto_align: Option<bool>,
+    #[serde(default)]
+    pub separate_speaker_names: Option<bool>,
 }
 
 impl OverlayConfig {
@@ -123,6 +167,23 @@ impl OverlayConfig {
         }
         if let Some(r) = patch.card_rect_norm {
             self.card_rect_norm = r.clamped();
+        }
+        if let Some(sc) = patch.show_card {
+            self.show_card = sc;
+        }
+        if let Some(look) = patch.card_look {
+            self.card_look = look;
+        }
+        if let Some(aa) = patch.auto_align {
+            self.auto_align = aa;
+        }
+        if let Some(sep) = patch.separate_speaker_names {
+            self.separate_speaker_names = sep;
+        }
+        // Kimochi invariant: Transparent card look always keeps Auto align locked on.
+        if self.card_look == CardLook::Transparent {
+            self.auto_align = true;
+            self.mode = OverlayMode::InPlaceAligned;
         }
     }
 }

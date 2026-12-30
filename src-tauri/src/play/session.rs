@@ -37,8 +37,8 @@ use super::capture::{
     CaptureStatusOverview, NormalizedRect,
 };
 use super::clean::{
-    apply_text_replacements, clean_hook_text, contains_japanese, extract_cumulative_delta,
-    is_likely_noise_thread, RevisionWindow, TextReplacementRule,
+    apply_text_cleaning, contains_japanese, extract_cumulative_delta, is_likely_noise_thread,
+    RepeatHandling, RevisionWindow, TextCleaningOptions, TextReplacementRule,
 };
 use super::engine_store::{
     download_and_install_package, get_engines_overview, locate_hook_helper,
@@ -47,8 +47,9 @@ use super::engine_store::{
 };
 use super::ocr::{group_ocr_lines_into_blocks, OcrLine};
 use super::overlay::{
-    align_hook_to_ocr_boxes, detect_overlay_platform, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayStateSnapshot, UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
+    align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
+    OverlayConfig, OverlayStateSnapshot, ShowCardMode, UpdateOverlayConfigInput,
+    GAMESCOPE_LEASE_MS,
 };
 use super::pause_guard::PauseGuard;
 use super::pick::{
@@ -346,6 +347,120 @@ fn save_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Result<(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSourceMode {
+    #[default]
+    Ocr,
+    Hook,
+    Clipboard,
+    Websocket,
+}
+
+fn default_true_setting() -> bool {
+    true
+}
+
+fn default_text_size() -> String {
+    "medium".to_string()
+}
+
+fn default_bg_opacity() -> f32 {
+    1.0
+}
+
+fn default_line_delay_ms() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TexthookerDefaults {
+    #[serde(default)]
+    pub show_card: ShowCardMode,
+    #[serde(default)]
+    pub card_look: CardLook,
+    #[serde(default = "default_true_setting")]
+    pub auto_align: bool,
+    #[serde(default = "default_text_size")]
+    pub text_size: String,
+    #[serde(default = "default_bg_opacity")]
+    pub background_opacity: f32,
+    #[serde(default = "default_true_setting")]
+    pub hook_automatically: bool,
+    #[serde(default = "default_true_setting")]
+    pub agent_scripts: bool,
+    #[serde(default)]
+    pub custom_scripts: bool,
+    #[serde(default = "default_line_delay_ms")]
+    pub line_delay_ms: u32,
+    #[serde(default = "default_true_setting")]
+    pub separate_speaker_names: bool,
+    #[serde(default)]
+    pub repeated_characters: RepeatHandling,
+    #[serde(default = "default_true_setting")]
+    pub join_split_lines: bool,
+    #[serde(default = "default_true_setting")]
+    pub remove_script_codes: bool,
+    #[serde(default = "default_true_setting")]
+    pub ocr_other_text: bool,
+    #[serde(default = "default_true_setting")]
+    pub auto_ocr_other_text: bool,
+    #[serde(default)]
+    pub show_ocr_in_log: bool,
+}
+
+impl Default for TexthookerDefaults {
+    fn default() -> Self {
+        Self {
+            show_card: ShowCardMode::Always,
+            card_look: CardLook::Theme,
+            auto_align: true,
+            text_size: "medium".to_string(),
+            background_opacity: 1.0,
+            hook_automatically: true,
+            agent_scripts: true,
+            custom_scripts: false,
+            line_delay_ms: 100,
+            separate_speaker_names: true,
+            repeated_characters: RepeatHandling::Auto,
+            join_split_lines: true,
+            remove_script_codes: true,
+            ocr_other_text: true,
+            auto_ocr_other_text: true,
+            show_ocr_in_log: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerGameTexthookerSettings {
+    pub app_key: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub text_mode: TextSourceMode,
+    #[serde(default)]
+    pub custom_hook_process: Option<String>,
+    #[serde(default)]
+    pub remembered_thread_key: Option<String>,
+    #[serde(default)]
+    pub hook_codes: Vec<String>,
+    #[serde(default)]
+    pub replacements: Vec<TextReplacementRule>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TexthookerSettingsSnapshot {
+    #[serde(default)]
+    pub defaults: TexthookerDefaults,
+    #[serde(default)]
+    pub per_game: BTreeMap<String, PerGameTexthookerSettings>,
+}
+
 struct PlayInner {
     app_data_dir: PathBuf,
     resource_dirs: Vec<PathBuf>,
@@ -355,6 +470,7 @@ struct PlayInner {
     profiles: Mutex<BTreeMap<String, GameLaunchProfile>>,
     custom_hook_processes: Mutex<BTreeMap<String, String>>,
     replacements: Mutex<Vec<TextReplacementRule>>,
+    texthooker_settings: Mutex<TexthookerSettingsSnapshot>,
     runtime: Mutex<ActiveRuntime>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     state_tx: broadcast::Sender<PlaySessionSnapshot>,
@@ -391,6 +507,8 @@ impl PlayController {
             load_json_or_default(&app_data_dir.join("play").join("custom_hook_processes.json"));
         let replacements: Vec<TextReplacementRule> =
             load_json_or_default(&app_data_dir.join("play").join("replacements.json"));
+        let texthooker_settings: TexthookerSettingsSnapshot =
+            load_json_or_default(&app_data_dir.join("play").join("texthooker_settings.json"));
         let (state_tx, _) = broadcast::channel(64);
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
@@ -405,6 +523,7 @@ impl PlayController {
                 profiles: Mutex::new(profiles),
                 custom_hook_processes: Mutex::new(custom_hook_processes),
                 replacements: Mutex::new(replacements),
+                texthooker_settings: Mutex::new(texthooker_settings),
                 runtime: Mutex::new(ActiveRuntime::default()),
                 engine_cancel: Mutex::new(None),
                 state_tx,
@@ -953,6 +1072,58 @@ impl PlayController {
             &*guard,
         )?;
         Ok(rules)
+    }
+
+    pub fn get_texthooker_settings(&self) -> TexthookerSettingsSnapshot {
+        self.inner
+            .texthooker_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn save_texthooker_settings(
+        &self,
+        mut settings: TexthookerSettingsSnapshot,
+    ) -> Result<TexthookerSettingsSnapshot, DbError> {
+        settings.defaults.line_delay_ms = settings.defaults.line_delay_ms.clamp(50, 1200);
+        settings.defaults.background_opacity =
+            settings.defaults.background_opacity.clamp(0.4, 1.0);
+        if settings.defaults.card_look == CardLook::Transparent {
+            settings.defaults.auto_align = true;
+        }
+        {
+            let mut guard = self
+                .inner
+                .texthooker_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = settings.clone();
+        }
+        save_json_atomic(
+            &self
+                .inner
+                .app_data_dir
+                .join("play")
+                .join("texthooker_settings.json"),
+            &settings,
+        )?;
+
+        // Live-update active session revision delay and overlay card appearance
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.revision_window = RevisionWindow::new(u64::from(settings.defaults.line_delay_ms));
+            rt.overlay_config.apply_patch(UpdateOverlayConfigInput {
+                show_card: Some(settings.defaults.show_card),
+                card_look: Some(settings.defaults.card_look),
+                auto_align: Some(settings.defaults.auto_align),
+                opacity: Some(settings.defaults.background_opacity),
+                separate_speaker_names: Some(settings.defaults.separate_speaker_names),
+                ..Default::default()
+            });
+        }
+        self.broadcast_overlay();
+        Ok(settings)
     }
 
     pub fn search_agent_scripts(
@@ -1731,18 +1902,26 @@ impl PlayController {
         ctx2_low16: u16,
         raw_text: &str,
     ) -> Result<Option<PlayLineEvent>, DbError> {
-        let cleaned = clean_hook_text(raw_text);
+        let cleaning_opts = {
+            let guard = self
+                .inner
+                .texthooker_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            TextCleaningOptions {
+                repeated_characters: guard.defaults.repeated_characters,
+                join_split_lines: guard.defaults.join_split_lines,
+                remove_script_codes: guard.defaults.remove_script_codes,
+                separate_speaker_names: guard.defaults.separate_speaker_names,
+            }
+        };
         let rules = self
             .inner
             .replacements
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let cleaned = if rules.is_empty() {
-            cleaned
-        } else {
-            apply_text_replacements(&cleaned, &rules)
-        };
+        let cleaned = apply_text_cleaning(raw_text, &cleaning_opts, &rules);
         if cleaned.is_empty() {
             return Ok(None);
         }

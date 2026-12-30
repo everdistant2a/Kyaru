@@ -1889,6 +1889,15 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify(rules),
       });
     },
+    getPlayTexthookerSettings() {
+      return requestJson(api("/play/texthook/settings"));
+    },
+    savePlayTexthookerSettings(settings) {
+      return requestJson(api("/play/texthook/settings"), {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      });
+    },
     autoPickPlayHookThread(lines) {
       return requestJson(api("/play/session/auto-pick"), {
         method: "POST",

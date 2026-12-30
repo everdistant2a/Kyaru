@@ -24,15 +24,15 @@ pub use capture::{
     CaptureRequest, CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
     NormalizedRect, PixelRect,
 };
-pub use clean::TextReplacementRule;
+pub use clean::{RepeatHandling, TextCleaningOptions, TextReplacementRule};
 pub use engine_store::{
     default_system_resource_dirs, EngineDownloadProgressEvent, EnginePackageId,
     EnginePackageStatus, HookEnginesOverview, PackageInstallSource,
 };
 pub use ocr::{OcrBlock, OcrLine, OcrObservation};
 pub use overlay::{
-    align_hook_to_ocr_boxes, detect_overlay_platform, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayMode, OverlayPlatformStatus, OverlayStateSnapshot,
+    align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
+    OverlayConfig, OverlayMode, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,
     UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
 };
 pub use pause_guard::PauseGuard;
@@ -42,8 +42,9 @@ pub use profiles::{
     SaveGameProfileInput,
 };
 pub use session::{
-    HookTargetInfo, PlayController, PlayHookThread, PlayLineEvent, PlaySessionPhase,
-    PlaySessionSnapshot, StartPlayHookInput,
+    HookTargetInfo, PerGameTexthookerSettings, PlayController, PlayHookThread, PlayLineEvent,
+    PlaySessionPhase, PlaySessionSnapshot, StartPlayHookInput, TextSourceMode, TexthookerDefaults,
+    TexthookerSettingsSnapshot,
 };
 pub use through::{HookProcessChoice, HookProcessesResponse, HookVia};
 pub use wine::RunningGameProcess;

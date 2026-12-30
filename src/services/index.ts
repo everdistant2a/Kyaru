@@ -1211,6 +1211,16 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.savePlayTextReplacements(rules);
       }),
+    getPlayTexthookerSettings: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayTexthookerSettings();
+      }),
+    savePlayTexthookerSettings: (settings) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.savePlayTexthookerSettings(settings);
+      }),
     autoPickPlayHookThread: (lines) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

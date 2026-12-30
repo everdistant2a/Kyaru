@@ -1085,6 +1085,10 @@ export interface AppServices {
   savePlayTextReplacements(
     rules: TextReplacementRule[],
   ): Promise<TextReplacementRule[]>;
+  getPlayTexthookerSettings(): Promise<TexthookerSettingsSnapshot>;
+  savePlayTexthookerSettings(
+    settings: TexthookerSettingsSnapshot,
+  ): Promise<TexthookerSettingsSnapshot>;
   autoPickPlayHookThread(lines: OcrLine[]): Promise<ThreadPickResult | null>;
   ingestPlayOcrObservation(lines: OcrLine[]): Promise<PlayLineEvent | null>;
   getPlayOverlayState(): Promise<OverlayStateSnapshot>;
@@ -4227,6 +4231,45 @@ export interface StartPlayHookInput {
 
 export type OverlayMode = "floating_card" | "in_place_aligned";
 export type GamepadMode = "game" | "lookup";
+export type ShowCardMode = "always" | "while_holding_lookup" | "never";
+export type CardLook = "theme" | "light" | "dark" | "blend" | "transparent";
+export type RepeatHandling = "auto" | "off" | "fixed_2" | "fixed_3" | "fixed_4";
+export type TextSourceMode = "ocr" | "hook" | "clipboard" | "websocket";
+
+export interface TexthookerDefaults {
+  showCard: ShowCardMode;
+  cardLook: CardLook;
+  autoAlign: boolean;
+  textSize: "small" | "medium" | "large" | "larger";
+  backgroundOpacity: number;
+  hookAutomatically: boolean;
+  agentScripts: boolean;
+  customScripts: boolean;
+  lineDelayMs: number;
+  separateSpeakerNames: boolean;
+  repeatedCharacters: RepeatHandling;
+  joinSplitLines: boolean;
+  removeScriptCodes: boolean;
+  ocrOtherText: boolean;
+  autoOcrOtherText: boolean;
+  showOcrInLog: boolean;
+}
+
+export interface PerGameTexthookerSettings {
+  appKey: string;
+  displayName: string;
+  textMode: TextSourceMode;
+  customHookProcess: string | null;
+  rememberedThreadKey: string | null;
+  hookCodes: string[];
+  replacements: TextReplacementRule[];
+  overrides: Record<string, unknown>;
+}
+
+export interface TexthookerSettingsSnapshot {
+  defaults: TexthookerDefaults;
+  perGame: Record<string, PerGameTexthookerSettings>;
+}
 
 export interface OverlayConfig {
   mode: OverlayMode;
@@ -4238,6 +4281,10 @@ export interface OverlayConfig {
   showFurigana: boolean;
   gamepadMode: GamepadMode;
   cardRectNorm: NormalizedRect;
+  showCard?: ShowCardMode;
+  cardLook?: CardLook;
+  autoAlign?: boolean;
+  separateSpeakerNames?: boolean;
 }
 
 export interface UpdateOverlayConfigInput {
@@ -4250,6 +4297,10 @@ export interface UpdateOverlayConfigInput {
   showFurigana?: boolean;
   gamepadMode?: GamepadMode;
   cardRectNorm?: NormalizedRect;
+  showCard?: ShowCardMode;
+  cardLook?: CardLook;
+  autoAlign?: boolean;
+  separateSpeakerNames?: boolean;
 }
 
 export interface GlyphAlignmentSpan {
