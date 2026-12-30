@@ -3863,6 +3863,440 @@ pub async fn set_play_lookup_pause_cmd(
     play.set_lookup_pause(paused)
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopQolSettings {
+    pub discord: crate::discord::DiscordPresenceSettings,
+    pub blur_nsfw_covers: bool,
+    pub minimize_to_tray_on_close: bool,
+}
+
+impl Default for DesktopQolSettings {
+    fn default() -> Self {
+        Self {
+            discord: crate::discord::DiscordPresenceSettings::default(),
+            blur_nsfw_covers: false,
+            minimize_to_tray_on_close: false,
+        }
+    }
+}
+
+pub(crate) fn load_desktop_qol_settings_sync(conn: &rusqlite::Connection) -> DesktopQolSettings {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'desktop_qol_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    raw.and_then(|s| serde_json::from_str::<DesktopQolSettings>(&s).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn get_desktop_qol_settings_cmd(
+    db: State<'_, DbHandle>,
+) -> Result<DesktopQolSettings, DbError> {
+    db.read(|conn| Ok(load_desktop_qol_settings_sync(conn))).await
+}
+
+#[tauri::command]
+pub async fn save_desktop_qol_settings_cmd(
+    db: State<'_, DbHandle>,
+    discord: State<'_, crate::discord::DiscordRpcManager>,
+    tray_state: State<'_, crate::tray::TrayMinimizeState>,
+    settings: DesktopQolSettings,
+) -> Result<DesktopQolSettings, DbError> {
+    let serialized = serde_json::to_string(&settings)
+        .map_err(|e| DbError::Validation(format!("Serialize desktop QoL settings: {e}")))?;
+    db.write(DbPriority::High, move |conn| {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('desktop_qol_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [serialized],
+        )?;
+        Ok(())
+    })
+    .await?;
+    discord.update_settings(settings.discord.clone());
+    tray_state.set_enabled(settings.minimize_to_tray_on_close);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn set_discord_activity_cmd(
+    discord: State<'_, crate::discord::DiscordRpcManager>,
+    activity: Option<crate::discord::DiscordActivityPayload>,
+) -> Result<(), DbError> {
+    discord.set_activity(activity);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_play_launch_command_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<crate::play::launcher::LaunchCommandPreview, DbError> {
+    play.preview_launch_command(&work_uid)
+}
+
+#[tauri::command]
+pub async fn launch_play_game_cmd(
+    play: State<'_, crate::play::PlayController>,
+    discord: State<'_, crate::discord::DiscordRpcManager>,
+    work_uid: String,
+    auto_hook: Option<bool>,
+) -> Result<crate::play::launcher::LaunchGameResult, DbError> {
+    let shelf = play.list_play_shelf(false).await.unwrap_or_default();
+    let meta = shelf.into_iter().find(|g| g.work_uid == work_uid);
+    let res = play
+        .launch_game(&work_uid, auto_hook.unwrap_or(true))
+        .await?;
+    if let Some(game) = meta {
+        discord.set_activity(Some(crate::discord::DiscordActivityPayload {
+            title: game.title,
+            is_nsfw: game.is_nsfw,
+            chars_read: None,
+            started_at_secs: Some(chrono::Utc::now().timestamp()),
+        }));
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn stop_play_launched_game_cmd(
+    play: State<'_, crate::play::PlayController>,
+    discord: State<'_, crate::discord::DiscordRpcManager>,
+    work_uid: String,
+) -> Result<bool, DbError> {
+    let stopped = play.stop_launched_game(&work_uid).await?;
+    if stopped {
+        discord.clear();
+    }
+    Ok(stopped)
+}
+
+#[tauri::command]
+pub async fn list_play_running_games_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<String>, DbError> {
+    Ok(play.list_running_work_uids())
+}
+
+#[tauri::command]
+pub async fn get_play_launch_logs_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<Vec<crate::play::launcher::LaunchLogEntry>, DbError> {
+    Ok(play.get_launch_logs(&work_uid))
+}
+
+#[tauri::command]
+pub async fn clear_play_launch_logs_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: String,
+) -> Result<(), DbError> {
+    play.clear_launch_logs(&work_uid);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_play_env_presets_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::env_presets::EnvPreset>, DbError> {
+    Ok(crate::play::env_presets::list_env_presets(play.app_data_dir()))
+}
+
+#[tauri::command]
+pub async fn save_play_custom_env_preset_cmd(
+    play: State<'_, crate::play::PlayController>,
+    key: String,
+    value: String,
+    description: String,
+    scope: crate::play::env_presets::EnvPresetScope,
+) -> Result<Vec<crate::play::env_presets::EnvPreset>, DbError> {
+    crate::play::env_presets::save_custom_env_preset(
+        play.app_data_dir(),
+        &key,
+        &value,
+        &description,
+        scope,
+    )
+}
+
+#[tauri::command]
+pub async fn delete_play_custom_env_preset_cmd(
+    play: State<'_, crate::play::PlayController>,
+    key: String,
+) -> Result<Vec<crate::play::env_presets::EnvPreset>, DbError> {
+    crate::play::env_presets::delete_custom_env_preset(play.app_data_dir(), &key)
+}
+
+#[tauri::command]
+pub async fn get_play_system_dependencies_cmd() -> Result<crate::play::runtime::SystemDependencyStatus, DbError> {
+    Ok(crate::play::runtime::check_system_dependencies())
+}
+
+#[tauri::command]
+pub async fn get_play_runtime_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::runtime::RuntimeSettings, DbError> {
+    Ok(crate::play::runtime::load_runtime_settings(play.app_data_dir()))
+}
+
+#[tauri::command]
+pub async fn get_play_resolved_runtime_paths_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::runtime::ResolvedRuntimePaths, DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    Ok(crate::play::runtime::resolve_runtime_paths(
+        play.app_data_dir(),
+        &settings,
+    ))
+}
+
+#[tauri::command]
+pub async fn save_play_runtime_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+    settings: crate::play::runtime::RuntimeSettings,
+) -> Result<crate::play::runtime::ResolvedRuntimePaths, DbError> {
+    crate::play::runtime::save_runtime_settings(play.app_data_dir(), &settings)?;
+    Ok(crate::play::runtime::resolve_runtime_paths(
+        play.app_data_dir(),
+        &settings,
+    ))
+}
+
+#[tauri::command]
+pub async fn list_play_installed_runners_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::runtime::runners::InstalledRunner>, DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    let paths = crate::play::runtime::resolve_runtime_paths(play.app_data_dir(), &settings);
+    let prefixes = crate::play::runtime::prefixes::load_prefixes(play.app_data_dir());
+    Ok(crate::play::runtime::runners::list_installed_runners(
+        &paths, &prefixes,
+    ))
+}
+
+#[tauri::command]
+pub async fn fetch_play_runner_releases_cmd(
+    source: crate::play::runtime::runners::RunnerSource,
+) -> Result<Vec<crate::play::runtime::runners::RunnerRelease>, DbError> {
+    crate::play::runtime::runners::fetch_runner_releases(source)
+        .await
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn download_play_runner_cmd(
+    play: State<'_, crate::play::PlayController>,
+    req: crate::play::runtime::runners::DownloadRunnerRequest,
+) -> Result<String, DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    let paths = crate::play::runtime::resolve_runtime_paths(play.app_data_dir(), &settings);
+    let (task_id, cancel) = play.runtime_tasks().register();
+    let emitter = crate::play::runtime::tasks::TaskEmitter::new(
+        task_id.clone(),
+        Some(play.runtime_event_sink()),
+    );
+    emitter.started(
+        format!("Install {}", req.variant.label),
+        vec![
+            "Downloading runner".into(),
+            "Verifying checksum".into(),
+            "Extracting archive".into(),
+        ],
+    );
+    let res = crate::play::runtime::runners::download_and_install_runner(
+        &paths, &req, &cancel, &emitter,
+    )
+    .await;
+    play.runtime_tasks().unregister(&task_id);
+    match res {
+        Ok(installed_path) => {
+            emitter.finished(true, None);
+            Ok(installed_path)
+        }
+        Err(err) => {
+            emitter.finished(false, Some(err.clone()));
+            Err(DbError::Validation(err))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn delete_play_runner_cmd(
+    play: State<'_, crate::play::PlayController>,
+    runner_path: String,
+) -> Result<(), DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    let paths = crate::play::runtime::resolve_runtime_paths(play.app_data_dir(), &settings);
+    let prefixes = crate::play::runtime::prefixes::load_prefixes(play.app_data_dir());
+    crate::play::runtime::runners::delete_installed_runner(&paths, &runner_path, &prefixes)
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn cancel_play_runtime_task_cmd(
+    play: State<'_, crate::play::PlayController>,
+    task_id: String,
+) -> Result<bool, DbError> {
+    Ok(play.runtime_tasks().cancel(&task_id))
+}
+
+#[tauri::command]
+pub async fn get_play_codec_catalog_cmd() -> Result<Vec<crate::play::runtime::codecs::CodecInfo>, DbError> {
+    Ok(crate::play::runtime::codecs::codec_catalog())
+}
+
+#[tauri::command]
+pub async fn get_play_winetrick_presets_cmd() -> Result<Vec<crate::play::runtime::winetricks::WinetrickPreset>, DbError> {
+    Ok(crate::play::runtime::winetricks::winetrick_presets())
+}
+
+#[tauri::command]
+pub async fn list_play_prefixes_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::runtime::prefixes::PrefixView>, DbError> {
+    let prefixes = crate::play::runtime::prefixes::load_prefixes(play.app_data_dir());
+    let profiles = play.profiles_snapshot();
+    Ok(crate::play::runtime::prefixes::build_prefix_views(
+        &prefixes, &profiles,
+    ))
+}
+
+#[tauri::command]
+pub async fn create_play_prefix_cmd(
+    play: State<'_, crate::play::PlayController>,
+    req: crate::play::runtime::prefixes::CreatePrefixRequest,
+) -> Result<crate::play::runtime::prefixes::PrefixRecord, DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    let paths = crate::play::runtime::resolve_runtime_paths(play.app_data_dir(), &settings);
+    let (task_id, cancel) = play.runtime_tasks().register();
+    let emitter = crate::play::runtime::tasks::TaskEmitter::new(
+        task_id.clone(),
+        Some(play.runtime_event_sink()),
+    );
+    emitter.started(
+        format!("Create prefix '{}'", req.name),
+        vec![
+            "Initializing Wine prefix".into(),
+            "Linking CJK fonts".into(),
+            "Configuring DPI & Wayland".into(),
+            "Installing DXVK".into(),
+            "Installing VN codecs".into(),
+            "Running winetricks".into(),
+        ],
+    );
+    let res = crate::play::runtime::prefixes::create_managed_prefix(
+        play.app_data_dir(),
+        &paths,
+        req,
+        &cancel,
+        &emitter,
+    )
+    .await;
+    play.runtime_tasks().unregister(&task_id);
+    match res {
+        Ok(rec) => {
+            emitter.finished(true, None);
+            Ok(rec)
+        }
+        Err(err) => {
+            emitter.finished(false, Some(err.clone()));
+            Err(DbError::Validation(err))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn edit_play_prefix_cmd(
+    play: State<'_, crate::play::PlayController>,
+    req: crate::play::runtime::prefixes::EditPrefixRequest,
+) -> Result<crate::play::runtime::prefixes::PrefixRecord, DbError> {
+    let settings = crate::play::runtime::load_runtime_settings(play.app_data_dir());
+    let paths = crate::play::runtime::resolve_runtime_paths(play.app_data_dir(), &settings);
+    let (task_id, cancel) = play.runtime_tasks().register();
+    let emitter = crate::play::runtime::tasks::TaskEmitter::new(
+        task_id.clone(),
+        Some(play.runtime_event_sink()),
+    );
+    emitter.started(
+        format!("Update prefix '{}'", req.name),
+        vec![
+            "Linking CJK fonts".into(),
+            "Updating DPI & Wayland".into(),
+            "Installing DXVK & codecs".into(),
+            "Running winetricks".into(),
+        ],
+    );
+    let res = crate::play::runtime::prefixes::edit_managed_prefix(
+        play.app_data_dir(),
+        &paths,
+        req,
+        &cancel,
+        &emitter,
+    )
+    .await;
+    play.runtime_tasks().unregister(&task_id);
+    match res {
+        Ok(rec) => {
+            emitter.finished(true, None);
+            Ok(rec)
+        }
+        Err(err) => {
+            emitter.finished(false, Some(err.clone()));
+            Err(DbError::Validation(err))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn rename_play_prefix_cmd(
+    play: State<'_, crate::play::PlayController>,
+    old_name: String,
+    new_name: String,
+) -> Result<crate::play::runtime::prefixes::PrefixRecord, DbError> {
+    crate::play::runtime::prefixes::rename_managed_prefix(
+        play.app_data_dir(),
+        &old_name,
+        &new_name,
+    )
+    .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn delete_play_prefix_cmd(
+    play: State<'_, crate::play::PlayController>,
+    name: String,
+    delete_files: bool,
+) -> Result<(), DbError> {
+    crate::play::runtime::prefixes::delete_managed_prefix(play.app_data_dir(), &name, delete_files)
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn run_play_prefix_utility_cmd(
+    play: State<'_, crate::play::PlayController>,
+    prefix_name: String,
+    utility: crate::play::runtime::prefixes::PrefixUtility,
+) -> Result<(), DbError> {
+    crate::play::runtime::prefixes::run_prefix_utility(play.app_data_dir(), &prefix_name, utility)
+        .await
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
+pub async fn open_play_prefix_terminal_cmd(
+    play: State<'_, crate::play::PlayController>,
+    prefix_name: String,
+) -> Result<(), DbError> {
+    crate::play::runtime::prefixes::open_prefix_terminal(play.app_data_dir(), &prefix_name)
+        .await
+        .map_err(DbError::Validation)
+}
+
 #[tauri::command]
 pub async fn list_remote_play_catalog_cmd(
     connect: State<'_, crate::connect::ConnectController>,

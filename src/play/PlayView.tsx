@@ -8,6 +8,8 @@ import {
   Plus,
   Search,
   Settings2,
+  SlidersHorizontal,
+  Square,
   Terminal,
   Unlink,
   X,
@@ -23,6 +25,7 @@ import type {
 import { EngineManagerModal } from "./EngineManagerModal";
 import { GameBindModal } from "./GameBindModal";
 import { HookWorkbench } from "./HookWorkbench";
+import { PlayRuntimeModal } from "./PlayRuntimeModal";
 import { RemotePlayPlayer } from "./RemotePlayPlayer";
 
 export interface PlayViewProps {
@@ -89,6 +92,10 @@ export function PlayView({
   const [showRemotePlay, setShowRemotePlay] = useState(false);
 
   const [showEnginesModal, setShowEnginesModal] = useState(false);
+  const [showRuntimeModal, setShowRuntimeModal] = useState(false);
+  const [runningWorkUids, setRunningWorkUids] = useState<string[]>([]);
+  const [launchingWorkUid, setLaunchingWorkUid] = useState<string | null>(null);
+  const [blurNsfwCovers, setBlurNsfwCovers] = useState(false);
   const [bindModalState, setBindModalState] = useState<{
     open: boolean;
     game: PlayShelfGame | null;
@@ -112,9 +119,16 @@ export function PlayView({
     setLoading(true);
     setError(null);
     try {
-      const list = await services.listPlayShelf();
+      const [list, running, qol] = await Promise.all([
+        services.listPlayShelf(),
+        services.listPlayRunningGames?.().catch(() => []) ?? Promise.resolve([]),
+        services.getDesktopQolSettings?.().catch(() => null) ??
+          Promise.resolve(null),
+      ]);
       if (!mountedRef.current) return;
       setGames(list);
+      setRunningWorkUids(running);
+      if (qol) setBlurNsfwCovers(Boolean(qol.blurNsfwCovers));
     } catch (err) {
       if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -124,6 +138,48 @@ export function PlayView({
       }
     }
   }, [services]);
+
+  const handleLaunchGame = useCallback(
+    async (game: PlayShelfGame) => {
+      if (!services.launchPlayGame) return;
+      setLaunchingWorkUid(game.workUid);
+      setError(null);
+      try {
+        await services.launchPlayGame(game.workUid, true);
+        if (!mountedRef.current) return;
+        setRunningWorkUids((prev) =>
+          prev.includes(game.workUid) ? prev : [...prev, game.workUid],
+        );
+        if (game.profile?.autoAttach) {
+          setWorkbenchGameUid(game.workUid);
+          setShowWorkbench(true);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (mountedRef.current) {
+          setLaunchingWorkUid(null);
+        }
+      }
+    },
+    [services],
+  );
+
+  const handleStopGame = useCallback(
+    async (game: PlayShelfGame) => {
+      if (!services.stopPlayLaunchedGame) return;
+      try {
+        await services.stopPlayLaunchedGame(game.workUid);
+        if (!mountedRef.current) return;
+        setRunningWorkUids((prev) => prev.filter((id) => id !== game.workUid));
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [services],
+  );
 
   useEffect(() => {
     void loadShelf();
@@ -255,6 +311,17 @@ export function PlayView({
             <Cpu className="h-3.5 w-3.5" />
             <span>Hook Engines</span>
           </button>
+
+          {services.kind !== "web" && (
+            <button
+              type="button"
+              onClick={() => setShowRuntimeModal(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Runtime &amp; Settings</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -396,6 +463,7 @@ export function PlayView({
                     services={services}
                     sha256={game.coverBlobSha256}
                     title={game.title}
+                    blurNsfw={blurNsfwCovers && Boolean(game.isNsfw)}
                     roundedClassName="rounded-none"
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                   />
@@ -435,7 +503,9 @@ export function PlayView({
                         title={game.profile.exePath}
                         className="truncate font-mono text-[11px] text-[var(--m3-on-surface-variant)]"
                       >
-                        {game.profile.exePath}
+                        {game.profile.managedPrefix
+                          ? `[${game.profile.managedPrefix}] ${game.profile.exePath}`
+                          : game.profile.exePath}
                       </p>
                     ) : (
                       <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
@@ -445,13 +515,57 @@ export function PlayView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {services.kind !== "web" &&
+                    game.bound &&
+                    services.launchPlayGame &&
+                    (game.profile?.exePath || game.profile?.steamAppId) ? (
+                      runningWorkUids.includes(game.workUid) ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleStopGame(game)}
+                          className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-500 cursor-pointer"
+                        >
+                          <Square className="h-3 w-3" />
+                          <span>Stop</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={launchingWorkUid === game.workUid}
+                          onClick={() => void handleLaunchGame(game)}
+                          className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          {launchingWorkUid === game.workUid ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          <span>Launch</span>
+                        </button>
+                      )
+                    ) : null}
+
                     <button
                       type="button"
                       onClick={() => handleOpenWorkbenchForGame(game)}
-                      className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--m3-primary)] px-3 text-xs font-semibold text-[var(--m3-on-primary)] transition hover:opacity-90 cursor-pointer"
+                      className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition cursor-pointer ${
+                        services.kind !== "web" &&
+                        game.bound &&
+                        services.launchPlayGame &&
+                        (game.profile?.exePath || game.profile?.steamAppId)
+                          ? "border border-[var(--border-subtle)] bg-[var(--m3-surface)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                          : "flex-1 bg-[var(--m3-primary)] text-[var(--m3-on-primary)] hover:opacity-90"
+                      }`}
                     >
                       <Play className="h-3.5 w-3.5" />
-                      <span>Play / Hook</span>
+                      <span>
+                        {services.kind !== "web" &&
+                        game.bound &&
+                        services.launchPlayGame &&
+                        (game.profile?.exePath || game.profile?.steamAppId)
+                          ? "Hook"
+                          : "Play / Hook"}
+                      </span>
                     </button>
 
                     <button
@@ -492,6 +606,13 @@ export function PlayView({
         open={showEnginesModal}
         services={services}
         onClose={() => setShowEnginesModal(false)}
+      />
+
+      <PlayRuntimeModal
+        open={showRuntimeModal}
+        services={services}
+        onClose={() => setShowRuntimeModal(false)}
+        onMutated={() => void loadShelf()}
       />
 
       <GameBindModal

@@ -6,6 +6,7 @@ pub mod covers;
 pub mod csv_import;
 pub mod db;
 pub mod dictionary;
+pub mod discord;
 pub mod fs_utils;
 pub mod goals;
 pub mod hachidori;
@@ -25,6 +26,7 @@ pub mod remote_fetch;
 pub mod sync;
 pub mod telemetry;
 pub mod theme;
+pub mod tray;
 pub mod mpv;
 pub mod torrent;
 pub mod video;
@@ -1015,13 +1017,66 @@ pub fn run() {
                     }
                 }
             });
+            let play_launch_log_events = app.handle().clone();
+            let mut play_launch_log_rx = play.subscribe_launch_logs();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_launch_log_rx.recv().await {
+                        Ok(ev) => {
+                            let _ = play_launch_log_events.emit("kyaru://play-launch-log", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let play_runtime_task_events = app.handle().clone();
+            let mut play_runtime_task_rx = play.subscribe_runtime_tasks();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_runtime_task_rx.recv().await {
+                        Ok(ev) => {
+                            let _ =
+                                play_runtime_task_events.emit("kyaru://play-runtime-task", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            let qol_settings = tauri::async_runtime::block_on(
+                db.read(|conn| Ok(crate::commands::load_desktop_qol_settings_sync(conn))),
+            )
+            .unwrap_or_default();
+            let discord_mgr = crate::discord::DiscordRpcManager::new(qol_settings.discord.clone());
+            let tray_state =
+                crate::tray::TrayMinimizeState::new(qol_settings.minimize_to_tray_on_close);
+            let _ = crate::tray::setup_system_tray(app.handle());
 
             app.manage(http_server);
             app.manage(torrents);
             app.manage(native_video);
             app.manage(hachidori);
             app.manage(play);
+            app.manage(discord_mgr);
+            app.manage(tray_state);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    if let Some(tray) = window
+                        .app_handle()
+                        .try_state::<crate::tray::TrayMinimizeState>()
+                    {
+                        if tray.is_enabled() {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_library_snapshot,
@@ -1284,6 +1339,36 @@ pub fn run() {
             commands::list_play_line_snapshots_cmd,
             commands::mine_play_line_cmd,
             commands::set_play_lookup_pause_cmd,
+            commands::get_desktop_qol_settings_cmd,
+            commands::save_desktop_qol_settings_cmd,
+            commands::set_discord_activity_cmd,
+            commands::preview_play_launch_command_cmd,
+            commands::launch_play_game_cmd,
+            commands::stop_play_launched_game_cmd,
+            commands::list_play_running_games_cmd,
+            commands::get_play_launch_logs_cmd,
+            commands::clear_play_launch_logs_cmd,
+            commands::list_play_env_presets_cmd,
+            commands::save_play_custom_env_preset_cmd,
+            commands::delete_play_custom_env_preset_cmd,
+            commands::get_play_system_dependencies_cmd,
+            commands::get_play_runtime_settings_cmd,
+            commands::get_play_resolved_runtime_paths_cmd,
+            commands::save_play_runtime_settings_cmd,
+            commands::list_play_installed_runners_cmd,
+            commands::fetch_play_runner_releases_cmd,
+            commands::download_play_runner_cmd,
+            commands::delete_play_runner_cmd,
+            commands::cancel_play_runtime_task_cmd,
+            commands::get_play_codec_catalog_cmd,
+            commands::get_play_winetrick_presets_cmd,
+            commands::list_play_prefixes_cmd,
+            commands::create_play_prefix_cmd,
+            commands::edit_play_prefix_cmd,
+            commands::rename_play_prefix_cmd,
+            commands::delete_play_prefix_cmd,
+            commands::run_play_prefix_utility_cmd,
+            commands::open_play_prefix_terminal_cmd,
             commands::list_remote_play_catalog_cmd,
             commands::get_remote_play_status_cmd,
             commands::start_remote_play_session_cmd,

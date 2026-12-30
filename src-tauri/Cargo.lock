@@ -788,7 +788,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
 dependencies = [
  "fnv",
- "uuid",
+ "uuid 1.29.3",
  "web-time",
 ]
 
@@ -1298,6 +1298,21 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "discord-rich-presence"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52792f3c48f70b2f35735e1496e44debb0bf2d5bb2cbddf3bf1709507a6f53d7"
+dependencies = [
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "serde_repr",
+ "thiserror 2.0.21",
+ "uuid 0.8.2",
 ]
 
 [[package]]
@@ -2893,6 +2908,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "csv",
+ "discord-rich-presence",
  "flate2",
  "futures-util",
  "gdk",
@@ -2926,7 +2942,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shell-words",
  "socket2 0.6.5",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
@@ -2939,7 +2957,7 @@ dependencies = [
  "tower-http",
  "unicode-normalization",
  "url",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
  "wayland-backend",
  "wayland-client",
@@ -3095,7 +3113,7 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
  "windows",
 ]
@@ -4988,7 +5006,7 @@ dependencies = [
  "rend",
  "rkyv_derive",
  "tinyvec",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -5190,7 +5208,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
- "uuid",
+ "uuid 1.29.3",
 ]
 
 [[package]]
@@ -5529,6 +5547,12 @@ dependencies = [
  "cpufeatures 0.3.1",
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "shell-words"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
 
 [[package]]
 name = "shlex"
@@ -6001,7 +6025,7 @@ dependencies = [
  "syn 2.0.119",
  "tauri-utils",
  "thiserror 2.0.21",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
 ]
 
@@ -6141,7 +6165,7 @@ dependencies = [
  "toml",
  "url",
  "urlpattern",
- "uuid",
+ "uuid 1.29.3",
  "walkdir",
 ]
 
@@ -6700,6 +6724,15 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uuid"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc5cf98d8186244414c848017f0e2676b3fcb46807f6668a97dfe67359a3c4b7"
+dependencies = [
+ "getrandom 0.2.17",
+]
 
 [[package]]
 name = "uuid"
@@ -7630,7 +7663,7 @@ dependencies = [
  "serde_repr",
  "tracing",
  "uds_windows",
- "uuid",
+ "uuid 1.29.3",
  "windows-sys 0.61.2",
  "winnow",
  "zbus_macros",

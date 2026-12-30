@@ -1286,6 +1286,259 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.fallbackRemotePlayToTlsWs(reason);
       }),
+    getDesktopQolSettings: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getDesktopQolSettings
+          ? s.getDesktopQolSettings()
+          : {
+              discord: { mode: "none", disableOnNsfw: true, showChars: true },
+              blurNsfwCovers: false,
+              minimizeToTrayOnClose: false,
+            };
+      }),
+    saveDesktopQolSettings: (settings) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.saveDesktopQolSettings
+          ? s.saveDesktopQolSettings(settings)
+          : settings;
+      }),
+    setDiscordActivity: (activity) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setDiscordActivity ? s.setDiscordActivity(activity) : undefined;
+      }),
+    previewPlayLaunchCommand: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.previewPlayLaunchCommand) {
+          throw new Error("Game launching is only available on Desktop.");
+        }
+        return s.previewPlayLaunchCommand(workUid);
+      }),
+    launchPlayGame: (workUid, autoHook) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.launchPlayGame) {
+          throw new Error("Game launching is only available on Desktop.");
+        }
+        return s.launchPlayGame(workUid, autoHook);
+      }),
+    stopPlayLaunchedGame: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.stopPlayLaunchedGame ? s.stopPlayLaunchedGame(workUid) : false;
+      }),
+    listPlayRunningGames: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayRunningGames ? s.listPlayRunningGames() : [];
+      }),
+    getPlayLaunchLogs: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayLaunchLogs ? s.getPlayLaunchLogs(workUid) : [];
+      }),
+    clearPlayLaunchLogs: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.clearPlayLaunchLogs ? s.clearPlayLaunchLogs(workUid) : undefined;
+      }),
+    listPlayEnvPresets: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayEnvPresets ? s.listPlayEnvPresets() : [];
+      }),
+    savePlayCustomEnvPreset: (key, value, description, scope) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.savePlayCustomEnvPreset) {
+          throw new Error("Env presets are only available on Desktop.");
+        }
+        return s.savePlayCustomEnvPreset(key, value, description, scope);
+      }),
+    deletePlayCustomEnvPreset: (key) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.deletePlayCustomEnvPreset) {
+          throw new Error("Env presets are only available on Desktop.");
+        }
+        return s.deletePlayCustomEnvPreset(key);
+      }),
+    getPlaySystemDependencies: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlaySystemDependencies
+          ? s.getPlaySystemDependencies()
+          : { dependencies: [], isLinux: false, isHyprland: false };
+      }),
+    getPlayRuntimeSettings: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayRuntimeSettings
+          ? s.getPlayRuntimeSettings()
+          : {
+              wineRunnersDir: "",
+              protonRunnersDir: "",
+              prefixesDir: "",
+              fontFolder: "",
+              gamescopeDefaultParams: "",
+            };
+      }),
+    getPlayResolvedRuntimePaths: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayResolvedRuntimePaths
+          ? s.getPlayResolvedRuntimePaths()
+          : {
+              wineRunnersDir: "",
+              protonRunnersDir: "",
+              prefixesDir: "",
+              codecsCacheDir: "",
+              dxvkCacheDir: "",
+              fontFolder: "",
+            };
+      }),
+    savePlayRuntimeSettings: (settings) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.savePlayRuntimeSettings) {
+          throw new Error("Runtime settings are only available on Desktop.");
+        }
+        return s.savePlayRuntimeSettings(settings);
+      }),
+    listPlayInstalledRunners: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayInstalledRunners ? s.listPlayInstalledRunners() : [];
+      }),
+    fetchPlayRunnerReleases: (source) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.fetchPlayRunnerReleases) {
+          throw new Error("Runner management is only available on Desktop.");
+        }
+        return s.fetchPlayRunnerReleases(source);
+      }),
+    downloadPlayRunner: (req) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.downloadPlayRunner) {
+          throw new Error("Runner downloads are only available on Desktop.");
+        }
+        return s.downloadPlayRunner(req);
+      }),
+    deletePlayRunner: (runnerPath) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.deletePlayRunner) {
+          throw new Error("Runner management is only available on Desktop.");
+        }
+        return s.deletePlayRunner(runnerPath);
+      }),
+    cancelPlayRuntimeTask: (taskId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.cancelPlayRuntimeTask ? s.cancelPlayRuntimeTask(taskId) : false;
+      }),
+    getPlayCodecCatalog: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayCodecCatalog ? s.getPlayCodecCatalog() : [];
+      }),
+    getPlayWinetrickPresets: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayWinetrickPresets ? s.getPlayWinetrickPresets() : [];
+      }),
+    listPlayPrefixes: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayPrefixes ? s.listPlayPrefixes() : [];
+      }),
+    createPlayPrefix: (req) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.createPlayPrefix) {
+          throw new Error("Prefix management is only available on Desktop.");
+        }
+        return s.createPlayPrefix(req);
+      }),
+    editPlayPrefix: (req) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.editPlayPrefix) {
+          throw new Error("Prefix management is only available on Desktop.");
+        }
+        return s.editPlayPrefix(req);
+      }),
+    renamePlayPrefix: (oldName, newName) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.renamePlayPrefix) {
+          throw new Error("Prefix management is only available on Desktop.");
+        }
+        return s.renamePlayPrefix(oldName, newName);
+      }),
+    deletePlayPrefix: (name, deleteFiles) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.deletePlayPrefix) {
+          throw new Error("Prefix management is only available on Desktop.");
+        }
+        return s.deletePlayPrefix(name, deleteFiles);
+      }),
+    runPlayPrefixUtility: (prefixName, utility) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.runPlayPrefixUtility) {
+          throw new Error("Prefix utilities are only available on Desktop.");
+        }
+        return s.runPlayPrefixUtility(prefixName, utility);
+      }),
+    openPlayPrefixTerminal: (prefixName) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!s.openPlayPrefixTerminal) {
+          throw new Error("Prefix terminal is only available on Desktop.");
+        }
+        return s.openPlayPrefixTerminal(prefixName);
+      }),
+    subscribePlayLaunchLogs: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayLaunchLogs?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayRuntimeTasks: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayRuntimeTasks?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
     subscribePlaySession: (cb) => {
       let active = true;
       let unsub: (() => void) | null = null;

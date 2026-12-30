@@ -1112,6 +1112,57 @@ export interface AppServices {
   subscribePlayEngineProgress?(
     cb: (ev: EngineDownloadProgressEvent) => void,
   ): () => void;
+  subscribePlayLaunchLogs?(
+    cb: (ev: GameLaunchLogEvent) => void,
+  ): () => void;
+  subscribePlayRuntimeTasks?(
+    cb: (ev: RuntimeTaskEvent) => void,
+  ): () => void;
+  getDesktopQolSettings?(): Promise<DesktopQolSettings>;
+  saveDesktopQolSettings?(
+    settings: DesktopQolSettings,
+  ): Promise<DesktopQolSettings>;
+  setDiscordActivity?(activity: DiscordActivityPayload | null): Promise<void>;
+  previewPlayLaunchCommand?(workUid: string): Promise<LaunchCommandPreview>;
+  launchPlayGame?(
+    workUid: string,
+    autoHook?: boolean,
+  ): Promise<LaunchGameResult>;
+  stopPlayLaunchedGame?(workUid: string): Promise<boolean>;
+  listPlayRunningGames?(): Promise<string[]>;
+  getPlayLaunchLogs?(workUid: string): Promise<LaunchLogEntry[]>;
+  clearPlayLaunchLogs?(workUid: string): Promise<void>;
+  listPlayEnvPresets?(): Promise<EnvPreset[]>;
+  savePlayCustomEnvPreset?(
+    key: string,
+    value: string,
+    description: string,
+    scope: EnvPresetScope,
+  ): Promise<EnvPreset[]>;
+  deletePlayCustomEnvPreset?(key: string): Promise<EnvPreset[]>;
+  getPlaySystemDependencies?(): Promise<SystemDependencyStatus>;
+  getPlayRuntimeSettings?(): Promise<RuntimeSettings>;
+  getPlayResolvedRuntimePaths?(): Promise<ResolvedRuntimePaths>;
+  savePlayRuntimeSettings?(
+    settings: RuntimeSettings,
+  ): Promise<ResolvedRuntimePaths>;
+  listPlayInstalledRunners?(): Promise<InstalledRunner[]>;
+  fetchPlayRunnerReleases?(source: RunnerSource): Promise<RunnerRelease[]>;
+  downloadPlayRunner?(req: DownloadRunnerRequest): Promise<string>;
+  deletePlayRunner?(runnerPath: string): Promise<void>;
+  cancelPlayRuntimeTask?(taskId: string): Promise<boolean>;
+  getPlayCodecCatalog?(): Promise<CodecInfo[]>;
+  getPlayWinetrickPresets?(): Promise<WinetrickPreset[]>;
+  listPlayPrefixes?(): Promise<PrefixView[]>;
+  createPlayPrefix?(req: CreatePrefixRequest): Promise<PrefixRecord>;
+  editPlayPrefix?(req: EditPrefixRequest): Promise<PrefixRecord>;
+  renamePlayPrefix?(oldName: string, newName: string): Promise<PrefixRecord>;
+  deletePlayPrefix?(name: string, deleteFiles: boolean): Promise<void>;
+  runPlayPrefixUtility?(
+    prefixName: string,
+    utility: PrefixUtility,
+  ): Promise<void>;
+  openPlayPrefixTerminal?(prefixName: string): Promise<void>;
 }
 
 export type MediaAssetKind = "epub" | "manga" | "video" | "audio";
@@ -4053,10 +4104,21 @@ export interface GameLaunchProfile {
   exePath: string;
   workingDir: string;
   launcherKind: GameLauncherKind;
+  managedPrefix?: string | null;
   winePrefix: string | null;
   protonPath: string | null;
   steamAppId: string | null;
   launchArgs: string[];
+  preLaunchArgs?: string;
+  envVars?: Record<string, string>;
+  dllOverrides?: Record<string, string>;
+  gamescopeParams?: string;
+  umuGameid?: string;
+  umuStore?: string;
+  disableNetwork?: boolean;
+  preLaunchScript?: string;
+  preLaunchScriptWait?: boolean;
+  exitScript?: string;
   preferredEngine: HookEngineKind;
   savedHookSignature: HookSignature | null;
   manualHcode: string | null;
@@ -4078,10 +4140,21 @@ export interface SaveGameProfileInput {
   exePath?: string;
   workingDir?: string;
   launcherKind?: GameLauncherKind;
+  managedPrefix?: string | null;
   winePrefix?: string | null;
   protonPath?: string | null;
   steamAppId?: string | null;
   launchArgs?: string[];
+  preLaunchArgs?: string;
+  envVars?: Record<string, string>;
+  dllOverrides?: Record<string, string>;
+  gamescopeParams?: string;
+  umuGameid?: string;
+  umuStore?: string;
+  disableNetwork?: boolean;
+  preLaunchScript?: string;
+  preLaunchScriptWait?: boolean;
+  exitScript?: string;
   preferredEngine?: HookEngineKind;
   savedHookSignature?: HookSignature | null;
   manualHcode?: string | null;
@@ -4103,9 +4176,229 @@ export interface PlayShelfGame {
   subcategory: string;
   trackingStatus: string;
   coverBlobSha256: string | null;
+  isNsfw?: boolean;
   profile: GameLaunchProfile | null;
   bound: boolean;
   lastPlayedAtMs: number | null;
+}
+
+export type EnvPresetScope = "both" | "wine" | "proton";
+
+export interface EnvPreset {
+  key: string;
+  value: string;
+  description: string;
+  scope: EnvPresetScope;
+  builtin: boolean;
+}
+
+export interface LaunchLogEntry {
+  timestamp: string;
+  stream: string;
+  line: string;
+}
+
+export interface GameLaunchLogEvent extends LaunchLogEntry {
+  workUid: string;
+}
+
+export interface LaunchCommandPreview {
+  commandLine: string;
+  argv: string[];
+  workingDir: string;
+  effectiveEnv: [string, string][];
+  warnings: string[];
+}
+
+export interface LaunchGameResult {
+  workUid: string;
+  pid: number;
+  hookedPid: number | null;
+  commandLine: string;
+  warnings: string[];
+}
+
+export interface RuntimeSettings {
+  wineRunnersDir: string;
+  protonRunnersDir: string;
+  prefixesDir: string;
+  fontFolder: string;
+  gamescopeDefaultParams: string;
+}
+
+export interface ResolvedRuntimePaths {
+  wineRunnersDir: string;
+  protonRunnersDir: string;
+  prefixesDir: string;
+  codecsCacheDir: string;
+  dxvkCacheDir: string;
+  fontFolder: string;
+}
+
+export interface DependencyCheck {
+  name: string;
+  available: boolean;
+  path: string | null;
+  requiredFor: string;
+}
+
+export interface SystemDependencyStatus {
+  dependencies: DependencyCheck[];
+  isLinux: boolean;
+  isHyprland: boolean;
+}
+
+export type RunnerSource =
+  | "proton_ge"
+  | "proton_salkim"
+  | "proton_cachyos"
+  | "wine_kron4ek";
+
+export type RunnerKind = "wine" | "proton";
+
+export type ArchiveFormat = "tar_gz" | "tar_xz";
+
+export type ChecksumKind = "sha512_file" | "sha256_manifest";
+
+export interface RunnerAssetVariant {
+  id: string;
+  label: string;
+  assetName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  format: ArchiveFormat;
+  checksumUrl: string | null;
+  checksumKind: ChecksumKind | null;
+}
+
+export interface RunnerRelease {
+  source: RunnerSource;
+  kind: RunnerKind;
+  tag: string;
+  name: string;
+  publishedAt: string;
+  prerelease: boolean;
+  htmlUrl: string;
+  variants: RunnerAssetVariant[];
+}
+
+export interface InstalledRunner {
+  name: string;
+  path: string;
+  kind: RunnerKind;
+  sourceHint: RunnerSource | null;
+  isWow64: boolean;
+  usedByPrefixes: string[];
+}
+
+export interface DownloadRunnerRequest {
+  source: RunnerSource;
+  tag: string;
+  variant: RunnerAssetVariant;
+}
+
+export type PrefixArch = "win64" | "win32";
+
+export interface PrefixRecord {
+  name: string;
+  path: string;
+  runnerPath: string;
+  runnerType: RunnerKind;
+  arch: PrefixArch;
+  codecs: string[];
+  winetricks: string[];
+  fontsLinked: boolean;
+  dpiScaled: boolean;
+  waylandDriver: boolean;
+  dxvkInstalled: boolean;
+  updatedAt: string;
+}
+
+export interface PrefixView extends PrefixRecord {
+  existsOnDisk: boolean;
+  runnerName: string;
+  runnerValid: boolean;
+  usedByGames: string[];
+}
+
+export interface CreatePrefixRequest {
+  name: string;
+  runnerPath: string;
+  arch: PrefixArch;
+  codecs: string[];
+  winetricks: string[];
+  linkFonts: boolean;
+  dpiScaled: boolean;
+  waylandDriver: boolean;
+  installDxvk: boolean;
+}
+
+export interface EditPrefixRequest {
+  name: string;
+  runnerPath?: string | null;
+  addCodecs: string[];
+  addWinetricks: string[];
+  linkFonts?: boolean | null;
+  dpiScaled?: boolean | null;
+  waylandDriver?: boolean | null;
+  installDxvk?: boolean | null;
+}
+
+export type PrefixUtility =
+  | { type: "winecfg" }
+  | { type: "regedit" }
+  | { type: "taskmgr" }
+  | { type: "custom_exe"; value: string };
+
+export interface CodecInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface WinetrickPreset {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export type RuntimeTaskEvent =
+  | { kind: "started"; taskId: string; title: string; steps: string[] }
+  | {
+      kind: "progress";
+      taskId: string;
+      stepIndex: number;
+      stepLabel: string;
+      percent: number;
+      detail: string;
+    }
+  | { kind: "log"; taskId: string; level: string; line: string }
+  | {
+      kind: "finished";
+      taskId: string;
+      success: boolean;
+      error: string | null;
+    };
+
+export type DiscordPresenceMode = "none" | "in_game" | "all";
+
+export interface DiscordPresenceSettings {
+  mode: DiscordPresenceMode;
+  disableOnNsfw: boolean;
+  showChars: boolean;
+}
+
+export interface DiscordActivityPayload {
+  title: string;
+  isNsfw?: boolean;
+  charsRead?: number | null;
+  startedAtSecs?: number | null;
+}
+
+export interface DesktopQolSettings {
+  discord: DiscordPresenceSettings;
+  blurNsfwCovers: boolean;
+  minimizeToTrayOnClose: boolean;
 }
 
 export type PackageInstallSource =

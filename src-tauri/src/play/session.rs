@@ -346,6 +346,24 @@ fn save_json_atomic<T: Serialize>(path: &std::path::Path, value: &T) -> Result<(
     Ok(())
 }
 
+pub(crate) fn extra_data_marks_nsfw(extra_data_json: &str) -> bool {
+    let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(extra_data_json) else {
+        return false;
+    };
+    map.iter().any(|(k, v)| {
+        let key_lower = k.trim().to_ascii_lowercase();
+        let is_nsfw_key = matches!(
+            key_lower.as_str(),
+            "nsfw" | "18+" | "r18" | "eroge" | "adult" | "hentai"
+        );
+        if !is_nsfw_key {
+            return false;
+        }
+        let val_lower = v.trim().to_ascii_lowercase();
+        val_lower.is_empty() || matches!(val_lower.as_str(), "true" | "1" | "yes")
+    })
+}
+
 struct PlayInner {
     app_data_dir: PathBuf,
     resource_dirs: Vec<PathBuf>,
@@ -357,10 +375,15 @@ struct PlayInner {
     replacements: Mutex<Vec<TextReplacementRule>>,
     runtime: Mutex<ActiveRuntime>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    launch_logs: super::launcher::LaunchLogManager,
+    active_launches: super::launcher::ActiveLaunchTracker,
+    runtime_tasks: super::runtime::tasks::RuntimeTaskManager,
     state_tx: broadcast::Sender<PlaySessionSnapshot>,
     line_tx: broadcast::Sender<PlayLineEvent>,
     overlay_tx: broadcast::Sender<OverlayStateSnapshot>,
     engine_progress_tx: broadcast::Sender<EngineDownloadProgressEvent>,
+    launch_log_tx: broadcast::Sender<super::launcher::GameLaunchLogEvent>,
+    runtime_task_tx: broadcast::Sender<super::runtime::tasks::RuntimeTaskEvent>,
 }
 
 struct EngineCancelReset<'a>(&'a Mutex<Option<Arc<AtomicBool>>>, Arc<AtomicBool>);
@@ -395,6 +418,15 @@ impl PlayController {
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
         let (engine_progress_tx, _) = broadcast::channel(128);
+        let (launch_log_tx, _) = broadcast::channel(256);
+        let (runtime_task_tx, _) = broadcast::channel(256);
+
+        let launch_logs = super::launcher::LaunchLogManager::new();
+        let log_tx_clone = launch_log_tx.clone();
+        launch_logs.set_sink(Arc::new(move |ev| {
+            let _ = log_tx_clone.send(ev);
+        }));
+
         Self {
             inner: Arc::new(PlayInner {
                 app_data_dir,
@@ -407,12 +439,40 @@ impl PlayController {
                 replacements: Mutex::new(replacements),
                 runtime: Mutex::new(ActiveRuntime::default()),
                 engine_cancel: Mutex::new(None),
+                launch_logs,
+                active_launches: super::launcher::ActiveLaunchTracker::default(),
+                runtime_tasks: super::runtime::tasks::RuntimeTaskManager::new(),
                 state_tx,
                 line_tx,
                 overlay_tx,
                 engine_progress_tx,
+                launch_log_tx,
+                runtime_task_tx,
             }),
         }
+    }
+
+    pub fn app_data_dir(&self) -> &std::path::Path {
+        &self.inner.app_data_dir
+    }
+
+    pub fn profiles_snapshot(&self) -> BTreeMap<String, GameLaunchProfile> {
+        self.inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn runtime_tasks(&self) -> &super::runtime::tasks::RuntimeTaskManager {
+        &self.inner.runtime_tasks
+    }
+
+    pub fn runtime_event_sink(&self) -> super::runtime::tasks::RuntimeEventSink {
+        let tx = self.inner.runtime_task_tx.clone();
+        Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        })
     }
 
     pub fn subscribe_state(&self) -> broadcast::Receiver<PlaySessionSnapshot> {
@@ -429,6 +489,186 @@ impl PlayController {
 
     pub fn subscribe_engine_progress(&self) -> broadcast::Receiver<EngineDownloadProgressEvent> {
         self.inner.engine_progress_tx.subscribe()
+    }
+
+    pub fn subscribe_launch_logs(&self) -> broadcast::Receiver<super::launcher::GameLaunchLogEvent> {
+        self.inner.launch_log_tx.subscribe()
+    }
+
+    pub fn subscribe_runtime_tasks(
+        &self,
+    ) -> broadcast::Receiver<super::runtime::tasks::RuntimeTaskEvent> {
+        self.inner.runtime_task_tx.subscribe()
+    }
+
+    pub fn get_launch_logs(&self, work_uid: &str) -> Vec<super::launcher::LaunchLogEntry> {
+        self.inner.launch_logs.get(work_uid)
+    }
+
+    pub fn clear_launch_logs(&self, work_uid: &str) {
+        self.inner.launch_logs.clear(work_uid);
+    }
+
+    pub fn list_running_work_uids(&self) -> Vec<String> {
+        self.inner.active_launches.list_running_work_uids()
+    }
+
+    pub fn preview_launch_command(
+        &self,
+        work_uid: &str,
+    ) -> Result<super::launcher::LaunchCommandPreview, DbError> {
+        let profile = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(work_uid)
+            .cloned()
+            .ok_or_else(|| DbError::NotFound(format!("No launch profile for work '{work_uid}'")))?;
+        let runtime_settings = super::runtime::load_runtime_settings(&self.inner.app_data_dir);
+        let managed_prefix = profile.managed_prefix.as_deref().and_then(|name| {
+            super::runtime::prefixes::load_prefixes(&self.inner.app_data_dir)
+                .into_iter()
+                .find(|p| p.name == name)
+        });
+        let plan = super::launcher::build_launch_plan(
+            &profile,
+            managed_prefix.as_ref(),
+            &runtime_settings,
+            super::launcher::AvailableLaunchTools::detect(),
+        )
+        .map_err(DbError::Validation)?;
+        Ok(plan.to_preview())
+    }
+
+    pub async fn launch_game(
+        &self,
+        work_uid: &str,
+        auto_hook: bool,
+    ) -> Result<super::launcher::LaunchGameResult, DbError> {
+        let profile = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(work_uid)
+            .cloned()
+            .ok_or_else(|| DbError::NotFound(format!("No launch profile for work '{work_uid}'")))?;
+
+        let runtime_settings = super::runtime::load_runtime_settings(&self.inner.app_data_dir);
+        let managed_prefix = profile.managed_prefix.as_deref().and_then(|name| {
+            super::runtime::prefixes::load_prefixes(&self.inner.app_data_dir)
+                .into_iter()
+                .find(|p| p.name == name)
+        });
+        let plan = super::launcher::build_launch_plan(
+            &profile,
+            managed_prefix.as_ref(),
+            &runtime_settings,
+            super::launcher::AvailableLaunchTools::detect(),
+        )
+        .map_err(DbError::Validation)?;
+
+        let command_line = super::launcher::format_command_line(&plan.argv);
+        let warnings = plan.warnings.clone();
+        let prefix_path = plan.prefix_path.clone();
+
+        // Update last_played_at_ms
+        {
+            let mut profiles = self
+                .inner
+                .profiles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = profiles.get_mut(work_uid) {
+                p.last_played_at_ms = Some(chrono::Utc::now().timestamp_millis());
+                let _ = save_profiles(&self.inner.app_data_dir, &profiles);
+            }
+        }
+
+        let ctrl_for_exit = self.clone();
+        let uid_for_exit = work_uid.to_string();
+        let pid = super::launcher::spawn_game_process(
+            work_uid.to_string(),
+            &plan,
+            &profile.pre_launch_script,
+            profile.pre_launch_script_wait,
+            profile.exit_script.clone(),
+            self.inner.launch_logs.clone(),
+            self.inner.active_launches.clone(),
+            move || {
+                let ctrl = ctrl_for_exit.clone();
+                let uid = uid_for_exit.clone();
+                tokio::spawn(async move {
+                    let should_stop = {
+                        let rt = ctrl.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                        rt.work_uid.as_deref() == Some(uid.as_str())
+                    };
+                    if should_stop {
+                        let _ = ctrl.stop_hook_session().await;
+                    }
+                });
+            },
+        )
+        .await
+        .map_err(DbError::Validation)?;
+
+        let mut hooked_pid = None;
+        if auto_hook && profile.auto_attach {
+            let discovered = super::launcher::wait_for_hookable_pid(
+                pid,
+                &profile.exe_path,
+                prefix_path.as_deref(),
+                10_000,
+            )
+            .await
+            .or(if pid > 0 { Some(pid) } else { None });
+            if let Some(target_pid) = discovered {
+                let _ = self
+                    .start_hook_session(StartPlayHookInput {
+                        work_uid: Some(work_uid.to_string()),
+                        engine: Some(profile.preferred_engine),
+                        pid: Some(target_pid),
+                        bits: None,
+                        manual_hcode: profile.manual_hcode.clone(),
+                        agent_script_path: profile.agent_script_path.clone(),
+                        websocket_url: profile.websocket_url.clone(),
+                        codepage: Some(profile.codepage),
+                        revision_window_ms: Some(profile.revision_window_ms),
+                        capture_source_id: None,
+                        ocr_region_norm: profile.ocr_region_norm,
+                        ocr_binarize: Some(profile.ocr_binarize),
+                    })
+                    .await;
+                hooked_pid = Some(target_pid);
+            }
+        }
+
+        Ok(super::launcher::LaunchGameResult {
+            work_uid: work_uid.to_string(),
+            pid,
+            hooked_pid,
+            command_line,
+            warnings,
+        })
+    }
+
+    pub async fn stop_launched_game(&self, work_uid: &str) -> Result<bool, DbError> {
+        let Some(rec) = self.inner.active_launches.remove(work_uid) else {
+            return Ok(false);
+        };
+        let _ = super::launcher::stop_launched_process(rec.pid);
+        self.inner
+            .launch_logs
+            .push(work_uid, "system", format!("Sent stop signal to PID {}", rec.pid));
+        let should_stop = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.work_uid.as_deref() == Some(work_uid)
+        };
+        if should_stop {
+            let _ = self.stop_hook_session().await;
+        }
+        Ok(true)
     }
 
     pub fn cancel_engine_install(&self) -> bool {
@@ -475,10 +715,17 @@ impl PlayController {
             .db
             .read(|conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT uid, title, variant, subcategory, tracking_status, cover_blob_sha256, updated_at
-                     FROM works
-                     WHERE category = 'Playing' AND status = 'Active'
-                     ORDER BY updated_at DESC, title COLLATE NOCASE ASC",
+                    "SELECT w.uid, w.title, w.variant, w.subcategory, w.tracking_status,
+                            w.cover_blob_sha256, w.extra_data,
+                            EXISTS(
+                              SELECT 1 FROM work_tags wt
+                              JOIN tags t ON t.id = wt.tag_id
+                              WHERE wt.work_id = w.id
+                                AND LOWER(t.name) IN ('nsfw', '18+', 'r18', 'eroge', 'hentai', 'adult', 'sexual content')
+                            ) AS has_nsfw_tag
+                     FROM works w
+                     WHERE w.category = 'Playing' AND w.status = 'Active'
+                     ORDER BY w.updated_at DESC, w.title COLLATE NOCASE ASC",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok((
@@ -488,6 +735,8 @@ impl PlayController {
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
                         row.get::<_, Option<String>>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, bool>(7)?,
                     ))
                 })?;
                 let mut out = Vec::new();
@@ -507,33 +756,37 @@ impl PlayController {
 
         let mut shelf: Vec<PlayShelfGame> = works
             .into_iter()
-            .map(|(uid, title, variant, subcategory, tracking_status, cover)| {
-                let raw_profile = profiles.get(&uid).cloned();
-                let bound = raw_profile.as_ref().is_some_and(|p| {
-                    !p.exe_path.is_empty()
-                        || p.steam_app_id.is_some()
-                        || p.websocket_url.is_some()
-                });
-                let last_played_at_ms = raw_profile.as_ref().and_then(|p| p.last_played_at_ms);
-                let profile = raw_profile.map(|p| {
-                    if allow_lan {
-                        p.redacted_for_lan()
-                    } else {
-                        p
+            .map(
+                |(uid, title, variant, subcategory, tracking_status, cover, extra_data_json, has_nsfw_tag)| {
+                    let is_nsfw = has_nsfw_tag || extra_data_marks_nsfw(&extra_data_json);
+                    let raw_profile = profiles.get(&uid).cloned();
+                    let bound = raw_profile.as_ref().is_some_and(|p| {
+                        !p.exe_path.is_empty()
+                            || p.steam_app_id.is_some()
+                            || p.websocket_url.is_some()
+                    });
+                    let last_played_at_ms = raw_profile.as_ref().and_then(|p| p.last_played_at_ms);
+                    let profile = raw_profile.map(|p| {
+                        if allow_lan {
+                            p.redacted_for_lan()
+                        } else {
+                            p
+                        }
+                    });
+                    PlayShelfGame {
+                        work_uid: uid,
+                        title,
+                        variant,
+                        subcategory,
+                        tracking_status,
+                        cover_blob_sha256: cover,
+                        is_nsfw,
+                        profile,
+                        bound,
+                        last_played_at_ms,
                     }
-                });
-                PlayShelfGame {
-                    work_uid: uid,
-                    title,
-                    variant,
-                    subcategory,
-                    tracking_status,
-                    cover_blob_sha256: cover,
-                    profile,
-                    bound,
-                    last_played_at_ms,
-                }
-            })
+                },
+            )
             .collect();
 
         shelf.sort_by(|a, b| {
@@ -2259,6 +2512,7 @@ mod tests {
             locale_emulator: None,
             ocr_region_norm: None,
             ocr_binarize: None,
+            ..Default::default()
         })
         .await
         .unwrap();

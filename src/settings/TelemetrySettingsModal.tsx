@@ -57,6 +57,7 @@ import { KYARU_THEME_LIST } from "../theme/colorEngine";
 import { useTheme } from "../theme/ThemeContext";
 import { AnkiSettingsPanel } from "./AnkiSettingsPanel";
 import { BackupCsvPanel } from "./BackupCsvPanel";
+import { DesktopQolPanel } from "./DesktopQolPanel";
 import { JimakuSettingsPanel } from "./JimakuSettingsPanel";
 import { KyaruConnectPanel } from "./KyaruConnectPanel";
 import { MediaServersSettingsPanel } from "./MediaServersSettingsPanel";
@@ -823,6 +824,7 @@ export function TelemetrySettingsModal({
                   Open Logo Studio
                 </button>
               </div>
+              <DesktopQolPanel services={services} onSaved={onSaved} />
             </div>
           ) : activeTab === "anki" ? (
             <div className="flex-1 overflow-y-auto p-6">

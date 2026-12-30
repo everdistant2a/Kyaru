@@ -12,10 +12,14 @@ import {
 import type {
   AgentScriptEntry,
   AppServices,
+  EnvPreset,
   GameLauncherKind,
   HookEngineKind,
+  LaunchCommandPreview,
+  LaunchLogEntry,
   NormalizedRect,
   PlayShelfGame,
+  PrefixView,
 } from "../services/types";
 
 export interface GameBindModalProps {
@@ -63,6 +67,27 @@ function extractExeHint(exePath: string): string | undefined {
   return parts[parts.length - 1];
 }
 
+function recordToLines(rec?: Record<string, string>): string {
+  if (!rec) return "";
+  return Object.entries(rec)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function linesToRecord(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const k = trimmed.slice(0, eq).trim();
+    const v = trimmed.slice(eq + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
 export function GameBindModal({
   open,
   services,
@@ -79,8 +104,20 @@ export function GameBindModal({
   );
   const [exePath, setExePath] = useState("");
   const [launcherKind, setLauncherKind] = useState<GameLauncherKind>("wine");
+  const [managedPrefix, setManagedPrefix] = useState("");
   const [winePrefix, setWinePrefix] = useState("");
   const [steamAppId, setSteamAppId] = useState("");
+  const [preLaunchArgs, setPreLaunchArgs] = useState("");
+  const [envVarsText, setEnvVarsText] = useState("");
+  const [dllOverridesText, setDllOverridesText] = useState("");
+  const [gamescopeParams, setGamescopeParams] = useState("");
+  const [umuGameid, setUmuGameid] = useState("umu-default");
+  const [umuStore, setUmuStore] = useState("none");
+  const [disableNetwork, setDisableNetwork] = useState(false);
+  const [preLaunchScript, setPreLaunchScript] = useState("");
+  const [preLaunchScriptWait, setPreLaunchScriptWait] = useState(false);
+  const [exitScript, setExitScript] = useState("");
+
   const [preferredEngine, setPreferredEngine] = useState<HookEngineKind>("luna");
   const [agentScriptPath, setAgentScriptPath] = useState("");
   const [websocketUrl, setWebsocketUrl] = useState("");
@@ -94,6 +131,14 @@ export function GameBindModal({
   const [ocrWidth, setOcrWidth] = useState("0.90");
   const [ocrHeight, setOcrHeight] = useState("0.28");
 
+  const [managedPrefixes, setManagedPrefixes] = useState<PrefixView[]>([]);
+  const [envPresets, setEnvPresets] = useState<EnvPreset[]>([]);
+  const [cmdPreview, setCmdPreview] = useState<LaunchCommandPreview | null>(
+    null,
+  );
+  const [launchLogs, setLaunchLogs] = useState<LaunchLogEntry[]>([]);
+  const [showLaunchLogs, setShowLaunchLogs] = useState(false);
+
   const [scriptQuery, setScriptQuery] = useState("");
   const [scriptResults, setScriptResults] = useState<AgentScriptEntry[]>([]);
   const [searchingScripts, setSearchingScripts] = useState(false);
@@ -104,6 +149,15 @@ export function GameBindModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setCmdPreview(null);
+    setShowLaunchLogs(false);
+    void (services.listPlayPrefixes?.() ?? Promise.resolve([]))
+      .then(setManagedPrefixes)
+      .catch(() => {});
+    void (services.listPlayEnvPresets?.() ?? Promise.resolve([]))
+      .then(setEnvPresets)
+      .catch(() => {});
+
     if (initialGame) {
       const p = initialGame.profile;
       const region = p?.ocrRegionNorm ?? DEFAULT_OCR_REGION;
@@ -116,8 +170,19 @@ export function GameBindModal({
       );
       setExePath(p?.exePath ?? "");
       setLauncherKind(p?.launcherKind ?? "wine");
+      setManagedPrefix(p?.managedPrefix ?? "");
       setWinePrefix(p?.winePrefix ?? "");
       setSteamAppId(p?.steamAppId ?? "");
+      setPreLaunchArgs(p?.preLaunchArgs ?? "");
+      setEnvVarsText(recordToLines(p?.envVars));
+      setDllOverridesText(recordToLines(p?.dllOverrides));
+      setGamescopeParams(p?.gamescopeParams ?? "");
+      setUmuGameid(p?.umuGameid ?? "umu-default");
+      setUmuStore(p?.umuStore ?? "none");
+      setDisableNetwork(Boolean(p?.disableNetwork));
+      setPreLaunchScript(p?.preLaunchScript ?? "");
+      setPreLaunchScriptWait(Boolean(p?.preLaunchScriptWait));
+      setExitScript(p?.exitScript ?? "");
       setPreferredEngine(p?.preferredEngine ?? "luna");
       setAgentScriptPath(p?.agentScriptPath ?? "");
       setWebsocketUrl(p?.websocketUrl ?? "");
@@ -137,8 +202,19 @@ export function GameBindModal({
       setSubcategory("Visual Novel");
       setExePath("");
       setLauncherKind("wine");
+      setManagedPrefix("");
       setWinePrefix("");
       setSteamAppId("");
+      setPreLaunchArgs("");
+      setEnvVarsText("");
+      setDllOverridesText("");
+      setGamescopeParams("");
+      setUmuGameid("umu-default");
+      setUmuStore("none");
+      setDisableNetwork(false);
+      setPreLaunchScript("");
+      setPreLaunchScriptWait(false);
+      setExitScript("");
       setPreferredEngine("luna");
       setAgentScriptPath("");
       setWebsocketUrl("");
@@ -154,7 +230,7 @@ export function GameBindModal({
       setScriptQuery("");
     }
     setScriptResults([]);
-  }, [open, initialGame]);
+  }, [open, initialGame, services]);
 
   useEffect(() => {
     if (!open || saving) return;
@@ -276,8 +352,19 @@ export function GameBindModal({
         workUid: targetWorkUid,
         exePath: exePath.trim(),
         launcherKind,
+        managedPrefix: managedPrefix.trim() || null,
         winePrefix: winePrefix.trim() || null,
         steamAppId: steamAppId.trim() || null,
+        preLaunchArgs: preLaunchArgs.trim(),
+        envVars: linesToRecord(envVarsText),
+        dllOverrides: linesToRecord(dllOverridesText),
+        gamescopeParams: gamescopeParams.trim(),
+        umuGameid: umuGameid.trim() || "umu-default",
+        umuStore: umuStore.trim() || "none",
+        disableNetwork,
+        preLaunchScript: preLaunchScript.trim(),
+        preLaunchScriptWait,
+        exitScript: exitScript.trim(),
         preferredEngine,
         agentScriptPath: agentScriptPath.trim() || null,
         websocketUrl: websocketUrl.trim() || null,
@@ -787,6 +874,260 @@ export function GameBindModal({
                 className="h-4 w-4 shrink-0 accent-[var(--m3-primary)] cursor-pointer"
               />
             </label>
+
+            {services.kind !== "web" && (
+              <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3">
+                <div className="text-xs font-semibold text-[var(--m3-on-surface)]">
+                  Linux Launcher &amp; Environment
+                </div>
+
+                {managedPrefixes.length > 0 && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Managed Prefix (overrides manual Wine/Proton paths)
+                    </span>
+                    <select
+                      value={managedPrefix}
+                      onChange={(e) => setManagedPrefix(e.target.value)}
+                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-xs"
+                    >
+                      <option value="">None (use manual launcher settings)</option>
+                      {managedPrefixes.map((pfx) => (
+                        <option key={pfx.name} value={pfx.name}>
+                          {pfx.name} ({pfx.runnerType} · {pfx.arch})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Pre-Launch Args / Wrappers
+                    </span>
+                    <input
+                      type="text"
+                      value={preLaunchArgs}
+                      onChange={(e) => setPreLaunchArgs(e.target.value)}
+                      placeholder="gamemoderun mangohud"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Gamescope Params Override
+                    </span>
+                    <input
+                      type="text"
+                      value={gamescopeParams}
+                      onChange={(e) => setGamescopeParams(e.target.value)}
+                      placeholder="-W 1920 -H 1080 -f"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      UMU GameID
+                    </span>
+                    <input
+                      type="text"
+                      value={umuGameid}
+                      onChange={(e) => setUmuGameid(e.target.value)}
+                      placeholder="umu-default"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      UMU Store
+                    </span>
+                    <input
+                      type="text"
+                      value={umuStore}
+                      onChange={(e) => setUmuStore(e.target.value)}
+                      placeholder="none"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                </div>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={disableNetwork}
+                    onChange={(e) => setDisableNetwork(e.target.checked)}
+                  />
+                  Disable network access (<code>firejail --net=none</code>)
+                </label>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Environment Variables (one <code>KEY=VALUE</code> per line)
+                    </span>
+                    {envPresets.length > 0 && (
+                      <select
+                        aria-label="Add environment preset"
+                        defaultValue=""
+                        onChange={(e) => {
+                          const picked = envPresets.find(
+                            (p) => p.key === e.target.value,
+                          );
+                          if (!picked) return;
+                          const rec = linesToRecord(envVarsText);
+                          rec[picked.key] = picked.value;
+                          setEnvVarsText(recordToLines(rec));
+                          e.target.value = "";
+                        }}
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 py-0.5 text-[11px]"
+                      >
+                        <option value="">+ Add Preset…</option>
+                        {envPresets.map((p) => (
+                          <option key={p.key} value={p.key}>
+                            {p.key}={p.value}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={envVarsText}
+                    onChange={(e) => setEnvVarsText(e.target.value)}
+                    placeholder={"LANG=ja_JP.UTF-8\nTZ=Asia/Tokyo"}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2 font-mono text-xs"
+                  />
+                </div>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="text-[var(--m3-on-surface-variant)]">
+                    WINEDLLOVERRIDES (one <code>dll=n,b</code> per line)
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={dllOverridesText}
+                    onChange={(e) => setDllOverridesText(e.target.value)}
+                    placeholder={"quartz=n,b\nd3d9=n,b"}
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-2 font-mono text-xs"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Pre-Launch Script
+                    </span>
+                    <input
+                      type="text"
+                      value={preLaunchScript}
+                      onChange={(e) => setPreLaunchScript(e.target.value)}
+                      placeholder="/path/to/pre-launch.sh"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-[var(--m3-on-surface-variant)]">
+                      Exit Script
+                    </span>
+                    <input
+                      type="text"
+                      value={exitScript}
+                      onChange={(e) => setExitScript(e.target.value)}
+                      placeholder="/path/to/on-exit.sh"
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 font-mono text-xs"
+                    />
+                  </label>
+                </div>
+                {preLaunchScript.trim() && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={preLaunchScriptWait}
+                      onChange={(e) => setPreLaunchScriptWait(e.target.checked)}
+                    />
+                    Wait for pre-launch script to finish before starting game
+                  </label>
+                )}
+
+                {isEditing && initialGame && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void services
+                          .previewPlayLaunchCommand?.(initialGame.workUid)
+                          .then(setCmdPreview)
+                          .catch((err) =>
+                            setError(
+                              err instanceof Error ? err.message : String(err),
+                            ),
+                          );
+                      }}
+                      className="rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11px] font-medium hover:bg-[var(--m3-surface-high)]"
+                    >
+                      Preview Launch Command
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLaunchLogs((v) => !v);
+                        void services
+                          .getPlayLaunchLogs?.(initialGame.workUid)
+                          .then(setLaunchLogs)
+                          .catch(() => {});
+                      }}
+                      className="rounded-full border border-[var(--border-subtle)] px-3 py-1 text-[11px] font-medium hover:bg-[var(--m3-surface-high)]"
+                    >
+                      {showLaunchLogs ? "Hide Launch Logs" : "View Launch Logs"}
+                    </button>
+                  </div>
+                )}
+
+                {cmdPreview && (
+                  <div className="space-y-1 rounded-xl bg-black/30 p-2.5 font-mono text-[11px]">
+                    <div className="text-[var(--m3-on-surface)] break-all">
+                      {cmdPreview.commandLine}
+                    </div>
+                    {cmdPreview.warnings.map((w, idx) => (
+                      <div key={idx} className="text-amber-300">
+                        Warning: {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {showLaunchLogs && (
+                  <div className="space-y-1 rounded-xl bg-black/35 p-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-[var(--m3-on-surface-variant)]">
+                        Launch Logs ({launchLogs.length})
+                      </span>
+                      {initialGame && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void services
+                              .clearPlayLaunchLogs?.(initialGame.workUid)
+                              .then(() => setLaunchLogs([]));
+                          }}
+                          className="text-[var(--m3-primary)] hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <pre className="max-h-36 overflow-y-auto font-mono text-[10px] text-[var(--m3-on-surface-variant)]">
+                      {launchLogs.length === 0
+                        ? "No launch logs yet."
+                        : launchLogs
+                            .map((l) => `[${l.stream}] ${l.line}`)
+                            .join("\n")}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

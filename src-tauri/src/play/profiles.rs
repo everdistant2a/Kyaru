@@ -14,7 +14,7 @@ use crate::fs_utils::rename_with_retry;
 
 use super::capture::NormalizedRect;
 
-pub const PLAY_PROFILES_VERSION: u32 = 1;
+pub const PLAY_PROFILES_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +68,8 @@ pub struct GameLaunchProfile {
     #[serde(default)]
     pub launcher_kind: GameLauncherKind,
     #[serde(default)]
+    pub managed_prefix: Option<String>,
+    #[serde(default)]
     pub wine_prefix: Option<String>,
     #[serde(default)]
     pub proton_path: Option<String>,
@@ -75,6 +77,26 @@ pub struct GameLaunchProfile {
     pub steam_app_id: Option<String>,
     #[serde(default)]
     pub launch_args: Vec<String>,
+    #[serde(default)]
+    pub pre_launch_args: String,
+    #[serde(default)]
+    pub env_vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub dll_overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub gamescope_params: String,
+    #[serde(default = "default_umu_gameid")]
+    pub umu_gameid: String,
+    #[serde(default = "default_umu_store")]
+    pub umu_store: String,
+    #[serde(default)]
+    pub disable_network: bool,
+    #[serde(default)]
+    pub pre_launch_script: String,
+    #[serde(default)]
+    pub pre_launch_script_wait: bool,
+    #[serde(default)]
+    pub exit_script: String,
     #[serde(default)]
     pub preferred_engine: HookEngineKind,
     #[serde(default)]
@@ -117,6 +139,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_umu_gameid() -> String {
+    "umu-default".to_string()
+}
+
+fn default_umu_store() -> String {
+    "none".to_string()
+}
+
 impl GameLaunchProfile {
     pub fn new(work_uid: impl Into<String>) -> Self {
         Self {
@@ -124,10 +154,21 @@ impl GameLaunchProfile {
             exe_path: String::new(),
             working_dir: String::new(),
             launcher_kind: GameLauncherKind::Native,
+            managed_prefix: None,
             wine_prefix: None,
             proton_path: None,
             steam_app_id: None,
             launch_args: Vec::new(),
+            pre_launch_args: String::new(),
+            env_vars: BTreeMap::new(),
+            dll_overrides: BTreeMap::new(),
+            gamescope_params: String::new(),
+            umu_gameid: default_umu_gameid(),
+            umu_store: default_umu_store(),
+            disable_network: false,
+            pre_launch_script: String::new(),
+            pre_launch_script_wait: false,
+            exit_script: String::new(),
             preferred_engine: HookEngineKind::Luna,
             saved_hook_signature: None,
             manual_hcode: None,
@@ -146,13 +187,20 @@ impl GameLaunchProfile {
     }
 
     /// Returns a copy safe to expose over LAN (`allow_lan = true`), stripping
-    /// host filesystem paths while retaining non-sensitive engine preferences.
+    /// host filesystem paths, scripts, and sensitive environment variables
+    /// while retaining non-sensitive engine preferences.
     pub fn redacted_for_lan(&self) -> Self {
         let mut copy = self.clone();
         copy.exe_path.clear();
         copy.working_dir.clear();
+        copy.managed_prefix = None;
         copy.wine_prefix = None;
         copy.proton_path = None;
+        copy.pre_launch_args.clear();
+        copy.env_vars.clear();
+        copy.dll_overrides.clear();
+        copy.pre_launch_script.clear();
+        copy.exit_script.clear();
         copy.agent_script_path = copy.agent_script_path.as_deref().and_then(|p| {
             Path::new(p)
                 .file_name()
@@ -162,7 +210,7 @@ impl GameLaunchProfile {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveGameProfileInput {
     pub work_uid: String,
@@ -173,6 +221,8 @@ pub struct SaveGameProfileInput {
     #[serde(default)]
     pub launcher_kind: Option<GameLauncherKind>,
     #[serde(default)]
+    pub managed_prefix: Option<Option<String>>,
+    #[serde(default)]
     pub wine_prefix: Option<Option<String>>,
     #[serde(default)]
     pub proton_path: Option<Option<String>>,
@@ -180,6 +230,26 @@ pub struct SaveGameProfileInput {
     pub steam_app_id: Option<Option<String>>,
     #[serde(default)]
     pub launch_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub pre_launch_args: Option<String>,
+    #[serde(default)]
+    pub env_vars: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub dll_overrides: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub gamescope_params: Option<String>,
+    #[serde(default)]
+    pub umu_gameid: Option<String>,
+    #[serde(default)]
+    pub umu_store: Option<String>,
+    #[serde(default)]
+    pub disable_network: Option<bool>,
+    #[serde(default)]
+    pub pre_launch_script: Option<String>,
+    #[serde(default)]
+    pub pre_launch_script_wait: Option<bool>,
+    #[serde(default)]
+    pub exit_script: Option<String>,
     #[serde(default)]
     pub preferred_engine: Option<HookEngineKind>,
     #[serde(default)]
@@ -275,6 +345,9 @@ pub fn apply_profile_update(
     if let Some(v) = input.launcher_kind {
         profile.launcher_kind = v;
     }
+    if let Some(v) = input.managed_prefix {
+        profile.managed_prefix = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
     if let Some(v) = input.wine_prefix {
         profile.wine_prefix = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
@@ -286,6 +359,58 @@ pub fn apply_profile_update(
     }
     if let Some(v) = input.launch_args {
         profile.launch_args = v;
+    }
+    if let Some(v) = input.pre_launch_args {
+        profile.pre_launch_args = v.trim().to_string();
+    }
+    if let Some(v) = input.env_vars {
+        let mut cleaned = BTreeMap::new();
+        for (k, val) in v {
+            let trimmed = k.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().any(char::is_whitespace)
+                || trimmed.contains('=')
+                || trimmed.contains('\0')
+            {
+                return Err(DbError::Validation(format!(
+                    "Invalid environment variable key '{k}'"
+                )));
+            }
+            cleaned.insert(trimmed.to_string(), val);
+        }
+        profile.env_vars = cleaned;
+    }
+    if let Some(v) = input.dll_overrides {
+        let mut cleaned = BTreeMap::new();
+        for (dll, mode) in v {
+            let d = dll.trim();
+            let m = mode.trim();
+            if !d.is_empty() && !m.is_empty() {
+                cleaned.insert(d.to_string(), m.to_string());
+            }
+        }
+        profile.dll_overrides = cleaned;
+    }
+    if let Some(v) = input.gamescope_params {
+        profile.gamescope_params = v.trim().to_string();
+    }
+    if let Some(v) = input.umu_gameid {
+        profile.umu_gameid = v.trim().to_string();
+    }
+    if let Some(v) = input.umu_store {
+        profile.umu_store = v.trim().to_string();
+    }
+    if let Some(v) = input.disable_network {
+        profile.disable_network = v;
+    }
+    if let Some(v) = input.pre_launch_script {
+        profile.pre_launch_script = v.trim().to_string();
+    }
+    if let Some(v) = input.pre_launch_script_wait {
+        profile.pre_launch_script_wait = v;
+    }
+    if let Some(v) = input.exit_script {
+        profile.exit_script = v.trim().to_string();
     }
     if let Some(v) = input.preferred_engine {
         profile.preferred_engine = v;
@@ -338,6 +463,8 @@ pub struct PlayShelfGame {
     pub subcategory: String,
     pub tracking_status: String,
     pub cover_blob_sha256: Option<String>,
+    #[serde(default)]
+    pub is_nsfw: bool,
     pub profile: Option<GameLaunchProfile>,
     pub bound: bool,
     pub last_played_at_ms: Option<i64>,
@@ -351,6 +478,11 @@ mod tests {
     fn round_trips_profiles_and_redacts_host_paths_for_lan() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut map = BTreeMap::new();
+        let mut env_vars = BTreeMap::new();
+        env_vars.insert("LANG".into(), "ja_JP.UTF-8".into());
+        let mut dll_overrides = BTreeMap::new();
+        dll_overrides.insert("quartz".into(), "n,b".into());
+
         let updated = apply_profile_update(
             None,
             SaveGameProfileInput {
@@ -358,10 +490,21 @@ mod tests {
                 exe_path: Some("/mnt/games/SubaHibi/BGI.exe".into()),
                 working_dir: Some("/mnt/games/SubaHibi".into()),
                 launcher_kind: Some(GameLauncherKind::Proton),
+                managed_prefix: Some(Some("vn-jp-main".into())),
                 wine_prefix: Some(Some("/home/user/.steam/compatdata/1234/pfx".into())),
                 proton_path: Some(Some("/opt/proton/proton".into())),
                 steam_app_id: Some(Some("1234".into())),
                 launch_args: None,
+                pre_launch_args: Some("gamemoderun".into()),
+                env_vars: Some(env_vars),
+                dll_overrides: Some(dll_overrides),
+                gamescope_params: Some("-w 1920 -h 1080 -f".into()),
+                umu_gameid: Some("umu-1234".into()),
+                umu_store: Some("none".into()),
+                disable_network: Some(true),
+                pre_launch_script: Some("/home/user/scripts/pre.sh".into()),
+                pre_launch_script_wait: Some(true),
+                exit_script: Some("/home/user/scripts/post.sh".into()),
                 preferred_engine: Some(HookEngineKind::Luna),
                 saved_hook_signature: Some(Some(HookSignature::from_raw(
                     "HB0@1234",
@@ -387,6 +530,10 @@ mod tests {
         let reloaded = load_profiles(dir.path());
         let p = reloaded.get("work-vn-1").expect("saved profile");
         assert_eq!(p.exe_path, "/mnt/games/SubaHibi/BGI.exe");
+        assert_eq!(p.managed_prefix.as_deref(), Some("vn-jp-main"));
+        assert_eq!(p.env_vars.get("LANG").map(String::as_str), Some("ja_JP.UTF-8"));
+        assert_eq!(p.dll_overrides.get("quartz").map(String::as_str), Some("n,b"));
+        assert!(p.disable_network);
         assert_eq!(p.revision_window_ms, 180);
         assert!(p.ocr_binarize);
         assert!(p.ocr_region_norm.is_some());
@@ -398,9 +545,45 @@ mod tests {
         let lan = p.redacted_for_lan();
         assert!(lan.exe_path.is_empty());
         assert!(lan.working_dir.is_empty());
+        assert!(lan.managed_prefix.is_none());
         assert!(lan.wine_prefix.is_none());
         assert!(lan.proton_path.is_none());
+        assert!(lan.env_vars.is_empty());
+        assert!(lan.dll_overrides.is_empty());
+        assert!(lan.pre_launch_args.is_empty());
+        assert!(lan.pre_launch_script.is_empty());
+        assert!(lan.exit_script.is_empty());
         assert_eq!(lan.agent_script_path.as_deref(), Some("PC_Steam_Test.js"));
         assert_eq!(lan.preferred_engine, HookEngineKind::Luna);
+    }
+
+    #[test]
+    fn deserializes_v1_profile_json_with_defaults() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = profiles_file_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{
+              "version": 1,
+              "profiles": {
+                "work-legacy": {
+                  "workUid": "work-legacy",
+                  "exePath": "/games/old.exe",
+                  "launcherKind": "wine",
+                  "preferredEngine": "luna"
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let loaded = load_profiles(dir.path());
+        let p = loaded.get("work-legacy").expect("v1 profile loaded");
+        assert_eq!(p.exe_path, "/games/old.exe");
+        assert_eq!(p.umu_gameid, "umu-default");
+        assert_eq!(p.umu_store, "none");
+        assert!(p.env_vars.is_empty());
+        assert!(!p.disable_network);
     }
 }

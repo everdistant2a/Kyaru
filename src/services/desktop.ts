@@ -1403,6 +1403,138 @@ export function createDesktopServices(): AppServices {
     fallbackRemotePlayToTlsWs(reason) {
       return invoke("fallback_remote_play_to_tls_ws_cmd", { reason });
     },
+    getDesktopQolSettings() {
+      return invoke("get_desktop_qol_settings_cmd");
+    },
+    saveDesktopQolSettings(settings) {
+      return invoke("save_desktop_qol_settings_cmd", { settings });
+    },
+    setDiscordActivity(activity) {
+      return invoke("set_discord_activity_cmd", { activity });
+    },
+    previewPlayLaunchCommand(workUid) {
+      return invoke("preview_play_launch_command_cmd", { workUid });
+    },
+    launchPlayGame(workUid, autoHook) {
+      return invoke("launch_play_game_cmd", {
+        workUid,
+        autoHook: autoHook ?? true,
+      });
+    },
+    stopPlayLaunchedGame(workUid) {
+      return invoke("stop_play_launched_game_cmd", { workUid });
+    },
+    listPlayRunningGames() {
+      return invoke("list_play_running_games_cmd");
+    },
+    getPlayLaunchLogs(workUid) {
+      return invoke("get_play_launch_logs_cmd", { workUid });
+    },
+    clearPlayLaunchLogs(workUid) {
+      return invoke("clear_play_launch_logs_cmd", { workUid });
+    },
+    listPlayEnvPresets() {
+      return invoke("list_play_env_presets_cmd");
+    },
+    savePlayCustomEnvPreset(key, value, description, scope) {
+      return invoke("save_play_custom_env_preset_cmd", {
+        key,
+        value,
+        description,
+        scope,
+      });
+    },
+    deletePlayCustomEnvPreset(key) {
+      return invoke("delete_play_custom_env_preset_cmd", { key });
+    },
+    getPlaySystemDependencies() {
+      return invoke("get_play_system_dependencies_cmd");
+    },
+    getPlayRuntimeSettings() {
+      return invoke("get_play_runtime_settings_cmd");
+    },
+    getPlayResolvedRuntimePaths() {
+      return invoke("get_play_resolved_runtime_paths_cmd");
+    },
+    savePlayRuntimeSettings(settings) {
+      return invoke("save_play_runtime_settings_cmd", { settings });
+    },
+    listPlayInstalledRunners() {
+      return invoke("list_play_installed_runners_cmd");
+    },
+    fetchPlayRunnerReleases(source) {
+      return invoke("fetch_play_runner_releases_cmd", { source });
+    },
+    downloadPlayRunner(req) {
+      return invoke("download_play_runner_cmd", { req });
+    },
+    deletePlayRunner(runnerPath) {
+      return invoke("delete_play_runner_cmd", { runnerPath });
+    },
+    cancelPlayRuntimeTask(taskId) {
+      return invoke("cancel_play_runtime_task_cmd", { taskId });
+    },
+    getPlayCodecCatalog() {
+      return invoke("get_play_codec_catalog_cmd");
+    },
+    getPlayWinetrickPresets() {
+      return invoke("get_play_winetrick_presets_cmd");
+    },
+    listPlayPrefixes() {
+      return invoke("list_play_prefixes_cmd");
+    },
+    createPlayPrefix(req) {
+      return invoke("create_play_prefix_cmd", { req });
+    },
+    editPlayPrefix(req) {
+      return invoke("edit_play_prefix_cmd", { req });
+    },
+    renamePlayPrefix(oldName, newName) {
+      return invoke("rename_play_prefix_cmd", { oldName, newName });
+    },
+    deletePlayPrefix(name, deleteFiles) {
+      return invoke("delete_play_prefix_cmd", { name, deleteFiles });
+    },
+    runPlayPrefixUtility(prefixName, utility) {
+      return invoke("run_play_prefix_utility_cmd", { prefixName, utility });
+    },
+    openPlayPrefixTerminal(prefixName) {
+      return invoke("open_play_prefix_terminal_cmd", { prefixName });
+    },
+    subscribePlayLaunchLogs(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").GameLaunchLogEvent>(
+        "kyaru://play-launch-log",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayRuntimeTasks(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").RuntimeTaskEvent>(
+        "kyaru://play-runtime-task",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
     subscribePlaySession(cb) {
       let active = true;
       let unlisten: (() => void) | null = null;
