@@ -1384,6 +1384,27 @@ export function createDesktopServices(): AppServices {
     ingestPlayOcrObservation(lines) {
       return invoke("ingest_play_ocr_observation_cmd", { lines });
     },
+    getPlayOcrOverview() {
+      return invoke("get_play_ocr_overview_cmd");
+    },
+    savePlayOcrSettings(settings) {
+      return invoke("save_play_ocr_settings_cmd", { settings });
+    },
+    setPlaySourceCrop(sourceKey, crop) {
+      return invoke("set_play_source_crop_cmd", { sourceKey, crop });
+    },
+    scanPlayOcr(sourceId, force) {
+      return invoke("scan_play_ocr_cmd", {
+        sourceId,
+        force: force ?? false,
+      });
+    },
+    setPlayAutoOcr(enabled, sourceId) {
+      return invoke("set_play_auto_ocr_cmd", {
+        enabled,
+        sourceId: sourceId ?? null,
+      });
+    },
     getPlayOverlayState() {
       return invoke("get_play_overlay_state_cmd");
     },

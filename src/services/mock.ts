@@ -365,6 +365,23 @@ export function createMockServices(): AppServices {
       },
     ],
     [
+      "ocr_paddle",
+      {
+        id: "ocr_paddle",
+        name: "PaddleOCR (Local PP-OCR Japanese)",
+        license: "Apache-2.0",
+        installed: false,
+        source: "not_installed",
+        bundledAvailable: false,
+        version: null,
+        pinnedVersion: "v5-ja",
+        installDir: "/mock/texthook/ocr_paddle",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+    [
       "ocr_meiki",
       {
         id: "ocr_meiki",
@@ -382,6 +399,106 @@ export function createMockServices(): AppServices {
       },
     ],
   ]);
+  let mockOcrSettings: import("./types").OcrSettings = {
+    activeEngine: "google_lens",
+    autoOcrWatcher: "automatic",
+    adaptivePolling: true,
+    settleReadings: 2,
+    maxWaitMs: 4000,
+    minIntervalMs: 1200,
+    basePollMs: 500,
+    filterFurigana: true,
+    furiganaStrength: 3,
+    groupTextRegions: false,
+    binarize: false,
+    perSourceCrops: {},
+  };
+  let mockOcrAutoStatus: import("./types").OcrAutoStatus = {
+    enabled: false,
+    state: "idle",
+    sourceId: null,
+    watcherName: "Screen change detector (dHash)",
+    consecutiveErrors: 0,
+    lastScanMs: null,
+    lastError: null,
+    lastActivity: null,
+  };
+  const buildMockOcrOverview = (): import("./types").OcrOverviewSnapshot => {
+    const paddleInstalled = mockPlayEngines.get("ocr_paddle")?.installed ?? false;
+    const meikiInstalled = mockPlayEngines.get("ocr_meiki")?.installed ?? false;
+    const vocr6Installed = mockPlayEngines.get("ocr_vocr6")?.installed ?? false;
+    return {
+      engines: [
+        {
+          id: "google_lens",
+          name: "Google Lens",
+          description:
+            "Online image recognition with exact line positions, horizontal or vertical.",
+          bestFor:
+            "Accurate on game text, manga, and busy backgrounds (default, zero download).",
+          runsLocally: false,
+          installed: true,
+          downloadSizeLabel: "None (Online)",
+          packageId: null,
+          platformSupported: true,
+        },
+        {
+          id: "paddle_ocr",
+          name: "PaddleOCR",
+          description:
+            "Local PP-OCR Japanese detector & recognizer; also the preferred Auto OCR watcher.",
+          bestFor:
+            "Fast, accurate offline reading of game dialogue, menus, and vertical text.",
+          runsLocally: true,
+          installed: paddleInstalled,
+          downloadSizeLabel: "~30 MB",
+          packageId: "ocr_paddle",
+          platformSupported: true,
+        },
+        {
+          id: "meiki_ocr",
+          name: "MeikiOCR",
+          description:
+            "Small, fast Japanese video game text detector & recognizer.",
+          bestFor: "Japanese video game text boxes, RPG menus, and dialogue.",
+          runsLocally: true,
+          installed: meikiInstalled,
+          downloadSizeLabel: "~46 MB",
+          packageId: "ocr_meiki",
+          platformSupported: true,
+        },
+        {
+          id: "vocr6",
+          name: "VOCR6",
+          description:
+            "Lightweight horizontal Japanese recognizer built for visual novel text boxes.",
+          bestFor:
+            "Ultra-fast local scanning of clean horizontal visual novel dialogue.",
+          runsLocally: true,
+          installed: vocr6Installed,
+          downloadSizeLabel: "~3.6 MB",
+          packageId: "ocr_vocr6",
+          platformSupported: true,
+        },
+        {
+          id: "one_ocr",
+          name: "OneOCR",
+          description: "Windows Snipping Tool local OCR engine.",
+          bestFor: "Windows users who want built-in offline OCR with zero download.",
+          runsLocally: true,
+          installed: false,
+          downloadSizeLabel: "Windows Built-in",
+          packageId: null,
+          platformSupported: false,
+        },
+      ],
+      settings: {
+        ...mockOcrSettings,
+        perSourceCrops: { ...mockOcrSettings.perSourceCrops },
+      },
+      autoStatus: { ...mockOcrAutoStatus },
+    };
+  };
   let mockPlaySession: import("./types").PlaySessionSnapshot = {
     generation: 0,
     phase: "idle",
@@ -10778,6 +10895,77 @@ export function createMockServices(): AppServices {
       for (const cb of mockPlaySessionListeners) cb({ ...mockPlaySession });
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
       return line;
+    },
+    async getPlayOcrOverview() {
+      return buildMockOcrOverview();
+    },
+    async savePlayOcrSettings(settings) {
+      mockOcrSettings = {
+        ...settings,
+        perSourceCrops: { ...settings.perSourceCrops },
+      };
+      return buildMockOcrOverview();
+    },
+    async setPlaySourceCrop(sourceKey, crop) {
+      const nextCrops = { ...mockOcrSettings.perSourceCrops };
+      if (crop) {
+        nextCrops[sourceKey] = crop;
+      } else {
+        delete nextCrops[sourceKey];
+      }
+      mockOcrSettings = {
+        ...mockOcrSettings,
+        perSourceCrops: nextCrops,
+      };
+      return buildMockOcrOverview();
+    },
+    async scanPlayOcr(sourceId, force) {
+      const sampleText = force
+        ? "今日もいい天気だね。放課後に図書館へ行こう。"
+        : "放課後に図書館へ行こう。";
+      const line: import("./types").OcrLine = {
+        text: sampleText,
+        x: 64,
+        y: 520,
+        width: 960,
+        height: 44,
+        confidence: 0.96,
+      };
+      const emitted = await this.ingestPlayOcrObservation([line]);
+      mockOcrAutoStatus = {
+        ...mockOcrAutoStatus,
+        sourceId,
+        lastScanMs: Date.now(),
+        lastError: null,
+        lastActivity: `Scanned with ${mockOcrSettings.activeEngine}`,
+      };
+      return {
+        engine: mockOcrSettings.activeEngine,
+        lines: [line],
+        blocks: [
+          {
+            text: sampleText,
+            lines: [line],
+            bbox: [64, 520, 1024, 564],
+            area: 960 * 44,
+          },
+        ],
+        emittedLine: emitted,
+        cached: false,
+        elapsedMs: 42,
+      };
+    },
+    async setPlayAutoOcr(enabled, sourceId) {
+      mockOcrAutoStatus = {
+        ...mockOcrAutoStatus,
+        enabled,
+        state: enabled ? "watching" : "idle",
+        sourceId: enabled ? (sourceId ?? mockOcrAutoStatus.sourceId) : null,
+        consecutiveErrors: 0,
+        lastError: null,
+        lastActivity: enabled ? "Watching for text changes" : "Stopped",
+      };
+      return { ...mockOcrAutoStatus };
     },
     async getPlayOverlayState() {
       return { ...mockPlayOverlay };

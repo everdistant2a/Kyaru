@@ -18,6 +18,11 @@ pub struct TextReplacementRule {
     pub is_regex: bool,
     #[serde(default = "default_rule_enabled")]
     pub enabled: bool,
+    /// Optional built-in processor identifier from the Processing Pipeline
+    /// (e.g. `"remove_repeated_lines"`, `"remove_angle_brackets"`).
+    /// When `None`, runs as a standard plain-text or regex replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
 }
 
 fn default_rule_enabled() -> bool {
@@ -59,17 +64,149 @@ impl Default for TextCleaningOptions {
     }
 }
 
-/// Applies ordered user plain-text and regex replacement rules to a cleaned
-/// hook line (ignoring disabled or invalid regex rules safely).
+fn is_shift_jis_char(c: char) -> bool {
+    matches!(
+        c,
+        '\n'
+            | '\t'
+            | '\u{0020}'..='\u{007E}'
+            | '\u{00A2}'..='\u{00F7}'
+            | '\u{2010}'..='\u{266F}'
+            | '\u{3000}'..='\u{30FF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{FF01}'..='\u{FF60}'
+            | '\u{FF61}'..='\u{FF9F}'
+    )
+}
+
+fn collapse_repeated_substring_line(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    if n < 4 {
+        return line.to_string();
+    }
+    for unit_len in 1..=(n / 2) {
+        if n.is_multiple_of(unit_len) {
+            let unit = &chars[..unit_len];
+            if chars.chunks(unit_len).all(|chunk| chunk == unit) {
+                return unit.iter().collect();
+            }
+        }
+    }
+    line.to_string()
+}
+
+fn apply_builtin_processor(input: &str, kind: &str, param: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    match kind {
+        "remove_repeated_chars" => {
+            let undone = undo_repeated_characters(input, RepeatHandling::Auto);
+            if undone != input {
+                undone
+            } else {
+                // Also collapse arbitrary runs of 2+ identical characters (AAABBBBCCCC -> ABC)
+                let mut out = String::with_capacity(input.len());
+                let mut prev: Option<char> = None;
+                for ch in input.chars() {
+                    if prev != Some(ch) {
+                        out.push(ch);
+                        prev = Some(ch);
+                    }
+                }
+                out
+            }
+        }
+        "remove_repeated_lines" => {
+            let mut seen = Vec::<String>::new();
+            for raw in input.lines() {
+                let collapsed = collapse_repeated_substring_line(raw.trim());
+                if !collapsed.is_empty() && !seen.contains(&collapsed) {
+                    seen.push(collapsed);
+                }
+            }
+            seen.join("\n")
+        }
+        "remove_control_chars" => input
+            .chars()
+            .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
+            .collect(),
+        "target_language_filter" => input
+            .lines()
+            .filter(|line| line.chars().any(is_japanese_char))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "remove_non_shift_jis" => input.chars().filter(|&c| is_shift_jis_char(c)).collect(),
+        "remove_newlines" => input.replace(['\r', '\n'], ""),
+        "remove_numbers" => input
+            .chars()
+            .filter(|&c| !c.is_ascii_digit() && !('\u{FF10}'..='\u{FF19}').contains(&c))
+            .collect(),
+        "remove_english_letters" => input
+            .chars()
+            .filter(|&c| !c.is_ascii_alphabetic())
+            .collect(),
+        "remove_curly_braces" => regex::Regex::new(r"\{[^}]*\}")
+            .map(|re| re.replace_all(input, "").into_owned())
+            .unwrap_or_else(|_| input.to_string()),
+        "remove_angle_brackets" => regex::Regex::new(r"<[^>]*>")
+            .map(|re| re.replace_all(input, "").into_owned())
+            .unwrap_or_else(|_| input.to_string()),
+        "extract_jp_brackets" => {
+            let mut matches = Vec::new();
+            let mut rest = input;
+            while let Some(start) = rest.find('「') {
+                let after = &rest[start + '「'.len_utf8()..];
+                if let Some(end) = after.find('」') {
+                    let inner = after[..end].trim();
+                    if !inner.is_empty() {
+                        matches.push(inner.to_string());
+                    }
+                    rest = &after[end + '」'.len_utf8()..];
+                } else {
+                    break;
+                }
+            }
+            if matches.is_empty() {
+                input.to_string()
+            } else {
+                matches.join("\n")
+            }
+        }
+        "limit_lines" => {
+            let max_lines = param.trim().parse::<usize>().unwrap_or(1).max(1);
+            input
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .take(max_lines)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        "unicode_nfkc" => input.nfkc().collect(),
+        _ => input.to_string(),
+    }
+}
+
+/// Applies ordered user plain-text, regex, and built-in pipeline rules to a
+/// cleaned hook line (ignoring disabled or invalid regex rules safely).
 pub fn apply_text_replacements(input: &str, rules: &[TextReplacementRule]) -> String {
     let mut current = input.to_string();
     for rule in rules {
-        if !rule.enabled || rule.pattern.is_empty() {
+        if !rule.enabled {
+            continue;
+        }
+        if let Some(builtin) = rule.builtin.as_deref() {
+            current = apply_builtin_processor(&current, builtin, &rule.replacement);
+            continue;
+        }
+        if rule.pattern.is_empty() {
             continue;
         }
         if rule.is_regex {
             if let Ok(re) = regex::Regex::new(&rule.pattern) {
-                current = re.replace_all(&current, rule.replacement.as_str()).into_owned();
+                current = re
+                    .replace_all(&current, rule.replacement.as_str())
+                    .into_owned();
             }
         } else {
             current = current.replace(&rule.pattern, &rule.replacement);
@@ -431,5 +568,49 @@ mod tests {
         assert!(is_likely_noise_thread("TextOutA", "C:\\game\\vo_001.ogg", 1));
         assert!(is_likely_noise_thread("Timer", "12345", 20));
         assert!(!is_likely_noise_thread("Siglus", "「おはよう、今日もいい天気だね。」", 1));
+    }
+
+    #[test]
+    fn applies_prebuilt_processing_pipeline_rules() {
+        let mk = |builtin: &str, replacement: &str| TextReplacementRule {
+            id: builtin.into(),
+            pattern: String::new(),
+            replacement: replacement.into(),
+            is_regex: false,
+            enabled: true,
+            builtin: Some(builtin.into()),
+        };
+
+        assert_eq!(
+            apply_text_replacements("AAABBBBCCCC", &[mk("remove_repeated_chars", "")]),
+            "ABC"
+        );
+        assert_eq!(
+            apply_text_replacements("ABCDABCDABCD", &[mk("remove_repeated_lines", "")]),
+            "ABCD"
+        );
+        assert_eq!(
+            apply_text_replacements(
+                "{color=red}<ruby>漢字</ruby>123abc",
+                &[
+                    mk("remove_curly_braces", ""),
+                    mk("remove_angle_brackets", ""),
+                    mk("remove_numbers", ""),
+                    mk("remove_english_letters", ""),
+                ]
+            ),
+            "漢字"
+        );
+        assert_eq!(
+            apply_text_replacements(
+                "しろは「こんにちは」余計なテキスト",
+                &[mk("extract_jp_brackets", "")]
+            ),
+            "こんにちは"
+        );
+        assert_eq!(
+            apply_text_replacements("ＡＢＣ１２３", &[mk("unicode_nfkc", "")]),
+            "ABC123"
+        );
     }
 }

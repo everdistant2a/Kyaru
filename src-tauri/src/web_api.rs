@@ -1070,6 +1070,26 @@ pub fn build_router_with_connect(
                     .put(save_play_texthooker_settings_handler),
             )
             .route(
+                "/api/v1/play/ocr/overview",
+                get(get_play_ocr_overview_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/settings",
+                put(save_play_ocr_settings_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/crop",
+                put(set_play_source_crop_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/scan",
+                post(scan_play_ocr_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/auto",
+                post(set_play_auto_ocr_handler),
+            )
+            .route(
                 "/api/v1/play/session/auto-pick",
                 post(auto_pick_play_hook_thread_handler),
             )
@@ -5946,6 +5966,120 @@ async fn save_play_texthooker_settings_handler(
         Ok(saved) => (StatusCode::OK, Json(saved)).into_response(),
         Err(err) => ApiError(err).into_response(),
     }
+}
+
+async fn get_play_ocr_overview_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "OCR overview is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_ocr_overview())).into_response()
+}
+
+async fn save_play_ocr_settings_handler(
+    State(state): State<AppState>,
+    Json(settings): Json<crate::play::OcrSettings>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Saving OCR settings is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.save_ocr_settings(settings) {
+        Ok(overview) => (StatusCode::OK, Json(overview)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSourceCropBody {
+    source_key: String,
+    #[serde(default)]
+    crop: Option<crate::play::NormalizedRect>,
+}
+
+async fn set_play_source_crop_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetSourceCropBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Setting OCR crop is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.set_source_crop(&body.source_key, body.crop) {
+        Ok(overview) => (StatusCode::OK, Json(overview)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanOcrBody {
+    source_id: String,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn scan_play_ocr_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ScanOcrBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host OCR scanning is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.scan_ocr_once(&body.source_id, body.force).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAutoOcrBody {
+    enabled: bool,
+    #[serde(default)]
+    source_id: Option<String>,
+}
+
+async fn set_play_auto_ocr_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetAutoOcrBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Auto OCR is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(state.play.set_auto_ocr_enabled(body.enabled, body.source_id)),
+    )
+        .into_response()
 }
 
 async fn auto_pick_play_hook_thread_handler(

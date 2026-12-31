@@ -325,23 +325,17 @@ export function TexthookerSettingsModal({
     >
       <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]">
               <Settings className="h-4.5 w-4.5" />
             </div>
-            <div className="min-w-0">
-              <h2
-                id="texthooker-settings-modal-title"
-                className="truncate text-sm font-semibold text-[var(--m3-on-surface)]"
-              >
-                Text Hooker Settings
-              </h2>
-              <p className="text-xs text-[var(--m3-on-surface-variant)]">
-                Configure overlay appearance, hooking behavior, text cleaning, and
-                per-game overrides.
-              </p>
-            </div>
+            <h2
+              id="texthooker-settings-modal-title"
+              className="truncate text-sm font-semibold text-[var(--m3-on-surface)]"
+            >
+              Text Hooker Settings
+            </h2>
           </div>
 
           <button
@@ -468,18 +462,10 @@ export function TexthookerSettingsModal({
 
                 {/* Custom Hook Process */}
                 <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-[var(--m3-on-surface)]">
-                        Custom hook process
-                      </div>
-                      <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                        Override which process LunaHook attaches to when this
-                        window is wrapped (e.g. Gamescope, ShaderGlass).
-                      </p>
-                    </div>
+                  <div className="font-semibold text-[var(--m3-on-surface)]">
+                    Custom hook process
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <span className="rounded-lg bg-[var(--m3-surface)] px-2.5 py-1 font-mono text-[11px] text-[var(--m3-on-surface)]">
                       {selectedGame.customHookProcess ?? "Automatic (default)"}
                     </span>
@@ -512,10 +498,7 @@ export function TexthookerSettingsModal({
                   <div className="font-semibold text-[var(--m3-on-surface)]">
                     Dialogue thread
                   </div>
-                  <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                    Remembered LunaHook thread key for this game.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <span className="truncate rounded-lg bg-[var(--m3-surface)] px-2.5 py-1 font-mono text-[11px] text-[var(--m3-on-surface)]">
                       {selectedGame.rememberedThreadKey ??
                         "Automatic (not pinned)"}
@@ -533,15 +516,8 @@ export function TexthookerSettingsModal({
 
                 {/* Persistent Hook Codes */}
                 <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3.5">
-                  <div>
-                    <div className="font-semibold text-[var(--m3-on-surface)]">
-                      Hook codes
-                    </div>
-                    <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                      Persistent LunaHook H-codes (e.g.{" "}
-                      <span className="font-mono">HS-4@1234:game.exe</span>)
-                      applied automatically.
-                    </p>
+                  <div className="font-semibold text-[var(--m3-on-surface)]">
+                    Hook codes
                   </div>
 
                   <form
@@ -598,13 +574,8 @@ export function TexthookerSettingsModal({
 
                 {/* Replacements */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3.5">
-                  <div>
-                    <div className="font-semibold text-[var(--m3-on-surface)]">
-                      Replacements
-                    </div>
-                    <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                      Edit text cleanup and regex replacement rules.
-                    </p>
+                  <div className="font-semibold text-[var(--m3-on-surface)]">
+                    Replacements
                   </div>
                   <button
                     type="button"
@@ -612,7 +583,7 @@ export function TexthookerSettingsModal({
                     className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
                   >
                     <Replace className="h-3.5 w-3.5" />
-                    <span>Replacements</span>
+                    <span>Edit…</span>
                   </button>
                 </div>
               </div>
@@ -670,35 +641,27 @@ export function TexthookerSettingsModal({
                       </select>
                     </label>
 
-                    <div className="space-y-1">
-                      <label className="flex items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
-                          <span>Auto align</span>
-                          {isTransparent && (
-                            <Eye
-                              aria-label="Locked on for transparent card"
-                              className="h-3.5 w-3.5 text-[var(--m3-primary)]"
-                            />
-                          )}
-                        </span>
-                        <input
-                          type="checkbox"
-                          aria-label="Auto align"
-                          checked={effectiveAutoAlign}
-                          disabled={isTransparent}
-                          onChange={(e) =>
-                            updateDefaults({ autoAlign: e.target.checked })
-                          }
-                          className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
-                        />
-                      </label>
-                      {isTransparent && (
-                        <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Transparent card always aligns over the game&apos;s
-                          own text so you can look up words directly on screen.
-                        </p>
-                      )}
-                    </div>
+                    <label className="flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
+                        <span>Auto align</span>
+                        {isTransparent && (
+                          <Eye
+                            aria-label="Locked on for transparent card"
+                            className="h-3.5 w-3.5 text-[var(--m3-primary)]"
+                          />
+                        )}
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label="Auto align"
+                        checked={effectiveAutoAlign}
+                        disabled={isTransparent}
+                        onChange={(e) =>
+                          updateDefaults({ autoAlign: e.target.checked })
+                        }
+                        className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
+                      />
+                    </label>
 
                     {showTextSize && (
                       <label className="flex items-center justify-between gap-3">
@@ -762,14 +725,9 @@ export function TexthookerSettingsModal({
 
                   <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4">
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Hook automatically
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Automatically re-hook remembered games when selected.
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Hook automatically
+                      </span>
                       <input
                         type="checkbox"
                         aria-label="Hook automatically"
@@ -784,14 +742,9 @@ export function TexthookerSettingsModal({
                     </label>
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Agent scripts
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Prefer matching Frida Agent scripts when available.
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Agent scripts
+                      </span>
                       <input
                         type="checkbox"
                         aria-label="Agent scripts"
@@ -804,14 +757,9 @@ export function TexthookerSettingsModal({
                     </label>
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Custom scripts
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Include user-placed custom Agent scripts during matching.
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Custom scripts
+                      </span>
                       <input
                         type="checkbox"
                         aria-label="Custom scripts"
@@ -833,14 +781,9 @@ export function TexthookerSettingsModal({
 
                   <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4">
                     <label className="flex items-center justify-between gap-3">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Line delay
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Wait time to merge character-by-character bursts.
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Line delay
+                      </span>
                       <div className="flex w-52 items-center gap-2.5">
                         <input
                           type="range"
@@ -903,14 +846,9 @@ export function TexthookerSettingsModal({
                     </label>
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Join split lines
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Combine row-at-a-time engines like SiglusEngine.
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Join split lines
+                      </span>
                       <input
                         type="checkbox"
                         aria-label="Join split lines"
@@ -923,14 +861,9 @@ export function TexthookerSettingsModal({
                     </label>
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
-                      <div>
-                        <div className="font-medium text-[var(--m3-on-surface)]">
-                          Remove script codes
-                        </div>
-                        <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                          Strip markup like chr01chr02 or \c[1].
-                        </div>
-                      </div>
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Remove script codes
+                      </span>
                       <input
                         type="checkbox"
                         aria-label="Remove script codes"
@@ -943,6 +876,23 @@ export function TexthookerSettingsModal({
                         className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer"
                       />
                     </label>
+
+                    <div
+                      data-processing-pipeline-row="true"
+                      className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3"
+                    >
+                      <span className="font-medium text-[var(--m3-on-surface)]">
+                        Processing Pipeline
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowReplacementsModal(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                      >
+                        <Replace className="h-3.5 w-3.5" />
+                        <span>Edit…</span>
+                      </button>
+                    </div>
                   </div>
                 </section>
               </div>
@@ -999,6 +949,17 @@ export function TexthookerSettingsModal({
       <ReplacementsModal
         open={showReplacementsModal}
         services={services}
+        initialRules={selectedGame ? selectedGame.replacements : undefined}
+        onSaveOverride={
+          selectedGame
+            ? (rules) => {
+                updatePerGame(selectedGame.appKey, (entry) => ({
+                  ...entry,
+                  replacements: rules,
+                }));
+              }
+            : undefined
+        }
         onClose={() => setShowReplacementsModal(false)}
       />
     </div>

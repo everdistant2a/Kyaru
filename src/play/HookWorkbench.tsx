@@ -26,8 +26,6 @@ import {
   Play,
   Plug,
   RefreshCw,
-  Replace,
-  RotateCcw,
   ScanText,
   Search,
   Send,
@@ -51,6 +49,7 @@ import type {
   LineSnapshotEntry,
   MinePlayLineResult,
   NormalizedRect,
+  OcrOverviewSnapshot,
   OverlayStateSnapshot,
   PerGameTexthookerSettings,
   PlayLineEvent,
@@ -62,11 +61,12 @@ import type {
   TexthookerDefaults,
   TexthookerSettingsSnapshot,
 } from "../services/types";
-import { CapturePreviewPanel } from "./CapturePreviewPanel";
 import { HookControls } from "./HookControls";
 import { HookProcessDialog } from "./HookProcessDialog";
+import { OcrCropModal } from "./OcrCropModal";
+import { OcrModelMenu } from "./OcrModelMenu";
+import { OcrSettingsModal } from "./OcrSettingsModal";
 import { PlayOverlayView } from "./PlayOverlayView";
-import { ReplacementsModal } from "./ReplacementsModal";
 import { SourcePickerModal } from "./SourcePickerModal";
 import { TexthookerSettingsModal } from "./TexthookerSettingsModal";
 
@@ -240,7 +240,14 @@ export function HookWorkbench({
     snapshot.ocrBinarize ?? boundGame?.profile?.ocrBinarize ?? false,
   );
 
-  const [cropOpen, setCropOpen] = useState(false);
+  const [ocrOverview, setOcrOverview] = useState<OcrOverviewSnapshot | null>(
+    null,
+  );
+  const [showOcrCropModal, setShowOcrCropModal] = useState(false);
+  const [showOcrSettingsModal, setShowOcrSettingsModal] = useState(false);
+  const [scanningOcr, setScanningOcr] = useState(false);
+  const [togglingAutoOcr, setTogglingAutoOcr] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [showSourcePickerModal, setShowSourcePickerModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -248,7 +255,6 @@ export function HookWorkbench({
     string | null
   >(null);
   const [showProcessDialog, setShowProcessDialog] = useState(false);
-  const [showReplacementsModal, setShowReplacementsModal] = useState(false);
 
   const [texthookerSettings, setTexthookerSettings] =
     useState<TexthookerSettingsSnapshot>({
@@ -278,6 +284,13 @@ export function HookWorkbench({
     "start" | "stop" | "thread" | "autopick" | "hcode" | "ingest" | null
   >(null);
   const [overlayBusy, setOverlayBusy] = useState(false);
+  const [overlayOptionsOpen, setOverlayOptionsOpen] = useState<boolean>(
+    () =>
+      (snapshot.engine ? engineToTextMode(snapshot.engine) : "ocr") === "hook",
+  );
+  useEffect(() => {
+    setOverlayOptionsOpen(textMode === "hook");
+  }, [textMode]);
   const [miningBusy, setMiningBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -328,6 +341,16 @@ export function HookWorkbench({
       })
       .catch(() => {});
 
+    void services
+      .getPlayOcrOverview()
+      .then((overview) => {
+        if (active) {
+          setOcrOverview(overview);
+          setOcrBinarize(overview.settings.binarize);
+        }
+      })
+      .catch(() => {});
+
     const unsubOverlay = services.subscribePlayOverlay?.((snap) => {
       if (active) setOverlay(snap);
     });
@@ -337,6 +360,23 @@ export function HookWorkbench({
       unsubOverlay?.();
     };
   }, [services]);
+
+  useEffect(() => {
+    if (!ocrOverview?.autoStatus.enabled) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      void services
+        .getPlayOcrOverview()
+        .then((fresh) => {
+          if (active) setOcrOverview(fresh);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [ocrOverview?.autoStatus.enabled, services]);
 
   // If session already has a captureSourceId on mount, fetch capture sources so selectedSource resolves immediately
   useEffect(() => {
@@ -505,6 +545,19 @@ export function HookWorkbench({
     [selectedSource],
   );
 
+  const sourceKey = useMemo(
+    () => (selectedSource ? selectedSource.appName || selectedSource.id : null),
+    [selectedSource],
+  );
+
+  const activeCrop = useMemo(
+    () =>
+      sourceKey ? (ocrOverview?.settings.perSourceCrops[sourceKey] ?? null) : null,
+    [ocrOverview, sourceKey],
+  );
+
+  const autoStatus = ocrOverview?.autoStatus ?? null;
+
   const saveTexthookerSnapshot = useCallback(
     async (next: TexthookerSettingsSnapshot) => {
       setTexthookerSettings(next);
@@ -665,7 +718,7 @@ export function HookWorkbench({
       setSelectedCaptureSourceId(source.id);
       setThumbFailed(false);
       setThumbSeq((n) => n + 1);
-      setCropOpen(false);
+      setOcrError(null);
       if (target) {
         setHookTargets((prev) => ({ ...prev, [source.id]: target }));
       }
@@ -730,7 +783,8 @@ export function HookWorkbench({
 
   const handleClearSource = async () => {
     setSelectedCaptureSourceId("");
-    setCropOpen(false);
+    setShowOcrCropModal(false);
+    setOcrError(null);
     setError(null);
     if (isSessionActive && busyAction === null) {
       setBusyAction("stop");
@@ -1027,6 +1081,143 @@ export function HookWorkbench({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleMineLine, overlay?.visible]);
 
+  const handleScanOcr = useCallback(async () => {
+    if (!selectedSource || scanningOcr) return;
+    setScanningOcr(true);
+    setOcrError(null);
+    try {
+      const force = Boolean(ocrOverview?.autoStatus.enabled);
+      const result = await services.scanPlayOcr(selectedSource.id, force);
+      if (!mountedRef.current) return;
+      if (result.emittedLine) {
+        onLineIngested?.(result.emittedLine);
+      }
+      const [freshOverview, freshSession] = await Promise.all([
+        services.getPlayOcrOverview().catch(() => null),
+        services.getPlaySessionSnapshot().catch(() => null),
+      ]);
+      if (!mountedRef.current) return;
+      if (freshOverview) setOcrOverview(freshOverview);
+      if (freshSession) onSnapshotChange(freshSession);
+    } catch (err) {
+      if (mountedRef.current) {
+        setOcrError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setScanningOcr(false);
+      }
+    }
+  }, [
+    ocrOverview?.autoStatus.enabled,
+    onLineIngested,
+    onSnapshotChange,
+    scanningOcr,
+    selectedSource,
+    services,
+  ]);
+
+  const handleToggleAutoOcr = useCallback(async () => {
+    if (!selectedSource || togglingAutoOcr) return;
+    setTogglingAutoOcr(true);
+    setOcrError(null);
+    try {
+      const nextEnabled = !ocrOverview?.autoStatus.enabled;
+      const nextStatus = await services.setPlayAutoOcr(
+        nextEnabled,
+        selectedSource.id,
+      );
+      if (!mountedRef.current) return;
+      setOcrOverview((prev) =>
+        prev ? { ...prev, autoStatus: nextStatus } : prev,
+      );
+      const fresh = await services.getPlayOcrOverview().catch(() => null);
+      if (mountedRef.current && fresh) {
+        setOcrOverview(fresh);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setOcrError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setTogglingAutoOcr(false);
+      }
+    }
+  }, [
+    ocrOverview?.autoStatus.enabled,
+    selectedSource,
+    services,
+    togglingAutoOcr,
+  ]);
+
+  const handleApplyCrop = useCallback(
+    async (crop: NormalizedRect | null, nextBinarize: boolean) => {
+      if (!sourceKey) return;
+      setOcrError(null);
+      let nextOverview = await services.setPlaySourceCrop(sourceKey, crop);
+      if (nextOverview.settings.binarize !== nextBinarize) {
+        nextOverview = await services.savePlayOcrSettings({
+          ...nextOverview.settings,
+          binarize: nextBinarize,
+        });
+      }
+      if (!mountedRef.current) return;
+      setOcrOverview(nextOverview);
+      setOcrRegionNorm(crop ?? DEFAULT_OCR_REGION);
+      setOcrBinarize(nextBinarize);
+      setThumbSeq((n) => n + 1);
+      const meta = await services
+        .getPlayCapturePreviewMeta()
+        .catch(() => null);
+      if (mountedRef.current && meta) {
+        setCapturePreviewMeta(meta);
+      }
+    },
+    [services, sourceKey],
+  );
+
+  const handleClearCrop = useCallback(async () => {
+    if (!sourceKey) return;
+    setOcrError(null);
+    try {
+      const nextOverview = await services.setPlaySourceCrop(sourceKey, null);
+      if (!mountedRef.current) return;
+      setOcrOverview(nextOverview);
+      setOcrRegionNorm(DEFAULT_OCR_REGION);
+    } catch (err) {
+      if (mountedRef.current) {
+        setOcrError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }, [services, sourceKey]);
+
+  // Global Shift+F8 shortcut to trigger OCR Scan / Force rescan
+  useEffect(() => {
+    if (showOcrCropModal || showOcrSettingsModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+      if (
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key === "F8"
+      ) {
+        if (!selectedSource) return;
+        event.preventDefault();
+        void handleScanOcr();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleScanOcr, selectedSource, showOcrCropModal, showOcrSettingsModal]);
+
   const updateDefaultsAndOverlay = useCallback(
     async (patch: Partial<TexthookerDefaults>) => {
       const nextDefaults: TexthookerDefaults = {
@@ -1122,14 +1313,9 @@ export function HookWorkbench({
               <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]">
                 <AppWindow className="h-5 w-5" />
               </div>
-              <div className="space-y-1">
-                <p className="text-xs font-semibold text-[var(--m3-on-surface)]">
-                  No capture source selected
-                </p>
-                <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                  Pick a game window or display to read dialogue.
-                </p>
-              </div>
+              <p className="text-xs font-semibold text-[var(--m3-on-surface)]">
+                No capture source selected
+              </p>
               <button
                 type="button"
                 onClick={() => setShowSourcePickerModal(true)}
@@ -1144,7 +1330,7 @@ export function HookWorkbench({
             </div>
           ) : (
             <div className="space-y-3 p-3">
-              {/* 16:9 Window Thumbnail + Subtle Overlay Actions */}
+              {/* 16:9 Window Thumbnail + Active Crop Highlight Overlay */}
               <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-high)]">
                 {sourceThumbnailUrl && !thumbFailed ? (
                   <img
@@ -1164,21 +1350,62 @@ export function HookWorkbench({
                   </div>
                 )}
 
-                <div className="absolute right-2 top-2 flex items-center gap-1">
-                  <button
-                    type="button"
-                    aria-pressed={cropOpen}
-                    onClick={() => setCropOpen((v) => !v)}
-                    className={`inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10px] font-semibold backdrop-blur-sm transition cursor-pointer ${
-                      cropOpen
-                        ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
-                        : "bg-black/70 text-white hover:bg-black/85"
-                    }`}
+                {activeCrop && (
+                  <div
+                    data-source-crop-highlight="true"
+                    className="pointer-events-none absolute inset-0"
                   >
-                    <Crop className="h-3 w-3" />
-                    <span>Crop</span>
-                  </button>
-                </div>
+                    <div
+                      style={{
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: `${activeCrop.y * 100}%`,
+                        backgroundColor: "rgba(0, 0, 0, 0.55)",
+                      }}
+                      className="absolute"
+                    />
+                    <div
+                      style={{
+                        top: `${(activeCrop.y + activeCrop.height) * 100}%`,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        backgroundColor: "rgba(0, 0, 0, 0.55)",
+                      }}
+                      className="absolute"
+                    />
+                    <div
+                      style={{
+                        top: `${activeCrop.y * 100}%`,
+                        left: 0,
+                        width: `${activeCrop.x * 100}%`,
+                        height: `${activeCrop.height * 100}%`,
+                        backgroundColor: "rgba(0, 0, 0, 0.55)",
+                      }}
+                      className="absolute"
+                    />
+                    <div
+                      style={{
+                        top: `${activeCrop.y * 100}%`,
+                        left: `${(activeCrop.x + activeCrop.width) * 100}%`,
+                        right: 0,
+                        height: `${activeCrop.height * 100}%`,
+                        backgroundColor: "rgba(0, 0, 0, 0.55)",
+                      }}
+                      className="absolute"
+                    />
+                    <div
+                      style={{
+                        left: `${activeCrop.x * 100}%`,
+                        top: `${activeCrop.y * 100}%`,
+                        width: `${activeCrop.width * 100}%`,
+                        height: `${activeCrop.height * 100}%`,
+                      }}
+                      className="absolute border-2 border-[var(--m3-primary)]"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Window Title, App & Change/Clear Actions */}
@@ -1217,6 +1444,7 @@ export function HookWorkbench({
                   </button>
                   <button
                     type="button"
+                    aria-label="Clear source"
                     onClick={() => void handleClearSource()}
                     className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-[11px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
                   >
@@ -1225,19 +1453,6 @@ export function HookWorkbench({
                   </button>
                 </div>
               </div>
-
-              {/* Inline CapturePreviewPanel when Crop toggled */}
-              {cropOpen && (
-                <CapturePreviewPanel
-                  services={services}
-                  source={selectedSource}
-                  ocrRegionNorm={ocrRegionNorm}
-                  ocrBinarize={ocrBinarize}
-                  disabled={isSessionActive && effectiveEngine === "ocr"}
-                  onChangeOcrRegionNorm={setOcrRegionNorm}
-                  onChangeOcrBinarize={setOcrBinarize}
-                />
-              )}
 
               {/* Text Selector Row */}
               <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
@@ -1313,11 +1528,6 @@ export function HookWorkbench({
                     <div className="font-semibold text-amber-200">
                       This window can&apos;t be hooked
                     </div>
-                    {selectedTarget?.reason && (
-                      <p className="text-[10px] text-amber-200/85">
-                        {selectedTarget.reason}
-                      </p>
-                    )}
                     <button
                       type="button"
                       onClick={() => setShowProcessDialog(true)}
@@ -1329,62 +1539,195 @@ export function HookWorkbench({
                   </div>
                 )}
 
-                {/* Sub-row & Single-line Hooked Text Menu when Hook is active */}
+                {/* Single-line Hooked Text Menu when Hook is active */}
                 {textMode === "hook" && (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowProcessDialog(true)}
-                        className="inline-flex h-6.5 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[10px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                      >
-                        <Cpu className="h-3 w-3" />
-                        <span>Choose process…</span>
-                      </button>
-
-                      {selectedTarget?.via && !selectedTarget.via.auto && (
-                        <button
-                          type="button"
-                          onClick={() => void handleResetCustomProcess()}
-                          className="inline-flex h-6.5 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[10px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          <span>Reset process</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSettingsModalInitialKey(selectedAppKey);
-                          setShowSettingsModal(true);
-                        }}
-                        className="inline-flex h-6.5 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[10px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
-                      >
-                        <Settings className="h-2.5 w-2.5" />
-                        <span>Settings…</span>
-                      </button>
-                    </div>
-
-                    <HookControls
-                      session={snapshot}
-                      selectedTarget={selectedTarget}
-                      busy={busyAction !== null}
-                      showAllThreads={showLikelyNoise}
-                      onToggleShowAllThreads={setShowLikelyNoise}
-                      onSelectThread={(threadKey) =>
-                        void handleSelectThreadOptional(threadKey)
-                      }
-                      onSwitchEngine={(nextEngine) =>
-                        void handleSwitchEngine(nextEngine)
-                      }
-                    />
-                  </div>
+                  <HookControls
+                    session={snapshot}
+                    selectedTarget={selectedTarget}
+                    busy={busyAction !== null}
+                    showAllThreads={showLikelyNoise}
+                    onToggleShowAllThreads={setShowLikelyNoise}
+                    onSelectThread={(threadKey) =>
+                      void handleSelectThreadOptional(threadKey)
+                    }
+                    onSwitchEngine={(nextEngine) =>
+                      void handleSwitchEngine(nextEngine)
+                    }
+                    hasCustomProcess={Boolean(
+                      selectedTarget?.via && !selectedTarget.via.auto,
+                    )}
+                    onChooseProcess={() => setShowProcessDialog(true)}
+                    onResetProcess={() => void handleResetCustomProcess()}
+                    onOpenHookSettings={() => {
+                      setSettingsModalInitialKey(selectedAppKey);
+                      setShowSettingsModal(true);
+                    }}
+                  />
                 )}
               </div>
             </div>
           )}
         </div>
+
+        {/* 1b. OCR Controls (OCR mode only) */}
+        {textMode === "ocr" && (
+          <div
+            aria-label="OCR Controls"
+            className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3.5 text-xs"
+          >
+            {/* Dedicated Crop area row */}
+            <div data-crop-area-row="true" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[var(--m3-on-surface-variant)]">
+                  Crop area
+                </span>
+                <span
+                  data-crop-area-summary="true"
+                  className="font-mono text-[11px] text-[var(--m3-on-surface)]"
+                >
+                  {activeCrop
+                    ? `Custom crop · ${Math.round(activeCrop.width * 100)}% × ${Math.round(activeCrop.height * 100)}%`
+                    : "Full window"}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!selectedSource}
+                  onClick={() => setShowOcrCropModal(true)}
+                  className="inline-flex h-7.5 flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-[11px] font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <Crop className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                  <span>Set OCR crop area…</span>
+                </button>
+
+                {activeCrop && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearCrop()}
+                    className="inline-flex h-7.5 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 text-[11px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* OCR Action & Model Section */}
+            <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!selectedSource || scanningOcr}
+                  onClick={() => void handleScanOcr()}
+                  className="inline-flex h-9 flex-1 items-center justify-between gap-2 rounded-full bg-[var(--m3-primary)] px-3.5 text-xs font-semibold text-[var(--m3-on-primary)] shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {scanningOcr ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ScanText className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {autoStatus?.enabled ? "Force rescan" : "Scan"}
+                    </span>
+                  </span>
+                  <kbd className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[10px] font-medium">
+                    Shift+F8
+                  </kbd>
+                </button>
+
+                <button
+                  type="button"
+                  aria-pressed={Boolean(autoStatus?.enabled)}
+                  disabled={!selectedSource || togglingAutoOcr}
+                  onClick={() => void handleToggleAutoOcr()}
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                    autoStatus?.enabled
+                      ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
+                  }`}
+                >
+                  <span>Auto OCR</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      autoStatus?.enabled
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]"
+                    }`}
+                  >
+                    {autoStatus?.enabled ? "On" : "Off"}
+                  </span>
+                </button>
+              </div>
+
+              {(autoStatus?.enabled || autoStatus?.state === "paused_error") && (
+                <div
+                  data-auto-ocr-status={autoStatus.state}
+                  className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2.5 py-1.5 text-[11px]"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--m3-on-surface)]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        autoStatus.state === "paused_error"
+                          ? "bg-rose-400"
+                          : autoStatus.state === "scanning"
+                            ? "animate-pulse bg-[var(--m3-primary)]"
+                            : autoStatus.state === "settling"
+                              ? "animate-pulse bg-amber-400"
+                              : "bg-emerald-400"
+                      }`}
+                    />
+                    <span>
+                      {autoStatus.state === "watching"
+                        ? "Watching"
+                        : autoStatus.state === "settling"
+                          ? "Settling"
+                          : autoStatus.state === "scanning"
+                            ? "Scanning"
+                            : autoStatus.state === "paused_error"
+                              ? "Paused (error)"
+                              : "Off"}
+                    </span>
+                  </span>
+                  {autoStatus.watcherName && (
+                    <span className="truncate text-[10px] text-[var(--m3-on-surface-variant)]">
+                      {autoStatus.watcherName}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {autoStatus?.state === "paused_error" && autoStatus.lastError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300"
+                >
+                  {autoStatus.lastError}
+                </div>
+              )}
+
+              {ocrError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300"
+                >
+                  {ocrError}
+                </div>
+              )}
+
+              <OcrModelMenu
+                services={services}
+                overview={ocrOverview}
+                onOverviewChange={setOcrOverview}
+                onOpenSettings={() => setShowOcrSettingsModal(true)}
+                onError={setOcrError}
+              />
+            </div>
+          </div>
+        )}
 
         {/* 2. Overlay Card */}
         <div
@@ -1435,225 +1778,274 @@ export function HookWorkbench({
             </button>
           </div>
 
-          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
-            <label className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
-                <span>Auto align</span>
-                {isTransparentCard && (
-                  <Eye
-                    aria-label="Locked on for transparent card"
-                    className="h-3.5 w-3.5 text-[var(--m3-primary)]"
-                  />
-                )}
-              </span>
-              <input
-                type="checkbox"
-                aria-label="Overlay auto align"
-                checked={overlayAutoAlign}
-                disabled={isTransparentCard || overlayBusy}
-                onChange={(e) =>
-                  void updateDefaultsAndOverlay({
-                    autoAlign: e.target.checked,
-                  })
-                }
-                className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
-              />
-            </label>
+          <div className="border-t border-[var(--border-subtle)] pt-2.5">
+            <button
+              type="button"
+              aria-expanded={overlayOptionsOpen}
+              onClick={() => setOverlayOptionsOpen((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-1 py-0.5 text-[11px] font-semibold text-[var(--m3-on-surface-variant)] transition hover:text-[var(--m3-on-surface)] cursor-pointer"
+            >
+              <span>Overlay options</span>
+              {overlayOptionsOpen ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
 
-            <label className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Card look
-              </span>
-              <select
-                aria-label="Overlay card look"
-                value={overlayCardLook}
-                disabled={overlayBusy}
-                onChange={(e) =>
-                  void updateDefaultsAndOverlay({
-                    cardLook: e.target.value as CardLook,
-                  })
-                }
-                className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-              >
-                <option value="theme">Same as Kyaru</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-                <option value="blend">Blend</option>
-                <option value="transparent">Transparent</option>
-              </select>
-            </label>
-
-            <label className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                Show card
-              </span>
-              <select
-                aria-label="Overlay show card"
-                value={overlayShowCard}
-                disabled={overlayBusy}
-                onChange={(e) =>
-                  void updateDefaultsAndOverlay({
-                    showCard: e.target.value as ShowCardMode,
-                  })
-                }
-                className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-              >
-                <option value="always">Always</option>
-                <option value="while_holding_lookup">
-                  While holding Shift
-                </option>
-                <option value="never">Never</option>
-              </select>
-            </label>
-
-            {!overlayAutoAlign && !isTransparentCard && (
-              <label className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[var(--m3-on-surface)]">
-                  Text size
-                </span>
-                <select
-                  aria-label="Overlay text size"
-                  value={overlayTextSize}
-                  disabled={overlayBusy}
-                  onChange={(e) =>
-                    void updateDefaultsAndOverlay({
-                      textSize: e.target
-                        .value as TexthookerDefaults["textSize"],
-                    })
-                  }
-                  className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-                >
-                  <option value="small">Small</option>
-                  <option value="medium">Medium</option>
-                  <option value="large">Large</option>
-                  <option value="larger">Larger</option>
-                </select>
-              </label>
-            )}
-
-            {!isTransparentCard && (
-              <label className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[var(--m3-on-surface)]">
-                  Opacity
-                </span>
-                <div className="flex w-36 items-center gap-2">
+            {overlayOptionsOpen && (
+              <div className="mt-2.5 space-y-2">
+                <label className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
+                    <span>Auto align</span>
+                    {isTransparentCard && (
+                      <Eye
+                        aria-label="Locked on for transparent card"
+                        className="h-3.5 w-3.5 text-[var(--m3-primary)]"
+                      />
+                    )}
+                  </span>
                   <input
-                    type="range"
-                    aria-label="Overlay opacity"
-                    min={40}
-                    max={100}
-                    step={5}
-                    value={overlayOpacityPct}
+                    type="checkbox"
+                    aria-label="Overlay auto align"
+                    checked={overlayAutoAlign}
+                    disabled={isTransparentCard || overlayBusy}
+                    onChange={(e) =>
+                      void updateDefaultsAndOverlay({
+                        autoAlign: e.target.checked,
+                      })
+                    }
+                    className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--m3-on-surface)]">
+                    Card look
+                  </span>
+                  <select
+                    aria-label="Overlay card look"
+                    value={overlayCardLook}
                     disabled={overlayBusy}
                     onChange={(e) =>
                       void updateDefaultsAndOverlay({
-                        backgroundOpacity: Number(e.target.value) / 100,
+                        cardLook: e.target.value as CardLook,
                       })
                     }
-                    className="flex-1 accent-[var(--m3-primary)] cursor-pointer"
-                  />
-                  <span className="w-8 text-right font-mono text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
-                    {overlayOpacityPct}%
+                    className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  >
+                    <option value="theme">Same as Kyaru</option>
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                    <option value="blend">Blend</option>
+                    <option value="transparent">Transparent</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--m3-on-surface)]">
+                    Show card
                   </span>
-                </div>
-              </label>
-            )}
-          </div>
-        </div>
-
-        {/* 3. Options Card */}
-        <div
-          aria-label="Options Card"
-          className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3.5 text-xs"
-        >
-          <div className="space-y-2">
-            <label className="flex cursor-pointer items-center justify-between gap-2">
-              <span className="font-medium text-[var(--m3-on-surface)]">
-                OCR other text
-              </span>
-              <input
-                type="checkbox"
-                aria-label="OCR other text"
-                checked={texthookerSettings.defaults.ocrOtherText}
-                onChange={(e) =>
-                  void saveTexthookerSnapshot({
-                    ...texthookerSettings,
-                    defaults: {
-                      ...texthookerSettings.defaults,
-                      ocrOtherText: e.target.checked,
-                    },
-                  })
-                }
-                className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
-              />
-            </label>
-
-            {texthookerSettings.defaults.ocrOtherText && (
-              <div className="space-y-1.5 pl-4 text-[11px] text-[var(--m3-on-surface-variant)]">
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    aria-label="Auto OCR"
-                    checked={texthookerSettings.defaults.autoOcrOtherText}
+                  <select
+                    aria-label="Overlay show card"
+                    value={overlayShowCard}
+                    disabled={overlayBusy}
                     onChange={(e) =>
-                      void saveTexthookerSnapshot({
-                        ...texthookerSettings,
-                        defaults: {
-                          ...texthookerSettings.defaults,
-                          autoOcrOtherText: e.target.checked,
-                        },
+                      void updateDefaultsAndOverlay({
+                        showCard: e.target.value as ShowCardMode,
                       })
                     }
-                    className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
-                  />
-                  <span>Auto OCR</span>
+                    className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  >
+                    <option value="always">Always</option>
+                    <option value="while_holding_lookup">
+                      While holding Shift
+                    </option>
+                    <option value="never">Never</option>
+                  </select>
                 </label>
 
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    aria-label="Show in log"
-                    checked={texthookerSettings.defaults.showOcrInLog}
-                    onChange={(e) =>
-                      void saveTexthookerSnapshot({
-                        ...texthookerSettings,
-                        defaults: {
-                          ...texthookerSettings.defaults,
-                          showOcrInLog: e.target.checked,
-                        },
-                      })
-                    }
-                    className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
-                  />
-                  <span>Show in log</span>
-                </label>
+                {!overlayAutoAlign && !isTransparentCard && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--m3-on-surface)]">
+                      Text size
+                    </span>
+                    <select
+                      aria-label="Overlay text size"
+                      value={overlayTextSize}
+                      disabled={overlayBusy}
+                      onChange={(e) =>
+                        void updateDefaultsAndOverlay({
+                          textSize: e.target
+                            .value as TexthookerDefaults["textSize"],
+                        })
+                      }
+                      className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                    >
+                      <option value="small">Small</option>
+                      <option value="medium">Medium</option>
+                      <option value="large">Large</option>
+                      <option value="larger">Larger</option>
+                    </select>
+                  </label>
+                )}
+
+                {!isTransparentCard && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--m3-on-surface)]">
+                      Opacity
+                    </span>
+                    <div className="flex w-36 items-center gap-2">
+                      <input
+                        type="range"
+                        aria-label="Overlay opacity"
+                        min={40}
+                        max={100}
+                        step={5}
+                        value={overlayOpacityPct}
+                        disabled={overlayBusy}
+                        onChange={(e) =>
+                          void updateDefaultsAndOverlay({
+                            backgroundOpacity: Number(e.target.value) / 100,
+                          })
+                        }
+                        className="flex-1 accent-[var(--m3-primary)] cursor-pointer"
+                      />
+                      <span className="w-8 text-right font-mono text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                        {overlayOpacityPct}%
+                      </span>
+                    </div>
+                  </label>
+                )}
               </div>
             )}
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsModalInitialKey(selectedAppKey);
-                setShowSettingsModal(true);
-              }}
-              className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span>Text Hooker settings…</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowReplacementsModal(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              <Replace className="h-3.5 w-3.5" />
-              <span>Replacements</span>
-            </button>
-          </div>
         </div>
+
+        {/* 3. Kimochi Options Card (Hook / Clipboard / WebSocket only) */}
+        {textMode !== "ocr" && (
+          <div
+            aria-label="Options Card"
+            className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3.5 text-xs"
+          >
+            <div className="space-y-2">
+              <label className="flex cursor-pointer items-center justify-between gap-2">
+                <span className="font-medium text-[var(--m3-on-surface)]">
+                  OCR other text
+                </span>
+                <input
+                  type="checkbox"
+                  aria-label="OCR other text"
+                  checked={texthookerSettings.defaults.ocrOtherText}
+                  onChange={(e) =>
+                    void saveTexthookerSnapshot({
+                      ...texthookerSettings,
+                      defaults: {
+                        ...texthookerSettings.defaults,
+                        ocrOtherText: e.target.checked,
+                      },
+                    })
+                  }
+                  className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+                />
+              </label>
+
+              {texthookerSettings.defaults.ocrOtherText && (
+                <div className="space-y-1.5 pl-4 text-[11px] text-[var(--m3-on-surface-variant)]">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label="Auto OCR"
+                      checked={texthookerSettings.defaults.autoOcrOtherText}
+                      onChange={(e) =>
+                        void saveTexthookerSnapshot({
+                          ...texthookerSettings,
+                          defaults: {
+                            ...texthookerSettings.defaults,
+                            autoOcrOtherText: e.target.checked,
+                          },
+                        })
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+                    />
+                    <span>Auto OCR</span>
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label="Show in log"
+                      checked={texthookerSettings.defaults.showOcrInLog}
+                      onChange={(e) =>
+                        void saveTexthookerSnapshot({
+                          ...texthookerSettings,
+                          defaults: {
+                            ...texthookerSettings.defaults,
+                            showOcrInLog: e.target.checked,
+                          },
+                        })
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+                    />
+                    <span>Show in log</span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-2.5">
+              <button
+                type="button"
+                disabled={!selectedSource || scanningOcr}
+                onClick={() => void handleScanOcr()}
+                className="inline-flex h-8 w-full items-center justify-between gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-[11px] font-semibold text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {scanningOcr ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ScanText className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                  )}
+                  <span>Scan</span>
+                </span>
+                <kbd className="rounded bg-[var(--m3-surface-high)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
+                  Shift+F8
+                </kbd>
+              </button>
+
+              {ocrError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300"
+                >
+                  {ocrError}
+                </div>
+              )}
+
+              <OcrModelMenu
+                services={services}
+                overview={ocrOverview}
+                onOverviewChange={setOcrOverview}
+                onOpenSettings={() => setShowOcrSettingsModal(true)}
+                onError={setOcrError}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsModalInitialKey(selectedAppKey);
+                  setShowSettingsModal(true);
+                }}
+                className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Text Hooker settings…</span>
+              </button>
+            </div>
+          </div>
+        )}
       </aside>
 
       {/* Right Main Pane — Reading Log */}
@@ -2329,10 +2721,27 @@ export function HookWorkbench({
         }}
       />
 
-      <ReplacementsModal
-        open={showReplacementsModal}
+      {selectedSource && (
+        <OcrCropModal
+          open={showOcrCropModal}
+          services={services}
+          source={selectedSource}
+          initialCrop={activeCrop}
+          initialBinarize={ocrOverview?.settings.binarize ?? ocrBinarize}
+          onApply={handleApplyCrop}
+          onClose={() => setShowOcrCropModal(false)}
+        />
+      )}
+
+      <OcrSettingsModal
+        open={showOcrSettingsModal}
         services={services}
-        onClose={() => setShowReplacementsModal(false)}
+        overview={ocrOverview}
+        onOverviewChange={(next) => {
+          setOcrOverview(next);
+          setOcrBinarize(next.settings.binarize);
+        }}
+        onClose={() => setShowOcrSettingsModal(false)}
       />
     </section>
   );

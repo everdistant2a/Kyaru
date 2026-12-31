@@ -1097,6 +1097,17 @@ export interface AppServices {
   ): Promise<TexthookerSettingsSnapshot>;
   autoPickPlayHookThread(lines: OcrLine[]): Promise<ThreadPickResult | null>;
   ingestPlayOcrObservation(lines: OcrLine[]): Promise<PlayLineEvent | null>;
+  getPlayOcrOverview(): Promise<OcrOverviewSnapshot>;
+  savePlayOcrSettings(settings: OcrSettings): Promise<OcrOverviewSnapshot>;
+  setPlaySourceCrop(
+    sourceKey: string,
+    crop: NormalizedRect | null,
+  ): Promise<OcrOverviewSnapshot>;
+  scanPlayOcr(sourceId: string, force?: boolean): Promise<OcrScanResult>;
+  setPlayAutoOcr(
+    enabled: boolean,
+    sourceId?: string | null,
+  ): Promise<OcrAutoStatus>;
   getPlayOverlayState(): Promise<OverlayStateSnapshot>;
   updatePlayOverlayConfig(
     patch: UpdateOverlayConfigInput,
@@ -4003,6 +4014,7 @@ export type EnginePackageId =
   | "frida_native"
   | "frida_wine"
   | "agent_scripts"
+  | "ocr_paddle"
   | "ocr_vocr6"
   | "ocr_meiki";
 
@@ -4119,6 +4131,7 @@ export interface TextReplacementRule {
   replacement: string;
   isRegex: boolean;
   enabled: boolean;
+  builtin?: string | null;
 }
 
 export interface OcrLine {
@@ -4128,6 +4141,73 @@ export interface OcrLine {
   width: number;
   height: number;
   confidence: number;
+}
+
+export interface OcrBlock {
+  text: string;
+  lines: OcrLine[];
+  bbox: [number, number, number, number];
+  area: number;
+}
+
+export type OcrEngineId =
+  | "google_lens"
+  | "paddle_ocr"
+  | "meiki_ocr"
+  | "vocr6"
+  | "one_ocr";
+
+export interface OcrEngineInfo {
+  id: OcrEngineId;
+  name: string;
+  description: string;
+  bestFor: string;
+  runsLocally: boolean;
+  installed: boolean;
+  downloadSizeLabel: string;
+  packageId: EnginePackageId | null;
+  platformSupported: boolean;
+}
+
+export interface OcrSettings {
+  activeEngine: OcrEngineId;
+  autoOcrWatcher: string;
+  adaptivePolling: boolean;
+  settleReadings: number;
+  maxWaitMs: number;
+  minIntervalMs: number;
+  basePollMs: number;
+  filterFurigana: boolean;
+  furiganaStrength: number;
+  groupTextRegions: boolean;
+  binarize: boolean;
+  perSourceCrops: Record<string, NormalizedRect>;
+}
+
+export interface OcrAutoStatus {
+  enabled: boolean;
+  state: "idle" | "watching" | "settling" | "scanning" | "paused_error" | string;
+  sourceId: string | null;
+  watcherName: string;
+  consecutiveErrors: number;
+  lastScanMs: number | null;
+  lastError: string | null;
+  lastActivity: string | null;
+}
+
+export interface OcrOverviewSnapshot {
+  engines: OcrEngineInfo[];
+  settings: OcrSettings;
+  autoStatus: OcrAutoStatus;
+}
+
+export interface OcrScanResult {
+  engine: OcrEngineId;
+  lines: OcrLine[];
+  blocks: OcrBlock[];
+  emittedLine: PlayLineEvent | null;
+  cached: boolean;
+  elapsedMs: number;
 }
 
 export interface ThreadPickResult {

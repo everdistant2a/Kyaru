@@ -48,6 +48,14 @@ pub const MEIKI_DET_SHA256: &str =
     "8cdc5daa5c13a5f93adb40ee2e53ad1a3d2f7e372584c5c665b038adeb74ae6d";
 pub const MEIKI_PINNED_VERSION: &str = "0.1";
 
+pub const PADDLE_DET_URL: &str =
+    "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v5/det.onnx";
+pub const PADDLE_REC_URL: &str =
+    "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/japanese/rec.onnx";
+pub const PADDLE_DICT_URL: &str =
+    "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/japanese/dict.txt";
+pub const PADDLE_PINNED_VERSION: &str = "pp-ocr-v5-ja";
+
 const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 180 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 4096;
 const MAX_UNPACKED_FILE_BYTES: u64 = 140 * 1024 * 1024;
@@ -62,6 +70,7 @@ pub enum EnginePackageId {
     AgentScripts,
     OcrVocr6,
     OcrMeiki,
+    OcrPaddle,
 }
 
 impl EnginePackageId {
@@ -73,6 +82,7 @@ impl EnginePackageId {
             Self::AgentScripts => "agent_scripts",
             Self::OcrVocr6 => "ocr_vocr6",
             Self::OcrMeiki => "ocr_meiki",
+            Self::OcrPaddle => "ocr_paddle",
         }
     }
 
@@ -83,7 +93,8 @@ impl EnginePackageId {
             Self::FridaWine => "Frida (Wine/Proton Agent Runtime)",
             Self::AgentScripts => "Agent Scripts (0xDC00/scripts)",
             Self::OcrVocr6 => "VOCR6 (Visual Novel Local OCR)",
-            Self::OcrMeiki => "MeikiOCR (Japanese Box Detector)",
+            Self::OcrMeiki => "MeikiOCR (Japanese Game OCR)",
+            Self::OcrPaddle => "PaddleOCR (Local Japanese OCR)",
         }
     }
 
@@ -92,6 +103,7 @@ impl EnginePackageId {
             Self::LunaHook => "GPL-3.0",
             Self::FridaNative | Self::FridaWine => "wxWindows Library Licence 3.1",
             Self::AgentScripts | Self::OcrVocr6 | Self::OcrMeiki => "MIT",
+            Self::OcrPaddle => "Apache-2.0",
         }
     }
 }
@@ -269,6 +281,11 @@ pub fn dir_has_package_payload(dir: &Path, id: EnginePackageId) -> bool {
         }
         EnginePackageId::OcrVocr6 => dir.join("vocr6-L-fast.onnx").is_file(),
         EnginePackageId::OcrMeiki => dir.join("meiki.text.detect.v0.1.320x192.onnx").is_file(),
+        EnginePackageId::OcrPaddle => {
+            dir.join("det.onnx").is_file()
+                && dir.join("rec.onnx").is_file()
+                && dir.join("dict.txt").is_file()
+        }
     }
 }
 
@@ -624,6 +641,7 @@ pub fn inspect_package_status(
         EnginePackageId::AgentScripts => "main".to_string(),
         EnginePackageId::OcrVocr6 => VOCR6_PINNED_VERSION.to_string(),
         EnginePackageId::OcrMeiki => MEIKI_PINNED_VERSION.to_string(),
+        EnginePackageId::OcrPaddle => PADDLE_PINNED_VERSION.to_string(),
     };
 
     let file_count = if installed {
@@ -696,6 +714,7 @@ pub fn get_engines_overview(
         inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::FridaWine),
         inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrVocr6),
         inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrMeiki),
+        inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrPaddle),
     ];
     if allow_lan {
         for pkg in &mut packages {
@@ -1117,6 +1136,96 @@ where
                 phase: "completed".into(),
                 downloaded_bytes: dl.size_bytes,
                 total_bytes: Some(dl.size_bytes),
+                message: None,
+            });
+            Ok(status)
+        }
+        EnginePackageId::OcrPaddle => {
+            let det_tmp = dl_tmp_path.with_extension("det.tmp");
+            let rec_tmp = dl_tmp_path.with_extension("rec.tmp");
+            let dict_tmp = dl_tmp_path.with_extension("dict.tmp");
+            let dl_det = remote_fetch::fetch_public_to_file_cancellable(
+                PADDLE_DET_URL,
+                &det_tmp,
+                None,
+                MAX_ENGINE_DOWNLOAD_BYTES,
+                cancel.as_deref(),
+                |done, total| {
+                    on_progress(EngineDownloadProgressEvent {
+                        package_id: id,
+                        phase: "downloading".into(),
+                        downloaded_bytes: done,
+                        total_bytes: total,
+                        message: Some("Downloading PaddleOCR detector…".into()),
+                    });
+                },
+            )
+            .await
+            .map_err(|e| map_fetch_error("PaddleOCR detector", e))?;
+
+            let dl_rec = remote_fetch::fetch_public_to_file_cancellable(
+                PADDLE_REC_URL,
+                &rec_tmp,
+                None,
+                MAX_ENGINE_DOWNLOAD_BYTES,
+                cancel.as_deref(),
+                |done, total| {
+                    on_progress(EngineDownloadProgressEvent {
+                        package_id: id,
+                        phase: "downloading".into(),
+                        downloaded_bytes: dl_det.size_bytes.saturating_add(done),
+                        total_bytes: total.map(|t| dl_det.size_bytes.saturating_add(t)),
+                        message: Some("Downloading PaddleOCR Japanese recognizer…".into()),
+                    });
+                },
+            )
+            .await
+            .map_err(|e| map_fetch_error("PaddleOCR recognizer", e))?;
+
+            let dl_dict = remote_fetch::fetch_public_to_file_cancellable(
+                PADDLE_DICT_URL,
+                &dict_tmp,
+                None,
+                MAX_ENGINE_DOWNLOAD_BYTES,
+                cancel.as_deref(),
+                |_, _| {},
+            )
+            .await
+            .map_err(|e| map_fetch_error("PaddleOCR dictionary", e))?;
+
+            let total_size = dl_det
+                .size_bytes
+                .saturating_add(dl_rec.size_bytes)
+                .saturating_add(dl_dict.size_bytes);
+            let status =
+                tokio::task::spawn_blocking(move || -> Result<EnginePackageStatus, DbError> {
+                    let det_bytes = std::fs::read(&det_tmp)?;
+                    let rec_bytes = std::fs::read(&rec_tmp)?;
+                    let dict_bytes = std::fs::read(&dict_tmp)?;
+                    let _ = std::fs::remove_file(&det_tmp);
+                    let _ = std::fs::remove_file(&rec_tmp);
+                    let _ = std::fs::remove_file(&dict_tmp);
+                    let mut map = BTreeMap::new();
+                    map.insert("det.onnx".to_string(), (det_bytes, dl_det.sha256));
+                    map.insert("rec.onnx".to_string(), (rec_bytes, dl_rec.sha256));
+                    map.insert("dict.txt".to_string(), (dict_bytes, dl_dict.sha256));
+                    commit_staged_package(
+                        &app_dir_owned,
+                        &res_dirs_owned,
+                        id,
+                        PADDLE_PINNED_VERSION,
+                        &map,
+                        false,
+                    )
+                })
+                .await
+                .map_err(|e| DbError::Validation(format!("Install worker failed: {e}")))??;
+
+            on_progress(EngineDownloadProgressEvent {
+                package_id: id,
+                phase: "completed".into(),
+                downloaded_bytes: total_size,
+                total_bytes: Some(total_size),
                 message: None,
             });
             Ok(status)

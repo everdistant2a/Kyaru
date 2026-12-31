@@ -1242,6 +1242,31 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.ingestPlayOcrObservation(lines);
       }),
+    getPlayOcrOverview: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayOcrOverview();
+      }),
+    savePlayOcrSettings: (settings) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.savePlayOcrSettings(settings);
+      }),
+    setPlaySourceCrop: (sourceKey, crop) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlaySourceCrop(sourceKey, crop);
+      }),
+    scanPlayOcr: (sourceId, force) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.scanPlayOcr(sourceId, force);
+      }),
+    setPlayAutoOcr: (enabled, sourceId) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayAutoOcr(enabled, sourceId);
+      }),
     getPlayOverlayState: () =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

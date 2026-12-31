@@ -140,6 +140,47 @@ fn belongs_to_group(group: &[OcrLine], candidate: &OcrLine) -> bool {
     })
 }
 
+/// Kimochi-style furigana and small-text filter (`strength` in `1..=5`:
+/// 1 = Gentle `0.48x`, 2 = Light `0.55x`, 3 = Balanced `0.62x`,
+/// 4 = Firm `0.70x`, 5 = Strict `0.78x` of reference main-text minor axis).
+/// Works for both horizontal and vertical Japanese lines.
+pub fn filter_furigana_lines(lines: Vec<OcrLine>, strength: u8) -> Vec<OcrLine> {
+    if lines.len() <= 1 {
+        return lines;
+    }
+    let ratio = match strength.clamp(1, 5) {
+        1 => 0.48,
+        2 => 0.55,
+        3 => 0.62,
+        4 => 0.70,
+        _ => 0.78,
+    };
+    let mut minor_sizes: Vec<f64> = lines
+        .iter()
+        .filter(|l| !l.text.trim().is_empty() && l.width > 0.0 && l.height > 0.0)
+        .map(|l| l.width.min(l.height))
+        .collect();
+    if minor_sizes.len() <= 1 {
+        return lines;
+    }
+    minor_sizes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // Use the 75th-percentile minor axis as the main-text reference so a cluster
+    // of small furigana boxes does not pull the reference size downward.
+    let ref_idx = ((minor_sizes.len() - 1) * 3) / 4;
+    let ref_size = minor_sizes[ref_idx];
+    let threshold = ref_size * ratio;
+    let filtered: Vec<OcrLine> = lines
+        .iter()
+        .filter(|l| l.width.min(l.height) >= threshold)
+        .cloned()
+        .collect();
+    if filtered.is_empty() {
+        lines
+    } else {
+        filtered
+    }
+}
+
 /// Recent-frame OCR cache avoiding redundant inference on static or
 /// cursor-blinking (`▼`) screens.
 #[derive(Debug, Default)]
@@ -268,5 +309,52 @@ mod tests {
         .unwrap();
         assert!(obs2.cached);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn filters_furigana_and_small_text_by_strength() {
+        let lines = vec![
+            OcrLine {
+                text: "かんじ".into(), // small furigana (14px height vs 36px main text = 0.39x)
+                x: 100.0,
+                y: 590.0,
+                width: 60.0,
+                height: 14.0,
+                confidence: 0.9,
+            },
+            OcrLine {
+                text: "ヒント".into(), // medium-small hint (24px = 0.67x)
+                x: 100.0,
+                y: 550.0,
+                width: 90.0,
+                height: 24.0,
+                confidence: 0.95,
+            },
+            OcrLine {
+                text: "漢字の読み方を調べる。".into(),
+                x: 100.0,
+                y: 610.0,
+                width: 500.0,
+                height: 36.0,
+                confidence: 0.98,
+            },
+            OcrLine {
+                text: "次の行も普通に表示される。".into(),
+                x: 100.0,
+                y: 655.0,
+                width: 520.0,
+                height: 36.0,
+                confidence: 0.98,
+            },
+        ];
+        // Balanced (3 -> 0.62x = 22.3px): drops furigana (14px), keeps 24px + 36px
+        let balanced = filter_furigana_lines(lines.clone(), 3);
+        assert_eq!(balanced.len(), 3);
+        assert!(!balanced.iter().any(|l| l.text == "かんじ"));
+
+        // Strict (5 -> 0.78x = 28.1px): drops both 14px and 24px, keeps only 36px main lines
+        let strict = filter_furigana_lines(lines, 5);
+        assert_eq!(strict.len(), 2);
+        assert!(strict.iter().all(|l| l.height >= 36.0));
     }
 }

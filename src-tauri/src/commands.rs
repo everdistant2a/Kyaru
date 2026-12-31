@@ -3848,6 +3848,48 @@ pub async fn save_play_texthooker_settings_cmd(
 }
 
 #[tauri::command]
+pub async fn get_play_ocr_overview_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::OcrOverviewSnapshot, DbError> {
+    Ok(play.get_ocr_overview())
+}
+
+#[tauri::command]
+pub async fn save_play_ocr_settings_cmd(
+    play: State<'_, crate::play::PlayController>,
+    settings: crate::play::OcrSettings,
+) -> Result<crate::play::OcrOverviewSnapshot, DbError> {
+    play.save_ocr_settings(settings)
+}
+
+#[tauri::command]
+pub async fn set_play_source_crop_cmd(
+    play: State<'_, crate::play::PlayController>,
+    source_key: String,
+    crop: Option<crate::play::NormalizedRect>,
+) -> Result<crate::play::OcrOverviewSnapshot, DbError> {
+    play.set_source_crop(&source_key, crop)
+}
+
+#[tauri::command]
+pub async fn scan_play_ocr_cmd(
+    play: State<'_, crate::play::PlayController>,
+    source_id: String,
+    force: Option<bool>,
+) -> Result<crate::play::OcrScanResult, DbError> {
+    play.scan_ocr_once(&source_id, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+pub async fn set_play_auto_ocr_cmd(
+    play: State<'_, crate::play::PlayController>,
+    enabled: bool,
+    source_id: Option<String>,
+) -> Result<crate::play::OcrAutoStatus, DbError> {
+    Ok(play.set_auto_ocr_enabled(enabled, source_id))
+}
+
+#[tauri::command]
 pub async fn auto_pick_play_hook_thread_cmd(
     play: State<'_, crate::play::PlayController>,
     lines: Vec<crate::play::OcrLine>,

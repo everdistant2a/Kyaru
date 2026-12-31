@@ -1928,6 +1928,33 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify({ lines }),
       });
     },
+    getPlayOcrOverview() {
+      return requestJson(api("/play/ocr/overview"));
+    },
+    savePlayOcrSettings(settings) {
+      return requestJson(api("/play/ocr/settings"), {
+        method: "PUT",
+        body: JSON.stringify(settings),
+      });
+    },
+    setPlaySourceCrop(sourceKey, crop) {
+      return requestJson(api("/play/ocr/crop"), {
+        method: "PUT",
+        body: JSON.stringify({ sourceKey, crop }),
+      });
+    },
+    scanPlayOcr(sourceId, force) {
+      return requestJson(api("/play/ocr/scan"), {
+        method: "POST",
+        body: JSON.stringify({ sourceId, force: force ?? false }),
+      });
+    },
+    setPlayAutoOcr(enabled, sourceId) {
+      return requestJson(api("/play/ocr/auto"), {
+        method: "POST",
+        body: JSON.stringify({ enabled, sourceId: sourceId ?? null }),
+      });
+    },
     getPlayOverlayState() {
       return requestJson(api("/play/overlay"));
     },

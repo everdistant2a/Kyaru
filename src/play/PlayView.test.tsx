@@ -65,7 +65,7 @@ describe("PlayView", () => {
     expect(screen.queryByText(/CPH|chars\/hr|hours logged/i)).toBeNull();
   });
 
-  it("opens Hook Engines modal, shows built-in engines, downloads VOCR6, and updates/resets Agent Scripts", async () => {
+  it("opens Hook Engines modal, shows built-in texthook engines without OCR packages, and updates/resets Agent Scripts", async () => {
     const services = createMockServices();
     const installSpy = vi.spyOn(services, "installPlayEngine");
     const uninstallSpy = vi.spyOn(services, "uninstallPlayEngine");
@@ -85,7 +85,7 @@ describe("PlayView", () => {
     await waitFor(() => {
       expect(
         within(dialog).getByText(
-          /LunaHook and Frida Agent ship built-in; refresh community scripts or download optional local OCR models\./i,
+          /LunaHook and Frida Agent ship built-in; refresh community scripts or manage texthook runtimes\./i,
         ),
       ).toBeTruthy();
       expect(within(dialog).getByText("LunaHook")).toBeTruthy();
@@ -98,18 +98,18 @@ describe("PlayView", () => {
       expect(
         within(dialog).getByText("Frida (Wine/Proton Agent Runtime)"),
       ).toBeTruthy();
-      expect(
-        within(dialog).getByText("VOCR6 (Visual Novel Local OCR)"),
-      ).toBeTruthy();
-      expect(
-        within(dialog).getByText("MeikiOCR (Japanese Box Detector)"),
-      ).toBeTruthy();
       expect(within(dialog).getByText("kyaru-hook-helper.exe")).toBeTruthy();
       expect(within(dialog).getByText("GPL-3.0")).toBeTruthy();
-      expect(within(dialog).getAllByText("MIT").length).toBeGreaterThanOrEqual(
-        3,
-      );
+      expect(within(dialog).getByText("MIT")).toBeTruthy();
+      expect(
+        within(dialog).getAllByText("wxWindows Library Licence 3.1").length,
+      ).toBe(2);
     });
+
+    // OCR packages live canonically in OCR Model Menu / OCR Settings, not Hook Engines
+    expect(dialog.querySelector('[data-engine-package="ocr_vocr6"]')).toBeNull();
+    expect(dialog.querySelector('[data-engine-package="ocr_meiki"]')).toBeNull();
+    expect(dialog.querySelector('[data-engine-package="ocr_paddle"]')).toBeNull();
 
     const lunaCard = dialog.querySelector(
       '[data-engine-package="luna_hook"]',
@@ -123,12 +123,6 @@ describe("PlayView", () => {
     const fridaWineCard = dialog.querySelector(
       '[data-engine-package="frida_wine"]',
     ) as HTMLElement;
-    const vocrCard = dialog.querySelector(
-      '[data-engine-package="ocr_vocr6"]',
-    ) as HTMLElement;
-    const meikiCard = dialog.querySelector(
-      '[data-engine-package="ocr_meiki"]',
-    ) as HTMLElement;
 
     expect(within(lunaCard).getByText("Built-in")).toBeTruthy();
     expect(within(scriptsCard).getByText("Built-in")).toBeTruthy();
@@ -137,27 +131,6 @@ describe("PlayView", () => {
     expect(
       within(lunaCard).queryByRole("button", { name: /Uninstall/i }),
     ).toBeNull();
-
-    expect(within(vocrCard).getByText("Not installed")).toBeTruthy();
-    expect(within(meikiCard).getByText("Not installed")).toBeTruthy();
-    expect(
-      within(meikiCard).getByRole("button", { name: /^Download$/i }),
-    ).toBeTruthy();
-
-    fireEvent.click(
-      within(vocrCard).getByRole("button", { name: /^Download$/i }),
-    );
-
-    await waitFor(() => {
-      expect(installSpy).toHaveBeenCalledWith("ocr_vocr6");
-      expect(within(vocrCard).getByText("Updated override")).toBeTruthy();
-      expect(
-        within(vocrCard).getByRole("button", { name: /^Uninstall$/i }),
-      ).toBeTruthy();
-      expect(
-        within(vocrCard).getByRole("button", { name: /^Reinstall Update$/i }),
-      ).toBeTruthy();
-    });
 
     fireEvent.click(
       within(scriptsCard).getByRole("button", { name: /^Update Scripts$/i }),
@@ -227,27 +200,27 @@ describe("PlayView", () => {
 
     await waitFor(() => {
       expect(
-        dialog.querySelector('[data-engine-package="ocr_vocr6"]'),
+        dialog.querySelector('[data-engine-package="agent_scripts"]'),
       ).toBeTruthy();
     });
 
-    const vocrCard = dialog.querySelector(
-      '[data-engine-package="ocr_vocr6"]',
+    const scriptsCard = dialog.querySelector(
+      '[data-engine-package="agent_scripts"]',
     ) as HTMLElement;
 
     fireEvent.click(
-      within(vocrCard).getByRole("button", { name: /^Download$/i }),
+      within(scriptsCard).getByRole("button", { name: /^Update Scripts$/i }),
     );
 
     await waitFor(() => {
       expect(
-        within(vocrCard).getByRole("button", { name: /^Cancel$/i }),
+        within(scriptsCard).getByRole("button", { name: /^Cancel$/i }),
       ).toBeTruthy();
     });
 
     act(() => {
       progressCb?.({
-        packageId: "ocr_vocr6",
+        packageId: "agent_scripts",
         phase: "downloading",
         downloadedBytes: 5 * 1024 * 1024,
         totalBytes: 10 * 1024 * 1024,
@@ -257,11 +230,11 @@ describe("PlayView", () => {
 
     await waitFor(() => {
       expect(
-        within(vocrCard).getByText("5.0 MB / 10.0 MB (50%)"),
+        within(scriptsCard).getByText("5.0 MB / 10.0 MB (50%)"),
       ).toBeTruthy();
     });
 
-    const cancelBtn = within(vocrCard).getByRole("button", {
+    const cancelBtn = within(scriptsCard).getByRole("button", {
       name: /^Cancel$/i,
     }) as HTMLButtonElement;
     const doneBtn = within(dialog).getByRole("button", {
@@ -594,39 +567,41 @@ describe("PlayView", () => {
       ).toBeNull();
     });
 
-    // Open Crop preview inside Source Card
-    fireEvent.click(within(workbench).getByRole("button", { name: /Crop/i }));
-    const previewPanel = within(workbench).getByLabelText(/Capture Preview/i);
-
+    // Open OcrCropModal via Set OCR crop area…
     fireEvent.click(
-      within(previewPanel).getByRole("button", { name: /Capture Frame/i }),
+      within(workbench).getByRole("button", { name: /Set OCR crop area…/i }),
     );
+    const cropDialog = await screen.findByRole("dialog", {
+      name: /OCR Crop Area/i,
+    });
+
     await waitFor(() => {
       expect(captureSpy).toHaveBeenCalledWith({
         sourceId: "wayland-ext:window:0x5150:5150",
         crop: null,
         binarize: false,
       });
-      expect(within(previewPanel).getByText("Frame: 1280×720")).toBeTruthy();
+      expect(within(cropDialog).getByText("Window: 1280 × 720 px")).toBeTruthy();
     });
 
     fireEvent.click(
-      within(previewPanel).getByRole("button", { name: /Reset Full Frame/i }),
+      within(cropDialog).getByRole("button", { name: /^VN Dialogue$/i }),
     );
     expect(
-      within(previewPanel).getByText(/Crop: x=0\.00 y=0\.00 w=1\.00 h=1\.00/),
-    ).toBeTruthy();
+      cropDialog.querySelector('[data-crop-dimensions="true"]')?.textContent,
+    ).toBe("1152 × 202 px");
 
+    fireEvent.click(within(cropDialog).getByLabelText(/^Binarize$/i));
     fireEvent.click(
-      within(previewPanel).getByRole("button", { name: /VN Dialogue Preset/i }),
+      within(cropDialog).getByRole("button", { name: /Apply Crop/i }),
     );
-    expect(
-      within(previewPanel).getByText(/Crop: x=0\.05 y=0\.68 w=0\.90 h=0\.28/),
-    ).toBeTruthy();
 
-    fireEvent.click(
-      within(previewPanel).getByLabelText(/Binarize text for OCR/i),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /OCR Crop Area/i })).toBeNull();
+      expect(
+        within(workbench).getByText("Custom crop · 90% × 28%"),
+      ).toBeTruthy();
+    });
 
     const textGroup = within(workbench).getByRole("group", {
       name: /Text source mode/i,
@@ -789,9 +764,16 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x4242:4242");
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
     // Open Text Hooker settings from Options Card
+    const optionsCard = await within(workbench).findByLabelText(/Options Card/i);
     fireEvent.click(
-      within(workbench).getByRole("button", {
+      within(optionsCard).getByRole("button", {
         name: /Text Hooker settings…/i,
       }),
     );
@@ -799,6 +781,10 @@ describe("PlayView", () => {
     const dialog = await screen.findByRole("dialog", {
       name: /Text Hooker Settings/i,
     });
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /^Defaults$/i }),
+    );
 
     await waitFor(() => {
       expect(within(dialog).getByLabelText(/Line delay/i)).toBeTruthy();
@@ -1150,7 +1136,7 @@ describe("PlayView", () => {
     });
   });
 
-  it("opens ReplacementsModal from Options Card, adds/edits a rule with live preview, and saves rules", async () => {
+  it("opens Processing Pipeline from Text Hooker settings (with no Replacements button in sidebar), toggles builtin and custom rules, reorders, and saves via savePlayTextReplacements", async () => {
     const services = createMockServices();
     const saveSpy = vi.spyOn(services, "savePlayTextReplacements");
 
@@ -1165,21 +1151,79 @@ describe("PlayView", () => {
       name: /Hook Workbench/i,
     });
 
-    const optionsCard = within(workbench).getByLabelText(/Options Card/i);
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x4242:4242");
+
+    // No Replacements button in OCR Controls sidebar
+    expect(
+      within(workbench).queryByRole("button", { name: /Replacements/i }),
+    ).toBeNull();
+
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
+    const optionsCard = await within(workbench).findByLabelText(
+      /Options Card/i,
+    );
+    // No Replacements button in Options Card sidebar
+    expect(
+      within(optionsCard).queryByRole("button", { name: /Replacements/i }),
+    ).toBeNull();
+
     fireEvent.click(
-      within(optionsCard).getByRole("button", { name: /Replacements/i }),
+      within(optionsCard).getByRole("button", {
+        name: /Text Hooker settings…/i,
+      }),
+    );
+
+    const settingsDialog = await screen.findByRole("dialog", {
+      name: /Text Hooker Settings/i,
+    });
+    fireEvent.click(
+      within(settingsDialog).getByRole("button", { name: /^Defaults$/i }),
+    );
+
+    const pipelineRow = await waitFor(() => {
+      const row = settingsDialog.querySelector(
+        '[data-processing-pipeline-row="true"]',
+      );
+      expect(row).toBeTruthy();
+      return row as HTMLElement;
+    });
+    fireEvent.click(
+      within(pipelineRow).getByRole("button", { name: /Edit…/i }),
     );
 
     const dialog = await screen.findByRole("dialog", {
-      name: /Text Replacements/i,
+      name: /Processing Pipeline/i,
     });
 
     await waitFor(() => {
-      expect(
-        within(dialog).getByRole("button", { name: /Add Rule/i }),
-      ).toBeTruthy();
+      expect(within(dialog).getByText("0 of 14 enabled")).toBeTruthy();
     });
+    expect(dialog.querySelectorAll("[data-pipeline-step]")).toHaveLength(14);
 
+    // Toggle Remove Angle Brackets / HTML on
+    const angleCheckbox = within(dialog).getByRole("checkbox", {
+      name: /Remove Angle Brackets \/ HTML/i,
+    }) as HTMLInputElement;
+    fireEvent.click(angleCheckbox);
+    expect(angleCheckbox.checked).toBe(true);
+    expect(within(dialog).getByText("1 of 14 enabled")).toBeTruthy();
+
+    const testOutput = dialog.querySelector(
+      '[data-replacement-test-output="true"]',
+    ) as HTMLElement;
+    expect(testOutput.textContent).not.toContain("<ruby>");
+    expect(testOutput.textContent).toContain("（仮）");
+
+    // Expand String Replacement gear editor and add a custom rule
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /Configure String Replacement rules/i,
+      }),
+    );
     fireEvent.click(within(dialog).getByRole("button", { name: /Add Rule/i }));
 
     const patternInput = within(dialog).getByLabelText(/^Pattern$/i);
@@ -1187,24 +1231,48 @@ describe("PlayView", () => {
     fireEvent.change(patternInput, { target: { value: "（仮）" } });
     fireEvent.change(replacementInput, { target: { value: "" } });
 
-    const testOutput = dialog.querySelector(
-      '[data-replacement-test-output="true"]',
-    ) as HTMLElement;
+    expect(within(dialog).getByText("2 of 14 enabled")).toBeTruthy();
     expect(testOutput.textContent).not.toContain("（仮）");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: /Save Rules/i }));
+    // Reorder Remove Angle Brackets / HTML up above Remove Curly Braces / Script Tags
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /Move Remove Angle Brackets \/ HTML up/i,
+      }),
+    );
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
 
     await waitFor(() => {
-      expect(saveSpy).toHaveBeenCalledWith([
-        expect.objectContaining({
-          pattern: "（仮）",
-          replacement: "",
-          isRegex: false,
-          enabled: true,
-        }),
-      ]);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      const savedRules = saveSpy.mock.calls[0][0];
+      expect(savedRules).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            pattern: "（仮）",
+            replacement: "",
+            isRegex: false,
+            enabled: true,
+            builtin: null,
+          }),
+          expect.objectContaining({
+            builtin: "remove_angle_brackets",
+            enabled: true,
+          }),
+        ]),
+      );
+      const angleIdx = savedRules.findIndex(
+        (r) => r.builtin === "remove_angle_brackets",
+      );
+      const curlyIdx = savedRules.findIndex(
+        (r) => r.builtin === "remove_curly_braces",
+      );
+      expect(angleIdx).toBeGreaterThan(-1);
+      expect(curlyIdx).toBeGreaterThan(-1);
+      expect(angleIdx).toBeLessThan(curlyIdx);
+
       expect(
-        screen.queryByRole("dialog", { name: /Text Replacements/i }),
+        screen.queryByRole("dialog", { name: /Processing Pipeline/i }),
       ).toBeNull();
     });
   });
@@ -1262,9 +1330,17 @@ describe("PlayView", () => {
       expect(startFromSourceSpy).toHaveBeenCalledTimes(2);
     });
 
-    // Open Text Hooker settings from the Source Card sub-row -> opens directly to subahibi.exe
+    // Open Hook settings… from the HookControls popover -> opens directly to subahibi.exe
     fireEvent.click(
-      within(workbench).getByRole("button", { name: /^Settings…$/i }),
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+    const settingsListbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    fireEvent.click(
+      within(settingsListbox).getByRole("button", {
+        name: /Hook settings…/i,
+      }),
     );
 
     const dialog = await screen.findByRole("dialog", {
@@ -1308,6 +1384,391 @@ describe("PlayView", () => {
           }),
         }),
       );
+    });
+  });
+
+  it("displays Google Lens as the default OCR model in the sidebar OcrModelMenu and downloads/selects a local model", async () => {
+    const services = createMockServices();
+    const installSpy = vi.spyOn(services, "installPlayEngine");
+    const saveOcrSpy = vi.spyOn(services, "savePlayOcrSettings");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    const modelTrigger = await waitFor(() => {
+      const btn = within(workbench).getByRole("button", { name: /^OCR model$/i });
+      expect(within(btn).getByText("Google Lens")).toBeTruthy();
+      expect(within(btn).getByText("Online")).toBeTruthy();
+      return btn;
+    });
+
+    fireEvent.click(modelTrigger);
+
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /OCR models/i,
+    });
+    expect(within(listbox).getByText("PaddleOCR")).toBeTruthy();
+    expect(within(listbox).getByText("MeikiOCR")).toBeTruthy();
+    expect(within(listbox).getByText("VOCR6")).toBeTruthy();
+    expect(within(listbox).getByText("Windows only")).toBeTruthy();
+
+    // Clicking uninstalled VOCR6 installs it and switches activeEngine to vocr6
+    fireEvent.click(within(listbox).getByRole("option", { name: /VOCR6/i }));
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("ocr_vocr6");
+      expect(saveOcrSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ activeEngine: "vocr6" }),
+      );
+      const updatedTrigger = within(workbench).getByRole("button", {
+        name: /^OCR model$/i,
+      });
+      expect(within(updatedTrigger).getByText("VOCR6")).toBeTruthy();
+      expect(within(updatedTrigger).getByText("Local")).toBeTruthy();
+    });
+  });
+
+  it("sets and clears per-source OCR crop via OcrCropModal, shows thumbnail highlight, and stays enabled while Auto OCR is active", async () => {
+    const services = createMockServices();
+    const setCropSpy = vi.spyOn(services, "setPlaySourceCrop");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x5150:5150");
+
+    // Enable Auto OCR first and verify Set OCR crop area… remains enabled
+    const autoBtn = within(workbench).getByRole("button", {
+      name: /Auto OCR/i,
+    });
+    fireEvent.click(autoBtn);
+
+    await waitFor(() => {
+      expect(within(workbench).getByText("Watching")).toBeTruthy();
+    });
+
+    const cropBtn = within(workbench).getByRole("button", {
+      name: /Set OCR crop area…/i,
+    }) as HTMLButtonElement;
+    expect(cropBtn.disabled).toBe(false);
+    expect(within(workbench).getByText("Full window")).toBeTruthy();
+
+    fireEvent.click(cropBtn);
+    const cropDialog = await screen.findByRole("dialog", {
+      name: /OCR Crop Area/i,
+    });
+
+    fireEvent.click(
+      within(cropDialog).getByRole("button", { name: /^Subtitles$/i }),
+    );
+    fireEvent.click(
+      within(cropDialog).getByRole("button", { name: /Apply Crop/i }),
+    );
+
+    await waitFor(() => {
+      expect(setCropSpy).toHaveBeenCalledWith("ryujinx", {
+        x: 0.1,
+        y: 0.78,
+        width: 0.8,
+        height: 0.18,
+      });
+      expect(
+        within(workbench).getByText("Custom crop · 80% × 18%"),
+      ).toBeTruthy();
+      expect(
+        workbench.querySelector('[data-source-crop-highlight="true"]'),
+      ).toBeTruthy();
+    });
+
+    // Clear crop from sidebar Crop area row
+    const cropRow = workbench.querySelector(
+      '[data-crop-area-row="true"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(cropRow).getByRole("button", { name: /^Clear$/i }),
+    );
+
+    await waitFor(() => {
+      expect(setCropSpy).toHaveBeenCalledWith("ryujinx", null);
+      expect(within(workbench).getByText("Full window")).toBeTruthy();
+      expect(
+        workbench.querySelector('[data-source-crop-highlight="true"]'),
+      ).toBeNull();
+    });
+  });
+
+  it("triggers Scan via button and Shift+F8, and toggles Auto OCR to switch Scan into Force rescan", async () => {
+    const services = createMockServices();
+    const scanSpy = vi.spyOn(services, "scanPlayOcr");
+    const autoOcrSpy = vi.spyOn(services, "setPlayAutoOcr");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x5150:5150");
+
+    // Click Scan button
+    fireEvent.click(within(workbench).getByRole("button", { name: /^Scan/i }));
+
+    await waitFor(() => {
+      expect(scanSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        false,
+      );
+      expect(
+        within(workbench).getByText("放課後に図書館へ行こう。"),
+      ).toBeTruthy();
+    });
+
+    // Toggle Auto OCR On -> Scan switches to Force rescan
+    fireEvent.click(within(workbench).getByRole("button", { name: /Auto OCR/i }));
+
+    await waitFor(() => {
+      expect(autoOcrSpy).toHaveBeenCalledWith(
+        true,
+        "wayland-ext:window:0x5150:5150",
+      );
+      expect(
+        within(workbench).getByRole("button", { name: /Force rescan/i }),
+      ).toBeTruthy();
+    });
+
+    // Global Shift+F8 triggers force rescan while Auto OCR is active
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    fireEvent.keyDown(window, { key: "F8", shiftKey: true });
+
+    await waitFor(() => {
+      expect(scanSpy).toHaveBeenCalledWith(
+        "wayland-ext:window:0x5150:5150",
+        true,
+      );
+      expect(
+        within(workbench).getByText(
+          "今日もいい天気だね。放課後に図書館へ行こう。",
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  it("opens OCR Settings modal from OcrModelMenu and persists furigana and polling settings via savePlayOcrSettings", async () => {
+    const services = createMockServices();
+    const saveOcrSpy = vi.spyOn(services, "savePlayOcrSettings");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /^OCR model$/i }),
+    );
+    const listbox = await within(workbench).findByRole("listbox", {
+      name: /OCR models/i,
+    });
+    fireEvent.click(
+      within(listbox).getByRole("button", { name: /OCR settings…/i }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /OCR Settings/i,
+    });
+
+    await waitFor(() => {
+      expect(
+        dialog.querySelector('[data-ocr-settings-engine="google_lens"]'),
+      ).toBeTruthy();
+      expect(
+        dialog.querySelector('[data-ocr-settings-engine="paddle_ocr"]'),
+      ).toBeTruthy();
+      expect(
+        dialog.querySelector('[data-ocr-settings-engine="meiki_ocr"]'),
+      ).toBeTruthy();
+      expect(
+        dialog.querySelector('[data-ocr-settings-engine="vocr6"]'),
+      ).toBeTruthy();
+      expect(
+        dialog.querySelector('[data-ocr-settings-engine="one_ocr"]'),
+      ).toBeTruthy();
+    });
+
+    fireEvent.change(
+      within(dialog).getByLabelText(/Watch the screen with/i),
+      { target: { value: "dhash" } },
+    );
+    fireEvent.change(within(dialog).getByLabelText(/Settle after/i), {
+      target: { value: "3" },
+    });
+    fireEvent.change(
+      within(dialog).getByLabelText(/Furigana filter strength/i),
+      { target: { value: "5" } },
+    );
+    fireEvent.click(
+      within(dialog).getByLabelText(/Group text into regions/i),
+    );
+
+    await waitFor(() => {
+      expect(saveOcrSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          autoOcrWatcher: "dhash",
+          settleReadings: 3,
+          furiganaStrength: 5,
+          groupTextRegions: true,
+        }),
+      );
+    });
+  });
+
+  it("renders mode-aware sidebar cards, puts Choose process… & Hook settings… inside HookControls popover, and toggles Overlay options", async () => {
+    const services = createMockServices();
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    await chooseSourceInModal(workbench, "wayland-ext:window:0x4242:4242");
+
+    // In OCR mode: OCR Controls (Crop area + Scan + Auto OCR + OcrModelMenu) is shown,
+    // Options Card (OCR other text) is hidden, and Overlay options defaults collapsed.
+    expect(within(workbench).getByLabelText(/^OCR Controls$/i)).toBeTruthy();
+    expect(workbench.querySelector('[data-crop-area-row="true"]')).toBeTruthy();
+    expect(within(workbench).queryByLabelText(/^Options Card$/i)).toBeNull();
+    expect(within(workbench).queryByLabelText(/OCR other text/i)).toBeNull();
+    expect(within(workbench).getAllByRole("button", { name: /^OCR model$/i })).toHaveLength(1);
+
+    const overlayCard = within(workbench).getByLabelText(/^Overlay Card$/i);
+    const overlayToggleOcr = within(overlayCard).getByRole("button", {
+      name: /Overlay options/i,
+    });
+    expect(overlayToggleOcr.getAttribute("aria-expanded")).toBe("false");
+    expect(within(overlayCard).queryByLabelText(/Overlay card look/i)).toBeNull();
+
+    fireEvent.click(overlayToggleOcr);
+    expect(overlayToggleOcr.getAttribute("aria-expanded")).toBe("true");
+    expect(within(overlayCard).getByLabelText(/Overlay card look/i)).toBeTruthy();
+
+    // Switch Text to Hook -> single-line HookControls (no loose Choose process… / Settings… pills),
+    // replaces OCR Controls Crop area card with Options Card (OCR other text, Auto OCR, Show in log, Scan, OcrModelMenu, Text Hooker settings…),
+    // and defaults Overlay options to expanded.
+    const textGroup = within(workbench).getByRole("group", {
+      name: /Text source mode/i,
+    });
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^Hook$/i }));
+
+    await waitFor(() => {
+      expect(within(workbench).queryByLabelText(/^OCR Controls$/i)).toBeNull();
+      expect(workbench.querySelector('[data-crop-area-row="true"]')).toBeNull();
+      expect(within(workbench).getByLabelText(/^Options Card$/i)).toBeTruthy();
+    });
+
+    // No loose Choose process… / Settings… buttons before opening HookControls popover
+    expect(
+      within(workbench).queryByRole("button", { name: /^Choose process…$/i }),
+    ).toBeNull();
+    expect(
+      within(workbench).queryByRole("button", { name: /^Settings…$/i }),
+    ).toBeNull();
+
+    const optionsCard = within(workbench).getByLabelText(/^Options Card$/i);
+    expect(within(optionsCard).getByLabelText(/OCR other text/i)).toBeTruthy();
+    expect(within(optionsCard).getByLabelText(/^Auto OCR$/i)).toBeTruthy();
+    expect(within(optionsCard).getByLabelText(/Show in log/i)).toBeTruthy();
+    expect(within(optionsCard).getByRole("button", { name: /^Scan/i })).toBeTruthy();
+    expect(within(optionsCard).getByRole("button", { name: /^OCR model$/i })).toBeTruthy();
+    expect(
+      within(optionsCard).getByRole("button", { name: /Text Hooker settings…/i }),
+    ).toBeTruthy();
+    expect(
+      within(optionsCard).queryByRole("button", { name: /Replacements/i }),
+    ).toBeNull();
+    expect(within(workbench).getAllByRole("button", { name: /^OCR model$/i })).toHaveLength(1);
+
+    const overlayToggleHook = within(overlayCard).getByRole("button", {
+      name: /Overlay options/i,
+    });
+    expect(overlayToggleHook.getAttribute("aria-expanded")).toBe("true");
+    expect(within(overlayCard).getByLabelText(/Overlay card look/i)).toBeTruthy();
+
+    // Open HookControls popover -> Choose process… & Hook settings… live inside the footer
+    fireEvent.click(
+      within(workbench).getByRole("button", { name: /Select hook thread/i }),
+    );
+    const hookListbox = await within(workbench).findByRole("listbox", {
+      name: /Hook Threads/i,
+    });
+    expect(
+      within(hookListbox).getByRole("button", { name: /Choose process…/i }),
+    ).toBeTruthy();
+    expect(
+      within(hookListbox).getByRole("button", { name: /Hook settings…/i }),
+    ).toBeTruthy();
+
+    // Clicking Choose process… closes the popover and opens Custom Hook Process dialog
+    fireEvent.click(
+      within(hookListbox).getByRole("button", { name: /Choose process…/i }),
+    );
+    expect(
+      within(workbench).queryByRole("listbox", { name: /Hook Threads/i }),
+    ).toBeNull();
+    const processDialog = await screen.findByRole("dialog", {
+      name: /Custom Hook Process/i,
+    });
+    fireEvent.click(
+      within(processDialog).getByRole("button", { name: /^Close$/i }),
+    );
+
+    // Switch Text back to OCR -> restores Crop area + Scan / Auto OCR + OcrModelMenu card
+    fireEvent.click(within(textGroup).getByRole("button", { name: /^OCR$/i }));
+
+    await waitFor(() => {
+      expect(within(workbench).queryByLabelText(/^Options Card$/i)).toBeNull();
+      expect(within(workbench).getByLabelText(/^OCR Controls$/i)).toBeTruthy();
+      expect(workbench.querySelector('[data-crop-area-row="true"]')).toBeTruthy();
+      expect(
+        within(workbench).getByRole("button", { name: /Auto OCR/i }),
+      ).toBeTruthy();
+      expect(within(workbench).getByRole("button", { name: /^OCR model$/i })).toBeTruthy();
+      expect(
+        within(overlayCard)
+          .getByRole("button", { name: /Overlay options/i })
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
     });
   });
 });

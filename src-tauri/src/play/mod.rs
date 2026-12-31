@@ -10,6 +10,7 @@ pub mod engine_store;
 pub mod env_presets;
 pub mod launcher;
 pub mod ocr;
+pub mod ocr_engines;
 pub mod overlay;
 pub mod pause_guard;
 pub mod pick;
@@ -36,7 +37,10 @@ pub use engine_store::{
     default_system_resource_dirs, EngineDownloadProgressEvent, EnginePackageId,
     EnginePackageStatus, HookEnginesOverview, PackageInstallSource,
 };
-pub use ocr::{OcrBlock, OcrLine, OcrObservation};
+pub use ocr::{filter_furigana_lines, OcrBlock, OcrLine, OcrObservation};
+pub use ocr_engines::{
+    OcrAutoStatus, OcrEngineId, OcrEngineInfo, OcrOverviewSnapshot, OcrScanResult, OcrSettings,
+};
 pub use overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
     OverlayConfig, OverlayMode, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,

@@ -25,6 +25,12 @@ export interface EngineManagerModalProps {
   onChanged?: () => void;
 }
 
+const OCR_PACKAGE_IDS = new Set<EnginePackageId>([
+  "ocr_vocr6",
+  "ocr_meiki",
+  "ocr_paddle",
+]);
+
 function describePackageRole(id: EnginePackageId): string {
   switch (id) {
     case "luna_hook":
@@ -35,10 +41,10 @@ function describePackageRole(id: EnginePackageId): string {
       return "Frida runtime for native Linux games and emulators (Ryujinx, Yuzu, Vita3K, RPCS3, PCSX2).";
     case "frida_wine":
       return "Frida Windows runtime for Wine/Proton titles requiring Agent scripts.";
+    case "ocr_paddle":
     case "ocr_vocr6":
-      return "VOCR6 local Visual Novel OCR model for reading Japanese dialogue from captured game windows.";
     case "ocr_meiki":
-      return "MeikiOCR Japanese text box detector for accurate dialogue region discovery and OCR Witness checks.";
+      return "";
   }
 }
 
@@ -244,7 +250,7 @@ export function EngineManagerModal({
               </h2>
               <p className="text-xs text-[var(--m3-on-surface-variant)]">
                 LunaHook and Frida Agent ship built-in; refresh community scripts
-                or download optional local OCR models.
+                or manage texthook runtimes.
               </p>
             </div>
           </div>
@@ -337,7 +343,9 @@ export function EngineManagerModal({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {(overview?.packages ?? []).map((pkg) => {
+              {(overview?.packages ?? [])
+                .filter((pkg) => !OCR_PACKAGE_IDS.has(pkg.id))
+                .map((pkg) => {
                 const isBusy = busyPkgId === pkg.id;
                 const anyBusy = busyPkgId !== null;
                 const canResetOrUninstall =

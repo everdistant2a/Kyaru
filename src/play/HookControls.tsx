@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Cpu, RotateCcw, Settings } from "lucide-react";
 import type {
   HookEngineKind,
   HookTargetInfo,
@@ -15,6 +15,10 @@ export interface HookControlsProps {
   onToggleShowAllThreads: (showAll: boolean) => void;
   onSelectThread: (threadKey: string | null) => void;
   onSwitchEngine: (engine: HookEngineKind) => void;
+  hasCustomProcess?: boolean;
+  onChooseProcess?: () => void;
+  onResetProcess?: () => void;
+  onOpenHookSettings?: () => void;
 }
 
 type StatusTone = "green" | "blue" | "neutral";
@@ -62,6 +66,10 @@ export function HookControls({
   onToggleShowAllThreads,
   onSelectThread,
   onSwitchEngine,
+  hasCustomProcess = false,
+  onChooseProcess,
+  onResetProcess,
+  onOpenHookSettings,
 }: HookControlsProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -334,6 +342,54 @@ export function HookControls({
               )}
             </label>
           </div>
+
+          {(onChooseProcess ||
+            (hasCustomProcess && onResetProcess) ||
+            onOpenHookSettings) && (
+            <div className="space-y-0.5 border-t border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-1.5">
+              {onChooseProcess && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onChooseProcess();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  <Cpu className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
+                  <span>Choose process…</span>
+                </button>
+              )}
+
+              {hasCustomProcess && onResetProcess && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onResetProcess();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  <span>Reset process</span>
+                </button>
+              )}
+
+              {onOpenHookSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenHookSettings();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
+                  <span>Hook settings…</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

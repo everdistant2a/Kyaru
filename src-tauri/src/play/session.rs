@@ -45,7 +45,11 @@ use super::engine_store::{
     resolve_active_package_dir, uninstall_package, EngineDownloadProgressEvent, EnginePackageId,
     EnginePackageStatus, HookEnginesOverview,
 };
-use super::ocr::{group_ocr_lines_into_blocks, OcrLine};
+use super::ocr::{filter_furigana_lines, group_ocr_lines_into_blocks, OcrLine, RecentOcrCache};
+use super::ocr_engines::{
+    list_ocr_engines, resolve_auto_ocr_watcher_label, run_ocr_engine, OcrAutoStatus,
+    OcrOverviewSnapshot, OcrScanResult, OcrSettings,
+};
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
     OverlayConfig, OverlayStateSnapshot, ShowCardMode, UpdateOverlayConfigInput,
@@ -111,7 +115,7 @@ pub struct PlayHookThread {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayLineEvent {
     pub line_id: String,
@@ -489,6 +493,10 @@ struct PlayInner {
     custom_hook_processes: Mutex<BTreeMap<String, String>>,
     replacements: Mutex<Vec<TextReplacementRule>>,
     texthooker_settings: Mutex<TexthookerSettingsSnapshot>,
+    ocr_settings: Mutex<OcrSettings>,
+    ocr_cache: Mutex<RecentOcrCache>,
+    ocr_auto_status: Mutex<OcrAutoStatus>,
+    ocr_auto_cancel: Mutex<Option<Arc<AtomicBool>>>,
     runtime: Mutex<ActiveRuntime>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     launch_logs: super::launcher::LaunchLogManager,
@@ -532,6 +540,21 @@ impl PlayController {
             load_json_or_default(&app_data_dir.join("play").join("replacements.json"));
         let texthooker_settings: TexthookerSettingsSnapshot =
             load_json_or_default(&app_data_dir.join("play").join("texthooker_settings.json"));
+        let mut ocr_settings: OcrSettings =
+            load_json_or_default(&app_data_dir.join("play").join("ocr_settings.json"));
+        ocr_settings.normalize();
+        let initial_engines = list_ocr_engines(&app_data_dir, &resource_dirs);
+        let initial_watcher = resolve_auto_ocr_watcher_label(&ocr_settings, &initial_engines);
+        let ocr_auto_status = OcrAutoStatus {
+            enabled: false,
+            state: "idle".into(),
+            source_id: None,
+            watcher_name: initial_watcher,
+            consecutive_errors: 0,
+            last_scan_ms: None,
+            last_error: None,
+            last_activity: None,
+        };
         let (state_tx, _) = broadcast::channel(64);
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
@@ -556,6 +579,10 @@ impl PlayController {
                 custom_hook_processes: Mutex::new(custom_hook_processes),
                 replacements: Mutex::new(replacements),
                 texthooker_settings: Mutex::new(texthooker_settings),
+                ocr_settings: Mutex::new(ocr_settings),
+                ocr_cache: Mutex::new(RecentOcrCache::new()),
+                ocr_auto_status: Mutex::new(ocr_auto_status),
+                ocr_auto_cancel: Mutex::new(None),
                 runtime: Mutex::new(ActiveRuntime::default()),
                 engine_cancel: Mutex::new(None),
                 launch_logs,
@@ -1388,6 +1415,429 @@ impl PlayController {
         }
         self.broadcast_overlay();
         Ok(settings)
+    }
+
+    pub fn get_ocr_overview(&self) -> OcrOverviewSnapshot {
+        let engines = list_ocr_engines(&self.inner.app_data_dir, &self.inner.resource_dirs);
+        let settings = self
+            .inner
+            .ocr_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let watcher = resolve_auto_ocr_watcher_label(&settings, &engines);
+        let mut auto_status = self
+            .inner
+            .ocr_auto_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        auto_status.watcher_name = watcher;
+        OcrOverviewSnapshot {
+            engines,
+            settings,
+            auto_status,
+        }
+    }
+
+    pub fn save_ocr_settings(
+        &self,
+        mut settings: OcrSettings,
+    ) -> Result<OcrOverviewSnapshot, DbError> {
+        settings.normalize();
+        {
+            let mut guard = self
+                .inner
+                .ocr_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = settings.clone();
+        }
+        save_json_atomic(
+            &self.inner.app_data_dir.join("play").join("ocr_settings.json"),
+            &settings,
+        )?;
+        // Clear recent OCR cache when engine/filter settings change so next Scan is fresh.
+        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+            cache.clear();
+        }
+        Ok(self.get_ocr_overview())
+    }
+
+    pub fn set_source_crop(
+        &self,
+        source_key: &str,
+        crop: Option<NormalizedRect>,
+    ) -> Result<OcrOverviewSnapshot, DbError> {
+        let key = source_key.trim().to_string();
+        if key.is_empty() {
+            return Err(DbError::Validation("sourceKey is required".into()));
+        }
+        let updated = {
+            let mut guard = self
+                .inner
+                .ocr_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(rect) = crop.map(|r| r.clamped()) {
+                let is_full = rect.x <= 0.005
+                    && rect.y <= 0.005
+                    && rect.width >= 0.99
+                    && rect.height >= 0.99;
+                if is_full {
+                    guard.per_source_crops.remove(&key);
+                } else {
+                    guard.per_source_crops.insert(key.clone(), rect);
+                }
+            } else {
+                guard.per_source_crops.remove(&key);
+            }
+            guard.clone()
+        };
+        save_json_atomic(
+            &self.inner.app_data_dir.join("play").join("ocr_settings.json"),
+            &updated,
+        )?;
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_region_norm = crop.map(|r| r.clamped());
+        }
+        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+            cache.clear();
+        }
+        self.broadcast_snapshot();
+        Ok(self.get_ocr_overview())
+    }
+
+    /// Captures the chosen window/display (cropped to the source's saved OCR region
+    /// if configured), runs the active OCR engine, applies furigana/small-text
+    /// filtering, updates overlay alignment, and emits new lines to the Reading Log.
+    pub async fn scan_ocr_once(
+        &self,
+        source_id: &str,
+        force: bool,
+    ) -> Result<OcrScanResult, DbError> {
+        let started = std::time::Instant::now();
+        let source_id_owned = source_id.trim().to_string();
+        if source_id_owned.is_empty() {
+            return Err(DbError::Validation(
+                "Choose a capture source before scanning.".into(),
+            ));
+        }
+
+        let settings = self
+            .inner
+            .ocr_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let crop = settings.per_source_crops.get(&source_id_owned).copied();
+        let binarize = settings.binarize;
+        let engine = settings.active_engine;
+
+        let capture_req = CaptureRequest {
+            source_id: source_id_owned.clone(),
+            crop,
+            binarize,
+        };
+        let inner_clone = self.inner.clone();
+        let captured = tokio::task::spawn_blocking(move || {
+            inner_clone
+                .capture
+                .capture_frame(&capture_req)
+                .map_err(|e| DbError::Validation(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Validation(format!("Capture worker failed: {e}")))??;
+
+        let frame = captured.to_ocr_frame();
+        if force {
+            if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+                cache.clear();
+            }
+        } else if let Ok(cache) = self.inner.ocr_cache.lock() {
+            if let Some(hit) = cache.lookup(&frame) {
+                return Ok(OcrScanResult {
+                    engine,
+                    lines: hit.lines,
+                    blocks: hit.blocks,
+                    emitted_line: None,
+                    cached: true,
+                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                });
+            }
+        }
+
+        let raw_lines = run_ocr_engine(
+            engine,
+            frame.clone(),
+            self.inner.app_data_dir.clone(),
+            self.inner.resource_dirs.clone(),
+        )
+        .await
+        .map_err(DbError::Validation)?;
+
+        let lines = if settings.filter_furigana {
+            filter_furigana_lines(raw_lines, settings.furigana_strength)
+        } else {
+            raw_lines
+        };
+        let blocks = group_ocr_lines_into_blocks(&lines);
+
+        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+            cache.insert(
+                &frame,
+                super::ocr::OcrObservation {
+                    engine: engine.display_name().to_string(),
+                    lines: lines.clone(),
+                    blocks: blocks.clone(),
+                    cached: false,
+                    observed_at_ms: frame.captured_at_ms,
+                },
+            );
+        }
+
+        let emitted_line = if !lines.is_empty() {
+            let _ = self.align_overlay_with_ocr(lines.clone());
+            self.ingest_ocr_observation(lines.clone()).await?
+        } else {
+            None
+        };
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Ok(mut st) = self.inner.ocr_auto_status.lock() {
+            st.last_scan_ms = Some(now_ms);
+            st.last_error = None;
+            st.consecutive_errors = 0;
+            st.last_activity = Some(if emitted_line.is_some() {
+                format!("Scanned {} line(s) via {}", lines.len(), engine.display_name())
+            } else if lines.is_empty() {
+                format!("No text found ({})", engine.display_name())
+            } else {
+                format!("Unchanged ({})", engine.display_name())
+            });
+        }
+
+        Ok(OcrScanResult {
+            engine,
+            lines,
+            blocks,
+            emitted_line,
+            cached: false,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    /// Turns Kimochi-style **Auto OCR** on or off for `source_id`.
+    /// Watches the cropped region with adaptive polling, waits for `settle_readings`
+    /// identical frames (up to `max_wait_ms`), respects `min_interval_ms`, and
+    /// auto-pauses after 5 consecutive errors.
+    pub fn set_auto_ocr_enabled(
+        &self,
+        enabled: bool,
+        source_id: Option<String>,
+    ) -> OcrAutoStatus {
+        // Cancel any previously running watcher loop first.
+        {
+            let mut cancel_guard = self
+                .inner
+                .ocr_auto_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(flag) = cancel_guard.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let engines = list_ocr_engines(&self.inner.app_data_dir, &self.inner.resource_dirs);
+        let settings = self
+            .inner
+            .ocr_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let watcher_name = resolve_auto_ocr_watcher_label(&settings, &engines);
+
+        let target_source = source_id.and_then(|s| {
+            let trimmed = s.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+
+        if !enabled || target_source.is_none() {
+            let mut st = self
+                .inner
+                .ocr_auto_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            st.enabled = false;
+            st.state = "idle".into();
+            st.source_id = target_source;
+            st.watcher_name = watcher_name;
+            st.consecutive_errors = 0;
+            st.last_activity = Some("Auto OCR off".into());
+            return st.clone();
+        }
+
+        let source_id_str = target_source.clone().unwrap();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut cancel_guard = self
+                .inner
+                .ocr_auto_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *cancel_guard = Some(Arc::clone(&cancel_flag));
+        }
+        let status_snap = {
+            let mut st = self
+                .inner
+                .ocr_auto_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            st.enabled = true;
+            st.state = "watching".into();
+            st.source_id = Some(source_id_str.clone());
+            st.watcher_name = watcher_name;
+            st.consecutive_errors = 0;
+            st.last_error = None;
+            st.last_activity = Some("Auto OCR watching".into());
+            st.clone()
+        };
+
+        let ctrl = self.clone();
+        tokio::spawn(async move {
+            let mut last_scanned_dhash: Option<u64> = None;
+            let mut candidate_dhash: Option<u64> = None;
+            let mut stable_count: u8 = 0;
+            let mut change_started_at: Option<std::time::Instant> = None;
+            let mut last_ocr_at: Option<std::time::Instant> = None;
+            let mut consecutive_errors: u32 = 0;
+
+            while !cancel_flag.load(Ordering::Relaxed) {
+                let cfg = ctrl
+                    .inner
+                    .ocr_settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let crop = cfg.per_source_crops.get(&source_id_str).copied();
+                let req = CaptureRequest {
+                    source_id: source_id_str.clone(),
+                    crop,
+                    binarize: cfg.binarize,
+                };
+                let inner_c = ctrl.inner.clone();
+                let cap_res = tokio::task::spawn_blocking(move || inner_c.capture.capture_frame(&req))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+
+                let mut idle_frame = true;
+                match cap_res {
+                    Ok(frame) => {
+                        let dhash = frame.dhash;
+                        let differs_from_last_scan = last_scanned_dhash
+                            .map(|prev| (prev ^ dhash).count_ones() > 2)
+                            .unwrap_or(true);
+
+                        if differs_from_last_scan {
+                            idle_frame = false;
+                            let same_as_candidate = candidate_dhash
+                                .map(|cand| (cand ^ dhash).count_ones() <= 1)
+                                .unwrap_or(false);
+                            if same_as_candidate {
+                                stable_count = stable_count.saturating_add(1);
+                            } else {
+                                candidate_dhash = Some(dhash);
+                                stable_count = 1;
+                                change_started_at = Some(std::time::Instant::now());
+                            }
+
+                            let waited_long_enough = change_started_at
+                                .is_some_and(|t| t.elapsed().as_millis() >= u128::from(cfg.max_wait_ms));
+                            let settled = stable_count >= cfg.settle_readings || waited_long_enough;
+                            let interval_ok = last_ocr_at
+                                .map(|t| t.elapsed().as_millis() >= u128::from(cfg.min_interval_ms))
+                                .unwrap_or(true);
+
+                            if settled && interval_ok {
+                                if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                                    st.state = "scanning".into();
+                                }
+                                match ctrl.scan_ocr_once(&source_id_str, false).await {
+                                    Ok(_) => {
+                                        last_scanned_dhash = Some(dhash);
+                                        candidate_dhash = None;
+                                        stable_count = 0;
+                                        change_started_at = None;
+                                        last_ocr_at = Some(std::time::Instant::now());
+                                        consecutive_errors = 0;
+                                        if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                                            st.state = "watching".into();
+                                        }
+                                    }
+                                    Err(err) => {
+                                        consecutive_errors += 1;
+                                        last_ocr_at = Some(std::time::Instant::now());
+                                        if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                                            st.consecutive_errors = consecutive_errors;
+                                            st.last_error = Some(err.to_string());
+                                            if consecutive_errors >= 5 {
+                                                st.enabled = false;
+                                                st.state = "paused_error".into();
+                                                st.last_activity = Some(
+                                                    "Auto OCR paused after repeated errors".into(),
+                                                );
+                                                break;
+                                            }
+                                            st.state = "watching".into();
+                                        }
+                                    }
+                                }
+                            } else if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                                st.state = "settling".into();
+                            }
+                        } else {
+                            candidate_dhash = None;
+                            stable_count = 0;
+                            change_started_at = None;
+                            if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                                if st.state != "watching" {
+                                    st.state = "watching".into();
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        consecutive_errors += 1;
+                        if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                            st.consecutive_errors = consecutive_errors;
+                            st.last_error = Some(err);
+                            if consecutive_errors >= 5 {
+                                st.enabled = false;
+                                st.state = "paused_error".into();
+                                st.last_activity =
+                                    Some("Auto OCR paused after capture errors".into());
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let sleep_ms = if cfg.adaptive_polling {
+                    if idle_frame {
+                        (cfg.base_poll_ms * 2).min(2000)
+                    } else {
+                        (cfg.base_poll_ms / 2).max(200)
+                    }
+                } else {
+                    cfg.base_poll_ms
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(u64::from(sleep_ms))).await;
+            }
+        });
+
+        status_snap
     }
 
     pub fn search_agent_scripts(
