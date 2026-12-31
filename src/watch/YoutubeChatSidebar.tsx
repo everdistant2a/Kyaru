@@ -154,7 +154,8 @@ export function YoutubeChatSidebar({
   autoScrollRef.current = autoScroll;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const programmaticScrollRef = useRef(false);
+  const scrollTokenRef = useRef(0);
+  const userScrollIntentUntilRef = useRef(0);
   const lastScrollTopRef = useRef(0);
 
   const seenIdsRef = useRef<Set<string>>(new Set());
@@ -177,6 +178,8 @@ export function YoutubeChatSidebar({
     setReplayBuffer([]);
     setAutoScroll(true);
     autoScrollRef.current = true;
+    scrollTokenRef.current = 0;
+    userScrollIntentUntilRef.current = 0;
     lastScrollTopRef.current = 0;
     seenIdsRef.current = new Set();
     continuationRef.current = null;
@@ -417,20 +420,26 @@ export function YoutubeChatSidebar({
   const scrollToBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    programmaticScrollRef.current = true;
+    const token = scrollTokenRef.current + 1;
+    scrollTokenRef.current = token;
     el.scrollTop = el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
-    // Clear on next animation frame after any browser-dispatched scroll event settles.
+    // Clear only when this call is still the latest pending programmatic scroll.
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => {
-        if (autoScrollRef.current && scrollContainerRef.current) {
+        if (scrollTokenRef.current !== token) return;
+        if (
+          autoScrollRef.current &&
+          Date.now() > userScrollIntentUntilRef.current &&
+          scrollContainerRef.current
+        ) {
           scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
           lastScrollTopRef.current = scrollContainerRef.current.scrollTop;
         }
-        programmaticScrollRef.current = false;
+        scrollTokenRef.current = 0;
       });
-    } else {
-      programmaticScrollRef.current = false;
+    } else if (scrollTokenRef.current === token) {
+      scrollTokenRef.current = 0;
     }
   }, []);
 
@@ -441,38 +450,72 @@ export function YoutubeChatSidebar({
     scrollToBottom();
   }, [autoScroll, lastMessageId, open, scrollToBottom]);
 
-  // Keep pinned to the bottom when emoji images load or wrapped text expands height.
+  // Keep pinned to the bottom when emoji images load, wrapped text expands height,
+  // or the outer scroll container resizes (window resize, fullscreen, chrome toggle).
   useEffect(() => {
     if (!open || typeof ResizeObserver === "undefined") return;
     const content = contentRef.current;
-    if (!content) return;
+    const container = scrollContainerRef.current;
+    if (!content && !container) return;
     const observer = new ResizeObserver(() => {
       if (autoScrollRef.current) {
         scrollToBottom();
       }
     });
-    observer.observe(content);
+    if (content) observer.observe(content);
+    if (container) observer.observe(container);
     return () => observer.disconnect();
   }, [open, scrollToBottom]);
+
+  const markUserScrollIntent = useCallback(() => {
+    userScrollIntentUntilRef.current = Date.now() + 600;
+    // User gesture immediately supersedes any in-flight programmatic scroll.
+    scrollTokenRef.current = 0;
+  }, []);
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.deltaY < 0) {
+        markUserScrollIntent();
+      }
+    },
+    [markUserScrollIntent],
+  );
+
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+        markUserScrollIntent();
+      }
+    },
+    [markUserScrollIntent],
+  );
 
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    if (programmaticScrollRef.current) {
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const scrolledUp = el.scrollTop < lastScrollTopRef.current;
     lastScrollTopRef.current = el.scrollTop;
+
     if (distFromBottom <= 48) {
+      userScrollIntentUntilRef.current = 0;
       if (!autoScrollRef.current) setAutoScroll(true);
-    } else if (scrolledUp) {
+      return;
+    }
+
+    // Ignore upward scrollTop shifts caused by programmatic jumps, ring-buffer
+    // pruning at the top of the list, or async WebKitGTK layout adjustments.
+    if (scrollTokenRef.current > 0) {
+      return;
+    }
+    if (scrolledUp && Date.now() <= userScrollIntentUntilRef.current) {
       if (autoScrollRef.current) setAutoScroll(false);
     }
   }, []);
 
   const handleJumpToLatest = useCallback(() => {
+    userScrollIntentUntilRef.current = 0;
     autoScrollRef.current = true;
     setAutoScroll(true);
     scrollToBottom();
@@ -597,7 +640,11 @@ export function YoutubeChatSidebar({
           ref={scrollContainerRef}
           data-testid="youtube-chat-scroll-container"
           onScroll={handleScroll}
-          className="h-full overflow-y-auto px-2.5 py-2"
+          onWheel={handleWheel}
+          onTouchStart={markUserScrollIntent}
+          onPointerDown={markUserScrollIntent}
+          onKeyDown={handleContainerKeyDown}
+          className="h-full overflow-y-auto px-2.5 py-2 [overflow-anchor:none]"
         >
           <div ref={contentRef} className="space-y-1.5">
           {loading && visibleMessages.length === 0 && (

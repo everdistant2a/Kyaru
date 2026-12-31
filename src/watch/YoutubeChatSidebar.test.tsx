@@ -280,4 +280,80 @@ describe("VideoPlayer YouTube Live integration", () => {
     fireEvent.click(screen.getByTestId("sidebar-tab-transcript"));
     expect(screen.queryByTestId("youtube-chat-sidebar")).toBeNull();
   });
+
+  it("ignores non-user upward scrollTop shifts from pruning but pauses auto-scroll on real upward wheel scroll", async () => {
+    const services = createMockServices();
+    vi.spyOn(services, "initYoutubeChat").mockResolvedValue({
+      videoId: "dQw4w9WgXcQ",
+      apiKey: "test-key",
+      clientVersion: "2.20260101.00.00",
+      isReplay: false,
+      continuation: "CONT_1",
+      available: true,
+      unavailableReason: null,
+    });
+    vi.spyOn(services, "pollYoutubeChat").mockResolvedValue({
+      messages: [
+        {
+          id: "m-1",
+          authorName: "視聴者",
+          authorPhotoUrl: null,
+          isOwner: false,
+          isModerator: false,
+          isMember: false,
+          runs: [{ kind: "text", text: "こんにちは" }],
+          plainText: "こんにちは",
+          superchatAmount: null,
+          timestampText: "12:00",
+          timestampUsec: null,
+          videoOffsetMs: null,
+        },
+      ],
+      nextContinuation: null,
+      timeoutMs: 4000,
+      isReplay: false,
+      ended: true,
+    });
+
+    render(
+      <YoutubeChatSidebar
+        services={services}
+        videoUrlOrId="dQw4w9WgXcQ"
+        currentTime={0}
+        isPlaying={true}
+        open={true}
+        onLookupText={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("こんにちは")).toBeTruthy();
+    });
+
+    const scroller = screen.getByTestId("youtube-chat-scroll-container");
+    Object.defineProperty(scroller, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(scroller, "clientHeight", { value: 300, configurable: true });
+
+    // Start near bottom
+    scroller.scrollTop = 700;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole("button", { name: /Jump to latest/i })).toBeNull();
+
+    // Simulated upward shift with NO user gesture (e.g. ring-buffer pruning / scroll-anchor)
+    scroller.scrollTop = 400;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole("button", { name: /Jump to latest/i })).toBeNull();
+
+    // Genuine user upward wheel gesture followed by scroll up pauses auto-scroll
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    scroller.scrollTop = 250;
+    fireEvent.scroll(scroller);
+    const jumpBtn = screen.getByRole("button", { name: /Jump to latest/i });
+    expect(jumpBtn).toBeTruthy();
+
+    // Clicking Jump to latest re-pins and hides the button
+    fireEvent.click(jumpBtn);
+    expect(screen.queryByRole("button", { name: /Jump to latest/i })).toBeNull();
+    expect(scroller.scrollTop).toBe(1000);
+  });
 });
