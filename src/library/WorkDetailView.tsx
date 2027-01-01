@@ -536,7 +536,7 @@ export function WorkDetailView({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6">
+      <div className="mx-auto w-full max-w-[2200px] space-y-5 px-4 py-5 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -768,273 +768,390 @@ export function WorkDetailView({
           </div>
         )}
 
-        <section className="m3-card-28 p-6">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-5">
-              <div className="relative">
-                <input
-                  ref={coverInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  onChange={handleCoverInputChange}
-                  className="hidden"
+        <section className="m3-card-28 p-5 sm:p-6 lg:p-7">
+          <div className="flex flex-col gap-6 md:flex-row md:items-start lg:gap-8">
+            <div className="relative mx-auto shrink-0 md:mx-0">
+              <input
+                ref={coverInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleCoverInputChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={coverUploading}
+                onClick={() => coverInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCoverDragOver(true);
+                }}
+                onDragLeave={() => setCoverDragOver(false)}
+                onDrop={handleCoverDrop}
+                aria-label="Change cover image"
+                title="Click or drop an image file to change cover"
+                className={`group relative block overflow-hidden rounded-2xl focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] cursor-pointer ${
+                  coverDragOver ? "ring-2 ring-[var(--m3-primary)]" : ""
+                }`}
+              >
+                <CoverImage
+                  services={services}
+                  sha256={work.coverBlobSha256}
+                  title={work.title}
+                  className="aspect-[2/3] w-40 shadow-xl sm:w-44 lg:w-52 xl:w-60"
                 />
-                <button
-                  type="button"
-                  disabled={coverUploading}
-                  onClick={() => coverInputRef.current?.click()}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setCoverDragOver(true);
-                  }}
-                  onDragLeave={() => setCoverDragOver(false)}
-                  onDrop={handleCoverDrop}
-                  aria-label="Change cover image"
-                  title="Click or drop an image file to change cover"
-                  className={`group relative block rounded-2xl focus:outline-none focus:ring-2 focus:ring-[var(--m3-primary)] cursor-pointer ${
-                    coverDragOver ? "ring-2 ring-[var(--m3-primary)]" : ""
-                  }`}
-                >
-                  <CoverImage
-                    services={services}
-                    sha256={work.coverBlobSha256}
-                    title={work.title}
-                    className="h-32 w-24 shadow-md"
-                  />
-                  <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-2xl bg-black/55 text-[10px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-                    <ImagePlus className="h-4 w-4" />
-                    {coverUploading ? "Uploading..." : "Change cover"}
-                  </span>
-                </button>
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-                    {work.title}
-                  </h1>
-                  <button
-                    type="button"
-                    onClick={handleCopyTitle}
-                    aria-label="Copy title"
-                    title={copiedTitle ? "Copied!" : "Copy title"}
-                    className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
-                  >
-                    {copiedTitle ? (
-                      <Check className="h-4 w-4 text-[var(--m3-primary)]" />
-                    ) : (
-                      <Copy className="h-4 w-4" />
-                    )}
-                  </button>
-                  {distinctVariant && (
-                    <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                      {distinctVariant}
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-[var(--m3-on-surface-variant)]">
-                  <select
-                    value={work.trackingStatus}
-                    disabled={quickBusy}
-                    aria-label="Work tracking status"
-                    onChange={(e) =>
-                      void handleQuickTrackingChange(e.target.value as TrackingStatus)
-                    }
-                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)]"
-                  >
-                    {TRACKING_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                  <span
-                    title={`${work.category} · ${mediaType}`}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 font-medium text-[var(--m3-on-surface-variant)]"
-                  >
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor:
-                          CATEGORY_THEME_COLORS[work.category] ??
-                          "var(--m3-primary)",
-                      }}
-                    />
-                    <span>{mediaType}</span>
-                  </span>
-                  {mediaType.toLowerCase() !== work.category.toLowerCase() && (
-                    <span className="rounded-full bg-[var(--m3-primary-container)] px-3 py-0.5 font-medium text-[var(--m3-on-primary-container)]">
-                      {work.category}
-                    </span>
-                  )}
-                  {suggestedCategory && (
-                    <button
-                      type="button"
-                      disabled={quickBusy}
-                      onClick={() => void handleQuickCategoryChange(suggestedCategory)}
-                      title={`Default category for ${mediaType} is ${suggestedCategory}`}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--m3-primary)]/40 hover:text-[var(--m3-on-surface)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <span>Move to {suggestedCategory}</span>
-                    </button>
-                  )}
-                  <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5">
-                    {work.language}
-                  </span>
-                  {work.status === "Archived" && (
-                    <span className="rounded-full bg-[var(--warning)]/20 px-2.5 py-0.5 text-[var(--warning)]">
-                      Archived
-                    </span>
-                  )}
-                </div>
-
-                {siblingVariants.length > 1 && onSelectWork && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                      Variants:
-                    </span>
-                    {siblingVariants.map((sv) => {
-                      const active = sv.uid === work.uid;
-                      return (
-                        <button
-                          key={sv.uid}
-                          type="button"
-                          disabled={active}
-                          onClick={() => onSelectWork(sv.uid)}
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                            active
-                              ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
-                              : "border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                          }`}
-                        >
-                          {sv.variant || "Original"}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {work.seriesUid && (
-                  <div className="mt-3 space-y-2 border-t border-[var(--m3-outline-variant)]/35 pt-2.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenSeries?.(work.seriesUid!)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
-                      >
-                        <Layers className="h-3.5 w-3.5" />
-                        <span>
-                          Series: {work.seriesTitle || "Linked Series"}
-                          {work.seriesLabel?.trim()
-                            ? ` · ${work.seriesLabel.trim()}`
-                            : typeof work.seriesOrder === "number" &&
-                                Number.isFinite(work.seriesOrder)
-                              ? ` · #${work.seriesOrder}`
-                              : ""}
-                        </span>
-                      </button>
-                    </div>
-                    {(() => {
-                      const seriesSiblings = (allWorks ?? [])
-                        .filter((w) => w.seriesUid === work.seriesUid)
-                        .sort(compareSeriesMembers);
-                      if (seriesSiblings.length <= 1 || !onSelectWork) return null;
-                      return (
-                        <div
-                          className="flex items-center gap-1.5 overflow-x-auto pb-1"
-                          aria-label="Series volumes"
-                        >
-                          {seriesSiblings.map((sib, idx) => {
-                            const isCurrent = sib.uid === work.uid;
-                            const label =
-                              sib.seriesLabel?.trim() ||
-                              (typeof sib.seriesOrder === "number" &&
-                              Number.isFinite(sib.seriesOrder)
-                                ? `#${sib.seriesOrder}`
-                                : `#${idx + 1}`);
-                            return (
-                              <button
-                                key={sib.uid}
-                                type="button"
-                                disabled={isCurrent}
-                                onClick={() => onSelectWork(sib.uid)}
-                                title={`${label} — ${sib.title} (${sib.trackingStatus})`}
-                                className={`relative shrink-0 overflow-hidden rounded-md transition ${
-                                  isCurrent
-                                    ? "ring-2 ring-[var(--m3-primary)]"
-                                    : "opacity-75 hover:opacity-100 cursor-pointer"
-                                }`}
-                              >
-                                <CoverImage
-                                  services={services}
-                                  sha256={sib.coverBlobSha256}
-                                  title={sib.title}
-                                  className="h-[40px] w-[28px] rounded-md"
-                                />
-                                {sib.trackingStatus === "Complete" && (
-                                  <span
-                                    aria-hidden="true"
-                                    className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--m3-success)] ring-1 ring-black/40"
-                                  />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
+                <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-2xl bg-black/55 text-xs font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                  <ImagePlus className="h-5 w-5" />
+                  {coverUploading ? "Uploading..." : "Change cover"}
+                </span>
+              </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-4 text-right">
-              <div>
-                <div className="text-xs text-[var(--text-muted)]">Units</div>
-                <div className="text-lg font-semibold text-[var(--text-primary)]">
-                  {completedUnits} / {units.length || work.unitCountTarget}
+            <div className="flex min-w-0 flex-1 flex-col gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)] lg:text-3xl">
+                      {work.title}
+                    </h1>
+                    <button
+                      type="button"
+                      onClick={handleCopyTitle}
+                      aria-label="Copy title"
+                      title={copiedTitle ? "Copied!" : "Copy title"}
+                      className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--m3-surface-high)] hover:text-[var(--m3-on-surface)] cursor-pointer"
+                    >
+                      {copiedTitle ? (
+                        <Check className="h-4 w-4 text-[var(--m3-primary)]" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                    </button>
+                    {distinctVariant && (
+                      <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                        {distinctVariant}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-[var(--m3-on-surface-variant)]">
+                    <select
+                      value={work.trackingStatus}
+                      disabled={quickBusy}
+                      aria-label="Work tracking status"
+                      onChange={(e) =>
+                        void handleQuickTrackingChange(e.target.value as TrackingStatus)
+                      }
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)]"
+                    >
+                      {TRACKING_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      title={`${work.category} · ${mediaType}`}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 font-medium text-[var(--m3-on-surface-variant)]"
+                    >
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{
+                          backgroundColor:
+                            CATEGORY_THEME_COLORS[work.category] ??
+                            "var(--m3-primary)",
+                        }}
+                      />
+                      <span>{mediaType}</span>
+                    </span>
+                    {mediaType.toLowerCase() !== work.category.toLowerCase() && (
+                      <span className="rounded-full bg-[var(--m3-primary-container)] px-3 py-0.5 font-medium text-[var(--m3-on-primary-container)]">
+                        {work.category}
+                      </span>
+                    )}
+                    {suggestedCategory && (
+                      <button
+                        type="button"
+                        disabled={quickBusy}
+                        onClick={() => void handleQuickCategoryChange(suggestedCategory)}
+                        title={`Default category for ${mediaType} is ${suggestedCategory}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--m3-primary)]/40 hover:text-[var(--m3-on-surface)] disabled:opacity-50 cursor-pointer"
+                      >
+                        <span>Move to {suggestedCategory}</span>
+                      </button>
+                    )}
+                    <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5">
+                      {work.language}
+                    </span>
+                    {work.status === "Archived" && (
+                      <span className="rounded-full bg-[var(--warning)]/20 px-2.5 py-0.5 text-[var(--warning)]">
+                        Archived
+                      </span>
+                    )}
+                  </div>
+
+                  {siblingVariants.length > 1 && onSelectWork && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Variants:
+                      </span>
+                      {siblingVariants.map((sv) => {
+                        const active = sv.uid === work.uid;
+                        return (
+                          <button
+                            key={sv.uid}
+                            type="button"
+                            disabled={active}
+                            onClick={() => onSelectWork(sv.uid)}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                              active
+                                ? "bg-[var(--m3-primary)] text-[var(--m3-on-primary)]"
+                                : "border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                            }`}
+                          >
+                            {sv.variant || "Original"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {work.seriesUid && (
+                    <div className="mt-3 space-y-2 border-t border-[var(--m3-outline-variant)]/35 pt-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenSeries?.(work.seriesUid!)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--m3-primary-container)] px-3 py-1 text-xs font-semibold text-[var(--m3-on-primary-container)] hover:opacity-95 cursor-pointer"
+                        >
+                          <Layers className="h-3.5 w-3.5" />
+                          <span>
+                            Series: {work.seriesTitle || "Linked Series"}
+                            {work.seriesLabel?.trim()
+                              ? ` · ${work.seriesLabel.trim()}`
+                              : typeof work.seriesOrder === "number" &&
+                                  Number.isFinite(work.seriesOrder)
+                                ? ` · #${work.seriesOrder}`
+                                : ""}
+                          </span>
+                        </button>
+                      </div>
+                      {(() => {
+                        const seriesSiblings = (allWorks ?? [])
+                          .filter((w) => w.seriesUid === work.seriesUid)
+                          .sort(compareSeriesMembers);
+                        if (seriesSiblings.length <= 1 || !onSelectWork) return null;
+                        return (
+                          <div
+                            className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                            aria-label="Series volumes"
+                          >
+                            {seriesSiblings.map((sib, idx) => {
+                              const isCurrent = sib.uid === work.uid;
+                              const label =
+                                sib.seriesLabel?.trim() ||
+                                (typeof sib.seriesOrder === "number" &&
+                                Number.isFinite(sib.seriesOrder)
+                                  ? `#${sib.seriesOrder}`
+                                  : `#${idx + 1}`);
+                              return (
+                                <button
+                                  key={sib.uid}
+                                  type="button"
+                                  disabled={isCurrent}
+                                  onClick={() => onSelectWork(sib.uid)}
+                                  title={`${label} — ${sib.title} (${sib.trackingStatus})`}
+                                  className={`relative shrink-0 overflow-hidden rounded-md transition ${
+                                    isCurrent
+                                      ? "ring-2 ring-[var(--m3-primary)]"
+                                      : "opacity-75 hover:opacity-100 cursor-pointer"
+                                  }`}
+                                >
+                                  <CoverImage
+                                    services={services}
+                                    sha256={sib.coverBlobSha256}
+                                    title={sib.title}
+                                    className="h-[44px] w-[30px] rounded-md"
+                                  />
+                                  {sib.trackingStatus === "Complete" && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--m3-success)] ring-1 ring-black/40"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid shrink-0 grid-cols-3 gap-4 rounded-2xl bg-[var(--m3-surface)]/80 px-4 py-3 text-right">
+                  <div>
+                    <div className="text-xs text-[var(--text-muted)]">Units</div>
+                    <div className="m3-display-num text-lg font-semibold text-[var(--text-primary)]">
+                      {completedUnits} / {units.length || work.unitCountTarget}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--text-muted)]">Unit Chars</div>
+                    <div className="m3-display-num text-lg font-semibold text-[var(--text-primary)]">
+                      {totalUnitChars.toLocaleString()}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-[var(--text-muted)]">Target Chars</div>
+                    <div className="m3-display-num text-lg font-semibold text-[var(--text-primary)]">
+                      {resolveEffectiveCharacterTarget(work).toLocaleString()}
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-[var(--text-muted)]">Unit Chars</div>
-                <div className="text-lg font-semibold text-[var(--text-primary)]">
-                  {totalUnitChars.toLocaleString()}
+
+              {work.description && (
+                <p className="max-w-4xl whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {work.description}
+                </p>
+              )}
+
+              {telemetry && (
+                <div className="grid grid-cols-2 gap-3 text-xs xl:grid-cols-4">
+                  <div className="m3-card-20 space-y-1 p-4">
+                    <div className="text-[var(--m3-on-surface-variant)]">Logged Immersion</div>
+                    <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
+                      {formatDuration(
+                        telemetry.totalActiveSeconds + telemetry.totalLookupSeconds,
+                      )}
+                    </div>
+                    <div className="m3-display-num text-[11px] text-[var(--m3-on-surface-variant)]">
+                      Active {formatDuration(telemetry.totalActiveSeconds)} · Lookup {formatDuration(telemetry.totalLookupSeconds)}
+                    </div>
+                  </div>
+                  <div className="m3-card-20 space-y-1.5 p-4">
+                    <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
+                      <span>Chars Read</span>
+                      {telemetry.effectiveCharacterTarget > 0 && (
+                        <span className="m3-display-num font-semibold text-[var(--m3-primary)]">
+                          {Math.min(
+                            100,
+                            Math.round(
+                              (telemetry.totalCharsRead / telemetry.effectiveCharacterTarget) * 100,
+                            ),
+                          )}
+                          %
+                        </span>
+                      )}
+                    </div>
+                    <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
+                      {telemetry.totalCharsRead.toLocaleString()}
+                    </div>
+                    {telemetry.effectiveCharacterTarget > 0 && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--m3-surface-highest)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--m3-primary)]"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (telemetry.totalCharsRead / telemetry.effectiveCharacterTarget) * 100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="m3-card-20 space-y-1 p-4">
+                    <div className="text-[var(--m3-on-surface-variant)]">
+                      {manualSpeed !== null ? "Reading Speed (Custom)" : "Reading / Study Speed"}
+                    </div>
+                    <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
+                      {formatWorkSpeed(
+                        telemetry.category,
+                        telemetry.subcategory,
+                        telemetry.effectiveSpeedCph,
+                        telemetry.effectiveSpeedPph,
+                        telemetry.studyToRuntimeRatio,
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
+                      {manualSpeed !== null ? "Manual override active" : "Active reading pace (pauses excluded)"}
+                    </div>
+                  </div>
+                  <div className="m3-card-20 space-y-1 p-4">
+                    <div className="text-[var(--m3-on-surface-variant)]">Estimated Remaining</div>
+                    <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
+                      {telemetry.estimatedHoursRemaining !== null
+                        ? `${telemetry.estimatedHoursRemaining.toFixed(1)} hrs`
+                        : "—"}
+                    </div>
+                    <div className="m3-display-num text-[11px] text-[var(--m3-on-surface-variant)]">
+                      Target{" "}
+                      {telemetry.effectiveCharacterTarget > 0
+                        ? `${telemetry.effectiveCharacterTarget.toLocaleString()} chars`
+                        : `${units.length || work.unitCountTarget} units`}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-xs text-[var(--text-muted)]">Target Chars</div>
-                <div className="text-lg font-semibold text-[var(--text-primary)]">
-                  {resolveEffectiveCharacterTarget(work).toLocaleString()}
-                </div>
-              </div>
+              )}
             </div>
           </div>
 
-          {work.description && (
-            <p className="mt-4 whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
-              {work.description}
-            </p>
-          )}
+          {(tags.length > 0 || Object.keys(work.extraData).length > 0) && (
+            <div
+              className={`mt-5 grid grid-cols-1 gap-4 border-t border-[var(--m3-outline-variant)]/35 pt-4 ${
+                tags.length > 0 && Object.keys(work.extraData).length > 0
+                  ? "xl:grid-cols-2"
+                  : ""
+              }`}
+            >
+              {tags.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3.5">
+                  {groupByTagNamespace(tags, (t) => t.namespace).map((group) => (
+                    <div key={group.namespace} className="space-y-1">
+                      <div className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                        {group.label} ({group.items.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.items.map((tag) => (
+                          <span
+                            key={tag.uid}
+                            className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs text-[var(--m3-on-surface-variant)]"
+                          >
+                            {tag.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
-          {tags.length > 0 && (
-            <div className="mt-4 space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3">
-              {groupByTagNamespace(tags, (t) => t.namespace).map((group) => (
-                <div key={group.namespace} className="space-y-1">
-                  <div className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
-                    {group.label} ({group.items.length})
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {group.items.map((tag) => (
+              {Object.keys(work.extraData).length > 0 && (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3.5">
+                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    Facets &amp; Metadata
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(work.extraData).map(([k, v]) => (
                       <span
-                        key={tag.uid}
-                        className="rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs text-[var(--m3-on-surface-variant)]"
+                        key={k}
+                        className="rounded-full bg-[var(--m3-surface-high)] px-3 py-1 text-xs"
                       >
-                        {tag.name}
+                        <span className="font-medium text-[var(--m3-on-surface)]">
+                          {k}
+                        </span>
+                        {v !== "" && (
+                          <span className="text-[var(--m3-on-surface-variant)]">: {v}</span>
+                        )}
                       </span>
                     ))}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
           )}
 
@@ -1164,114 +1281,10 @@ export function WorkDetailView({
               </div>
             );
           })()}
-
-          {telemetry && (
-            <div className="mt-5 grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
-              <div className="m3-card-20 space-y-1 p-4">
-                <div className="text-[var(--m3-on-surface-variant)]">Logged Immersion</div>
-                <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
-                  {formatDuration(
-                    telemetry.totalActiveSeconds + telemetry.totalLookupSeconds,
-                  )}
-                </div>
-                <div className="m3-display-num text-[11px] text-[var(--m3-on-surface-variant)]">
-                  Active {formatDuration(telemetry.totalActiveSeconds)} · Lookup {formatDuration(telemetry.totalLookupSeconds)}
-                </div>
-              </div>
-              <div className="m3-card-20 space-y-1.5 p-4">
-                <div className="flex items-center justify-between text-[var(--m3-on-surface-variant)]">
-                  <span>Chars Read</span>
-                  {telemetry.effectiveCharacterTarget > 0 && (
-                    <span className="m3-display-num font-semibold text-[var(--m3-primary)]">
-                      {Math.min(
-                        100,
-                        Math.round(
-                          (telemetry.totalCharsRead / telemetry.effectiveCharacterTarget) * 100,
-                        ),
-                      )}
-                      %
-                    </span>
-                  )}
-                </div>
-                <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
-                  {telemetry.totalCharsRead.toLocaleString()}
-                </div>
-                {telemetry.effectiveCharacterTarget > 0 && (
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--m3-surface-highest)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--m3-primary)]"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round(
-                            (telemetry.totalCharsRead / telemetry.effectiveCharacterTarget) * 100,
-                          ),
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-              <div className="m3-card-20 space-y-1 p-4">
-                <div className="text-[var(--m3-on-surface-variant)]">
-                  {manualSpeed !== null ? "Reading Speed (Custom)" : "Reading / Study Speed"}
-                </div>
-                <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
-                  {formatWorkSpeed(
-                    telemetry.category,
-                    telemetry.subcategory,
-                    telemetry.effectiveSpeedCph,
-                    telemetry.effectiveSpeedPph,
-                    telemetry.studyToRuntimeRatio,
-                  )}
-                </div>
-                <div className="text-[11px] text-[var(--m3-on-surface-variant)]">
-                  {manualSpeed !== null ? "Manual override active" : "Active reading pace (pauses excluded)"}
-                </div>
-              </div>
-              <div className="m3-card-20 space-y-1 p-4">
-                <div className="text-[var(--m3-on-surface-variant)]">Estimated Remaining</div>
-                <div className="m3-display-num text-xl font-bold text-[var(--m3-on-surface)]">
-                  {telemetry.estimatedHoursRemaining !== null
-                    ? `${telemetry.estimatedHoursRemaining.toFixed(1)} hrs`
-                    : "—"}
-                </div>
-                <div className="m3-display-num text-[11px] text-[var(--m3-on-surface-variant)]">
-                  Target{" "}
-                  {telemetry.effectiveCharacterTarget > 0
-                    ? `${telemetry.effectiveCharacterTarget.toLocaleString()} chars`
-                    : `${units.length || work.unitCountTarget} units`}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {Object.keys(work.extraData).length > 0 && (
-            <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Facets &amp; Metadata
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {Object.entries(work.extraData).map(([k, v]) => (
-                  <span
-                    key={k}
-                    className="rounded-full bg-[var(--m3-surface)] px-3 py-1 text-xs"
-                  >
-                    <span className="font-medium text-[var(--m3-on-surface)]">
-                      {k}
-                    </span>
-                    {v !== "" && (
-                      <span className="text-[var(--m3-on-surface-variant)]">: {v}</span>
-                    )}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
         </section>
 
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          <section className="m3-card-28 p-5 sm:p-6 xl:col-span-7">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <section className="m3-card-28 p-5 sm:p-6 lg:col-span-7">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-[var(--m3-on-surface)]">
@@ -1408,7 +1421,7 @@ export function WorkDetailView({
 
                 <div
                   ref={unitsScrollRef}
-                  className="max-h-[520px] overflow-y-auto"
+                  className="max-h-[600px] overflow-y-auto"
                 >
                   <div
                     style={{
@@ -1512,7 +1525,7 @@ export function WorkDetailView({
             )}
           </section>
 
-          <section className="m3-card-28 p-5 sm:p-6 xl:col-span-5">
+          <section className="m3-card-28 p-5 sm:p-6 lg:col-span-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold text-[var(--m3-on-surface)]">
@@ -1553,7 +1566,7 @@ export function WorkDetailView({
                           </span>
                         )}
                         {s.notes && (
-                          <span className="max-w-[200px] truncate text-[var(--m3-on-surface-variant)]">
+                          <span className="max-w-[220px] truncate text-[var(--m3-on-surface-variant)] xl:max-w-[360px]">
                             {s.notes}
                           </span>
                         )}

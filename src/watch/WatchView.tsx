@@ -802,7 +802,7 @@ export function WatchView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-5 px-5 py-6 sm:px-8">
+    <div className="mx-auto w-full max-w-[2200px] space-y-5 px-5 py-6 sm:px-8">
       {/* Hidden subtitle file picker for per-episode Attach Subtitles */}
       <input
         ref={subInputRef}
@@ -1300,7 +1300,7 @@ export function WatchView({
       ) : selectedFranchiseSeries ? (
         /* Franchise Series -> Seasons Drilldown (100% stat-free) */
         <section
-          className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4"
+          className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
           data-testid="watch-franchise-series-grid"
         >
           {selectedFranchiseSeries.seasons.map((season, idx) => (
@@ -1367,7 +1367,7 @@ export function WatchView({
               <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
                 Continue Watching
               </h2>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                 {continueWatching.map(({ show, unit }) => {
                   const pct =
                     unit.durationSeconds > 0
@@ -1505,7 +1505,7 @@ export function WatchView({
                         No YouTube live streams added yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                         {liveStreamItems.map(({ show, unit }) => (
                           <div
                             key={unit.uid}
@@ -1585,7 +1585,7 @@ export function WatchView({
                         No anime or shows imported yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
                         {animeShelfEntries.map((entry) => {
                           if (entry.kind === "series") {
                             return (
@@ -1731,7 +1731,7 @@ export function WatchView({
                         No YouTube videos imported yet.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
                         {youtubeShows.map((show) => {
                           const vodUnits = show.units.filter(
                             (u) => !isLiveStreamUnit(u),

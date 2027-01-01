@@ -224,7 +224,7 @@ export function ActivityFlowChart({
           <div className="overflow-x-auto">
             <svg
               viewBox={`0 0 ${Math.max(400, buckets.length * 28 + 20)} 172`}
-              className="h-44 w-full min-w-[400px]"
+              className="h-48 w-full min-w-[400px] lg:h-56 xl:h-64"
               role="img"
               aria-label="Daily immersion stacked bar chart"
             >

@@ -1001,7 +1001,7 @@ export function BookshelfView({
   if (selectedSeries) {
     const isRenamingSelectedSeries = renamingWorkUid === selectedSeries.uid;
     return (
-      <div className="mx-auto w-full max-w-7xl space-y-5 px-5 py-6 sm:px-8">
+      <div className="mx-auto w-full max-w-[2200px] space-y-5 px-5 py-6 sm:px-8">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <button
             type="button"
@@ -1695,7 +1695,7 @@ export function BookshelfView({
   }
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-5 px-5 py-6 sm:px-8">
+    <div className="mx-auto w-full max-w-[2200px] space-y-5 px-5 py-6 sm:px-8">
       {/* Unified Header */}
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">

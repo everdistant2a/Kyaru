@@ -385,8 +385,8 @@ export function SeriesDetailView({
   }
 
   return (
-    <div className="h-full overflow-y-auto px-4 py-5 sm:px-6">
-      <div className="mx-auto max-w-6xl space-y-6">
+    <div className="h-full overflow-y-auto px-4 py-5 sm:px-6 lg:px-8">
+      <div className="mx-auto w-full max-w-[2200px] space-y-6">
         {/* Top bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
@@ -453,144 +453,148 @@ export function SeriesDetailView({
         )}
 
         {/* Series Header Card */}
-        <section className="m3-card-28 p-6">
-          <div className="flex flex-wrap items-start gap-5">
-            {series?.coverBlobSha256 ? (
-              <CoverImage
-                services={services}
-                sha256={series.coverBlobSha256}
-                title={series.title}
-                className="h-32 w-24 shrink-0 rounded-2xl shadow-md"
-              />
-            ) : fanCovers.length > 0 ? (
-              <div className="relative flex h-32 w-28 shrink-0 items-center justify-center">
-                {fanCovers.map((sha, idx) => (
-                  <div
-                    key={sha}
-                    style={{
-                      transform: `translateX(${(idx - 1) * 10}px) rotate(${(idx - 1) * 6}deg)`,
-                      zIndex: idx + 1,
-                    }}
-                    className="absolute shadow-md"
-                  >
-                    <CoverImage
-                      services={services}
-                      sha256={sha}
-                      title={series?.title ?? "Series cover"}
-                      className="h-28 w-20 rounded-xl"
-                    />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="flex h-32 w-24 shrink-0 items-center justify-center rounded-2xl bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]">
-                <Layers className="h-8 w-8" />
-              </div>
-            )}
-
-            <div className="min-w-0 flex-1 space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary-container)]">
-                  <Layers className="h-3 w-3" />
-                  Series Analytics
-                </span>
-                {series?.variant && (
-                  <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                    {series.variant}
-                  </span>
-                )}
-                {linkedJitenUrl && (
-                  <a
-                    href={linkedJitenUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      void services.openExternalUrl(linkedJitenUrl).catch(() => {});
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-primary)] hover:underline cursor-pointer"
-                  >
-                    <span>Jiten.moe</span>
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
-              </div>
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)]">
-                {series?.title ?? "Series"}
-              </h1>
-              {series?.description && (
-                <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
-                  {series.description}
-                </p>
+        <section className="m3-card-28 p-5 sm:p-6 lg:p-7">
+          <div className="flex flex-col gap-6 md:flex-row md:items-start lg:gap-8">
+            <div className="mx-auto shrink-0 md:mx-0">
+              {series?.coverBlobSha256 ? (
+                <CoverImage
+                  services={services}
+                  sha256={series.coverBlobSha256}
+                  title={series.title}
+                  className="aspect-[2/3] w-40 rounded-2xl shadow-xl sm:w-44 lg:w-52 xl:w-56"
+                />
+              ) : fanCovers.length > 0 ? (
+                <div className="relative flex h-56 w-44 shrink-0 items-center justify-center lg:h-64 lg:w-52">
+                  {fanCovers.map((sha, idx) => (
+                    <div
+                      key={sha}
+                      style={{
+                        transform: `translateX(${(idx - 1) * 14}px) rotate(${(idx - 1) * 6}deg)`,
+                        zIndex: idx + 1,
+                      }}
+                      className="absolute shadow-lg"
+                    >
+                      <CoverImage
+                        services={services}
+                        sha256={sha}
+                        title={series?.title ?? "Series cover"}
+                        className="aspect-[2/3] w-32 rounded-xl lg:w-36"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex aspect-[2/3] w-40 shrink-0 items-center justify-center rounded-2xl bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)] sm:w-44 lg:w-52">
+                  <Layers className="h-10 w-10" />
+                </div>
               )}
             </div>
-          </div>
 
-          {/* 4 Aggregated Series KPI Cards */}
-          <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                <Clock className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                Total Immersion Time
+            <div className="flex min-w-0 flex-1 flex-col gap-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--m3-on-primary-container)]">
+                    <Layers className="h-3 w-3" />
+                    Series Analytics
+                  </span>
+                  {series?.variant && (
+                    <span className="rounded-full bg-[var(--m3-surface-high)] px-2.5 py-0.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                      {series.variant}
+                    </span>
+                  )}
+                  {linkedJitenUrl && (
+                    <a
+                      href={linkedJitenUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void services.openExternalUrl(linkedJitenUrl).catch(() => {});
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-primary)] hover:underline cursor-pointer"
+                    >
+                      <span>Jiten.moe</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+                <h1 className="text-2xl font-bold tracking-tight text-[var(--m3-on-surface)] lg:text-3xl">
+                  {series?.title ?? "Series"}
+                </h1>
+                {series?.description && (
+                  <p className="max-w-4xl whitespace-pre-wrap text-sm leading-relaxed text-[var(--text-secondary)]">
+                    {series.description}
+                  </p>
+                )}
               </div>
-              <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
-                {totals.totalSeconds > 0 ? formatDuration(totals.totalSeconds) : "0m"}
-              </div>
-              <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
-                Active {formatDuration(totals.activeSeconds)}
-                {totals.lookupSeconds > 0
-                  ? ` · Lookup ${formatDuration(totals.lookupSeconds)}`
-                  : ""}
-              </div>
-            </div>
 
-            <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                <BookOpen className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                {isMangaPrimary ? "Total Pages Read" : "Total Characters"}
-              </div>
-              <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
-                {isMangaPrimary
-                  ? `${totals.pagesRead.toLocaleString()} pp`
-                  : totals.charsRead.toLocaleString()}
-              </div>
-              <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
-                Across {memberWorks.length}{" "}
-                {memberWorks.length === 1 ? "linked book" : "linked books"}
-              </div>
-            </div>
+              {/* 4 Aggregated Series KPI Cards */}
+              <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+                <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                    <Clock className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                    Total Immersion Time
+                  </div>
+                  <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
+                    {totals.totalSeconds > 0 ? formatDuration(totals.totalSeconds) : "0m"}
+                  </div>
+                  <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
+                    Active {formatDuration(totals.activeSeconds)}
+                    {totals.lookupSeconds > 0
+                      ? ` · Lookup ${formatDuration(totals.lookupSeconds)}`
+                      : ""}
+                  </div>
+                </div>
 
-            <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                <Gauge className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                Avg Series Speed
-              </div>
-              <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
-                {isMangaPrimary
-                  ? totals.avgPph > 0
-                    ? `${totals.avgPph.toLocaleString()} PPH`
-                    : "—"
-                  : totals.avgCph > 0
-                    ? `${totals.avgCph.toLocaleString()} CPH`
-                    : "—"}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
-                Based on active reading time
-              </div>
-            </div>
+                <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                    {isMangaPrimary ? "Total Pages Read" : "Total Characters"}
+                  </div>
+                  <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
+                    {isMangaPrimary
+                      ? `${totals.pagesRead.toLocaleString()} pp`
+                      : totals.charsRead.toLocaleString()}
+                  </div>
+                  <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
+                    Across {memberWorks.length}{" "}
+                    {memberWorks.length === 1 ? "linked book" : "linked books"}
+                  </div>
+                </div>
 
-            <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
-                <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
-                Books Completed
-              </div>
-              <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
-                {totals.completedCount} / {totals.totalBooks}
-              </div>
-              <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
-                {totals.estRemainingHours !== null
-                  ? `Est. ~${totals.estRemainingHours.toFixed(1)}h remaining`
-                  : "Complete books to track pace"}
+                <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                    <Gauge className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                    Avg Series Speed
+                  </div>
+                  <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
+                    {isMangaPrimary
+                      ? totals.avgPph > 0
+                        ? `${totals.avgPph.toLocaleString()} PPH`
+                        : "—"
+                      : totals.avgCph > 0
+                        ? `${totals.avgCph.toLocaleString()} CPH`
+                        : "—"}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
+                    Based on active reading time
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[var(--m3-surface)] p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
+                    <Layers className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
+                    Books Completed
+                  </div>
+                  <div className="m3-display-num mt-1.5 text-2xl font-bold text-[var(--m3-on-surface)]">
+                    {totals.completedCount} / {totals.totalBooks}
+                  </div>
+                  <div className="m3-display-num mt-0.5 text-[11px] text-[var(--m3-on-surface-variant)]">
+                    {totals.estRemainingHours !== null
+                      ? `Est. ~${totals.estRemainingHours.toFixed(1)}h remaining`
+                      : "Complete books to track pace"}
+                  </div>
+                </div>
               </div>
             </div>
           </div>

@@ -20,7 +20,7 @@ export function RhythmCards({ hourly, weekday }: RhythmCardsProps) {
           Total immersion time by local hour of day.
         </p>
 
-        <svg viewBox="0 0 480 120" className="h-32 w-full" role="img" aria-label="Hourly immersion rhythm">
+        <svg viewBox="0 0 480 120" className="h-32 w-full xl:h-40" role="img" aria-label="Hourly immersion rhythm">
           {hourly.map((bin) => {
             const barH = Math.max(
               bin.immersionSeconds > 0 ? 3 : 1,

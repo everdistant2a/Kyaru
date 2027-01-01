@@ -250,30 +250,29 @@ export function DashboardView({
   ) : null;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="w-full space-y-5">
+        {/* Category & Subcategory Filter Bar + Logical Day */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-[var(--m3-on-surface-variant)]">
-            Logical day {today?.logicalDate ?? todayIsoDate()}
-          </p>
-        </div>
-
-        {/* Category & Subcategory Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {(["All", ...CATEGORIES] as const).map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
-                  categoryFilter === cat
-                    ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
-                    : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(["All", ...CATEGORIES] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
+                    categoryFilter === cat
+                      ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                      : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)] hover:text-[var(--m3-on-surface)]"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-[var(--m3-on-surface-variant)] sm:pl-1">
+              Logical day {today?.logicalDate ?? todayIsoDate()}
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <select
@@ -336,7 +335,7 @@ export function DashboardView({
 
         {/* Today & All-Time Hero Bento */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="m3-card-28 flex items-center justify-between gap-4 p-6 lg:col-span-5">
+          <div className="m3-card-28 flex items-center justify-between gap-4 p-6 lg:col-span-5 xl:col-span-4">
             <div>
               <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--m3-on-surface-variant)]">
                 <Activity className="h-3.5 w-3.5 text-[var(--m3-primary)]" />
@@ -396,7 +395,7 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:col-span-7">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 lg:col-span-7 xl:col-span-8">
             <div className="m3-card-28 flex flex-col justify-between p-5">
               <div className="text-xs font-medium text-[var(--m3-on-surface-variant)]">
                 Today&apos;s Volume
@@ -557,8 +556,8 @@ export function DashboardView({
 
           return (
             <>
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                <div className="lg:col-span-2">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className="lg:col-span-8 2xl:col-span-9">
                   <ActivityFlowChart
                     range={range}
                     bucket={bucket}
@@ -568,13 +567,15 @@ export function DashboardView({
                     onGroupByChange={setGroupBy}
                   />
                 </div>
-                <ActivityMixCard
-                  mix={mix}
-                  subtitle={mixSubtitle}
-                  selectedDate={selectedHeatmapDate}
-                  yearLabel={heatmapYear}
-                  onClearSelectedDate={() => setSelectedHeatmapDate(null)}
-                />
+                <div className="lg:col-span-4 2xl:col-span-3">
+                  <ActivityMixCard
+                    mix={mix}
+                    subtitle={mixSubtitle}
+                    selectedDate={selectedHeatmapDate}
+                    yearLabel={heatmapYear}
+                    onClearSelectedDate={() => setSelectedHeatmapDate(null)}
+                  />
+                </div>
               </div>
 
               <HeatmapCard

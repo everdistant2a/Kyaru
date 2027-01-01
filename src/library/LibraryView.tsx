@@ -417,12 +417,12 @@ export function LibraryView({
     setContainerWidth(w);
     if (viewMode === "poster") {
       const cardMinWidth = Math.round(188 * (gridZoom / 100));
-      const cols = Math.max(2, Math.min(8, Math.floor((w + 16) / (cardMinWidth + 16))));
+      const cols = Math.max(2, Math.min(12, Math.floor((w + 16) / (cardMinWidth + 16))));
       setGridColumns(cols);
       return;
     }
     const cardMinWidth = Math.round(290 * (gridZoom / 100));
-    const cols = Math.max(1, Math.min(6, Math.floor((w + 12) / (cardMinWidth + 12))));
+    const cols = Math.max(1, Math.min(8, Math.floor((w + 12) / (cardMinWidth + 12))));
     setGridColumns(cols);
   }, [gridZoom, viewMode]);
 

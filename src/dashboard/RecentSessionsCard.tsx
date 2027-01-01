@@ -81,7 +81,7 @@ export function RecentSessionsCard({
           No sessions match this filter.
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
           {filteredSessions.map((s) => (
             <div
               key={s.uid}

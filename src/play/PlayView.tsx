@@ -283,7 +283,7 @@ export function PlayView({
   };
 
   return (
-    <div className="mx-auto w-full max-w-7xl space-y-5 px-5 py-6 sm:px-8">
+    <div className="mx-auto w-full max-w-[2200px] space-y-5 px-5 py-6 sm:px-8">
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -454,7 +454,7 @@ export function PlayView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
           {filteredGames.map((game) => {
             const engineLabel = game.profile
               ? formatEngineBadge(game.profile.preferredEngine)

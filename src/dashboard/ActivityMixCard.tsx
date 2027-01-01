@@ -62,7 +62,7 @@ export function ActivityMixCard({
   }).filter((s): s is NonNullable<typeof s> => s !== null);
 
   return (
-    <section className="m3-card-28 flex flex-col justify-between p-5 space-y-3">
+    <section className="m3-card-28 flex h-full flex-col justify-between p-5 space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold text-[var(--m3-on-surface)]">

@@ -97,7 +97,7 @@ export function GoalsView({
 
   return (
     <div>
-      <div className="mx-auto max-w-6xl space-y-5">
+      <div className="w-full space-y-5">
         <div className="flex flex-wrap items-center justify-end gap-3">
           <button
             type="button"
@@ -129,7 +129,7 @@ export function GoalsView({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
             {goals.map((g) => {
               const pct = Math.min(100, Math.max(0, g.percentComplete));
               const badgeIcon = g.overrideIcon?.trim() || g.icon?.trim() || "🎯";

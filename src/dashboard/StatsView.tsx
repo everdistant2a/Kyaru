@@ -110,9 +110,9 @@ export function StatsView({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky M3 Header (zero global Log or Reader controls) */}
-      <div className="sticky top-0 z-20 shrink-0 border-b border-[var(--m3-outline-variant)]/30 bg-[var(--m3-surface-lowest)]/95 px-4 py-3.5 backdrop-blur-md sm:px-6">
-        <div className="mx-auto max-w-7xl space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="sticky top-0 z-20 shrink-0 border-b border-[var(--m3-outline-variant)]/30 bg-[var(--m3-surface-lowest)]/95 px-4 py-3 backdrop-blur-md sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full max-w-[2200px] flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3 xl:justify-start">
             <h1 className="text-xl font-bold tracking-tight text-[var(--m3-on-surface)] sm:text-2xl">
               {currentTab.heading}
             </h1>
@@ -134,7 +134,7 @@ export function StatsView({
             )}
           </div>
 
-          <div className="overflow-x-auto whitespace-nowrap pb-0.5">
+          <div className="overflow-x-auto whitespace-nowrap pb-0.5 xl:pb-0">
             <nav
               aria-label="Stats sections"
               className="m3-connected-group min-w-max"
@@ -175,7 +175,7 @@ export function StatsView({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+          <div className="mx-auto w-full max-w-[2200px] px-4 py-5 sm:px-6 lg:px-8">
             {activeSubTab === "overview" ? (
               <DashboardView
                 services={services}
