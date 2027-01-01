@@ -6,153 +6,213 @@ use std::sync::Arc;
 #[cfg(not(desktop))]
 use crate::webnovel::providers::WebnovelProvider;
 
+/// Wire protocol helpers for the CSP- and mixed-content-immune `document.title` + `eval()`
+/// WebView bridge.
+///
+/// Format (JS -> Rust via `WebviewWindowBuilder::on_document_title_changed`):
+/// - `KYARU_WN:<token>:R:<seq>` — page is ready (Cloudflare challenge cleared)
+/// - `KYARU_WN:<token>:B:<job_id>:<index>:<total>:<attempt>:<b64_chunk>` — base64 UTF-8 JSON chunk
+///
+/// Because `document.title` updates never issue network requests and never expose `__TAURI__`
+/// IPC to remote origins, this bridge works even on sites with strict `connect-src` CSP,
+/// mixed-content blocking, or Private Network Access restrictions.
+#[cfg_attr(not(any(desktop, test)), allow(dead_code))]
+mod protocol {
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
+    use serde::Deserialize;
+    use std::collections::HashMap;
+
+    pub const TITLE_PREFIX: &str = "KYARU_WN:";
+    pub const MAX_CHUNKS: usize = 2048;
+    pub const MAX_CHUNK_LEN: usize = 16 * 1024;
+    pub const JS_CHUNK_LEN: usize = 8 * 1024;
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    pub struct FetchResultBody {
+        pub ok: bool,
+        #[serde(default)]
+        pub status: u16,
+        #[serde(default)]
+        pub html: String,
+        #[serde(default)]
+        pub error: Option<String>,
+    }
+
+    impl FetchResultBody {
+        pub fn into_result(self) -> Result<String, String> {
+            if self.ok {
+                Ok(self.html)
+            } else {
+                Err(self.error.unwrap_or_else(|| {
+                    format!("Browser fetch failed with HTTP status {}", self.status)
+                }))
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum BridgeMessage<'a> {
+        Ready,
+        Chunk {
+            job_id: &'a str,
+            index: usize,
+            total: usize,
+            payload: &'a str,
+        },
+    }
+
+    /// Parses and token-authenticates a `document.title` bridge frame.
+    /// Returns `None` for normal page titles or frames with a mismatched token.
+    pub fn parse_title_frame<'a>(title: &'a str, expected_token: &str) -> Option<BridgeMessage<'a>> {
+        let rest = title.strip_prefix(TITLE_PREFIX)?;
+        let (token, body) = rest.split_once(':')?;
+        if token != expected_token {
+            return None;
+        }
+        let mut parts = body.splitn(6, ':');
+        match parts.next()? {
+            "R" => {
+                // Require a sequence number so repeated frames stay distinct.
+                let _seq = parts.next()?;
+                Some(BridgeMessage::Ready)
+            }
+            "B" => {
+                let job_id = parts.next()?;
+                let index: usize = parts.next()?.parse().ok()?;
+                let total: usize = parts.next()?.parse().ok()?;
+                let _attempt = parts.next()?;
+                let payload = parts.next()?;
+                if job_id.is_empty()
+                    || total == 0
+                    || total > MAX_CHUNKS
+                    || index >= total
+                    || payload.len() > MAX_CHUNK_LEN
+                {
+                    return None;
+                }
+                Some(BridgeMessage::Chunk {
+                    job_id,
+                    index,
+                    total,
+                    payload,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Reassembles out-of-order/retried base64 chunks into a decoded `FetchResultBody`.
+    #[derive(Default)]
+    pub struct ChunkAssembler {
+        buffers: HashMap<String, (usize, Vec<Option<String>>)>,
+    }
+
+    impl ChunkAssembler {
+        /// Stores a chunk and returns `Some(Result<String, String>)` once all chunks for
+        /// `job_id` have arrived. Returns `None` if more chunks are still needed.
+        pub fn push(
+            &mut self,
+            job_id: &str,
+            index: usize,
+            total: usize,
+            payload: &str,
+        ) -> Option<Result<String, String>> {
+            if total == 0 || total > MAX_CHUNKS || index >= total {
+                return None;
+            }
+            let entry = self
+                .buffers
+                .entry(job_id.to_string())
+                .or_insert_with(|| (total, vec![None; total]));
+            if entry.0 != total {
+                // Reject inconsistent chunk headers for an in-flight job.
+                self.buffers.remove(job_id);
+                return Some(Err(
+                    "Verification bridge received inconsistent chunk count.".to_string(),
+                ));
+            }
+            entry.1[index] = Some(payload.to_string());
+            if entry.1.iter().any(|slot| slot.is_none()) {
+                return None;
+            }
+
+            let (_, slots) = self.buffers.remove(job_id)?;
+            let mut combined = String::new();
+            for slot in slots {
+                combined.push_str(slot.as_deref().unwrap_or_default());
+            }
+            let bytes = match BASE64_STD.decode(combined.as_bytes()) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Some(Err(format!(
+                        "Verification bridge failed to decode response payload: {e}"
+                    )));
+                }
+            };
+            let body: FetchResultBody = match serde_json::from_slice(&bytes) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Some(Err(format!(
+                        "Verification bridge failed to parse response JSON: {e}"
+                    )));
+                }
+            };
+            Some(body.into_result())
+        }
+
+        pub fn remove(&mut self, job_id: &str) {
+            self.buffers.remove(job_id);
+        }
+    }
+}
+
 #[cfg(desktop)]
 mod desktop_impl {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use axum::extract::State;
-    use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-    use axum::response::IntoResponse;
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
-    use serde::{Deserialize, Serialize};
     use tokio::sync::{oneshot, Notify};
-    use tower_http::cors::CorsLayer;
     use uuid::Uuid;
 
     use crate::webnovel::providers::{is_allowed_webview_url, WebnovelProvider};
+    use crate::webnovel::webview_fetch::protocol::{
+        parse_title_frame, BridgeMessage, ChunkAssembler, JS_CHUNK_LEN, TITLE_PREFIX,
+    };
 
-    const BRIDGE_TOKEN_HEADER: &str = "x-kyaru-bridge-token";
     const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(180);
     const SINGLE_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
-    const CSP_BRIDGE_GRACE_PERIOD: Duration = Duration::from_secs(12);
 
     type PendingFetchMap = HashMap<String, oneshot::Sender<Result<String, String>>>;
 
     #[derive(Clone)]
     struct BridgeState {
-        token: String,
         expected_origin: String,
         ready: Arc<AtomicBool>,
         ready_notify: Arc<Notify>,
-        queue: Arc<Mutex<VecDeque<(String, String)>>>,
         pending: Arc<Mutex<PendingFetchMap>>,
+        assembler: Arc<Mutex<ChunkAssembler>>,
     }
 
-    #[derive(Serialize)]
-    struct NextJobResponse {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        url: Option<String>,
+    fn escape_js_eval_call(fn_name: &str, args: &[serde_json::Value]) -> String {
+        let rendered = args
+            .iter()
+            .filter_map(|v| serde_json::to_string(v).ok())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("if (typeof window.{fn_name} === 'function') {{ window.{fn_name}({rendered}); }}")
     }
 
-    #[derive(Deserialize)]
-    struct FetchResultBody {
-        id: String,
-        ok: bool,
-        #[serde(default)]
-        status: u16,
-        #[serde(default)]
-        html: String,
-        #[serde(default)]
-        error: Option<String>,
-    }
-
-    fn verify_bridge_token(headers: &HeaderMap, expected: &str) -> bool {
-        headers
-            .get(BRIDGE_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v == expected)
-            .unwrap_or(false)
-    }
-
-    async fn bridge_ready(
-        State(state): State<BridgeState>,
-        headers: HeaderMap,
-    ) -> impl IntoResponse {
-        if !verify_bridge_token(&headers, &state.token) {
-            return StatusCode::UNAUTHORIZED;
-        }
-        state.ready.store(true, Ordering::SeqCst);
-        state.ready_notify.notify_waiters();
-        StatusCode::OK
-    }
-
-    async fn bridge_next(
-        State(state): State<BridgeState>,
-        headers: HeaderMap,
-    ) -> impl IntoResponse {
-        if !verify_bridge_token(&headers, &state.token) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(NextJobResponse {
-                    id: None,
-                    url: None,
-                }),
-            );
-        }
-        let next = state
-            .queue
-            .lock()
-            .ok()
-            .and_then(|mut q| q.pop_front());
-        match next {
-            Some((id, url)) => (
-                StatusCode::OK,
-                Json(NextJobResponse {
-                    id: Some(id),
-                    url: Some(url),
-                }),
-            ),
-            None => (
-                StatusCode::OK,
-                Json(NextJobResponse {
-                    id: None,
-                    url: None,
-                }),
-            ),
-        }
-    }
-
-    async fn bridge_result(
-        State(state): State<BridgeState>,
-        headers: HeaderMap,
-        Json(body): Json<FetchResultBody>,
-    ) -> impl IntoResponse {
-        if !verify_bridge_token(&headers, &state.token) {
-            return StatusCode::UNAUTHORIZED;
-        }
-        let sender = state
-            .pending
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(&body.id));
-        if let Some(tx) = sender {
-            if body.ok {
-                let _ = tx.send(Ok(body.html));
-            } else {
-                let msg = body.error.unwrap_or_else(|| {
-                    format!("Browser fetch failed with HTTP status {}", body.status)
-                });
-                let _ = tx.send(Err(msg));
-            }
-        }
-        StatusCode::OK
-    }
-
-    /// A live desktop WebView session bound to an ephemeral authenticated loopback bridge.
+    /// A live desktop WebView session communicating over a native `document.title` + `eval()`
+    /// bridge (no loopback HTTP server, no `__TAURI__` exposure to remote origins).
     /// Lets the user clear Cloudflare Turnstile once and reuses the verified browser session
     /// across inspect -> download and subsequent chapter fetches on the same origin.
     pub struct WebviewFetchSession {
         provider: WebnovelProvider,
-        start_url: tauri::Url,
         state: BridgeState,
         window: tauri::WebviewWindow,
-        shutdown_tx: Option<oneshot::Sender<()>>,
         closed: Arc<AtomicBool>,
     }
 
@@ -167,6 +227,8 @@ mod desktop_impl {
 
         pub fn mark_challenge_detected(&self) {
             self.state.ready.store(false, Ordering::SeqCst);
+            let js = escape_js_eval_call("__kyaruWnResetReady", &[]);
+            let _ = self.window.eval(&js);
         }
 
         /// Reads cookies stored in the WebView for the given URL so callers can reuse
@@ -184,14 +246,6 @@ mod desktop_impl {
             Some(pairs.join("; "))
         }
 
-        fn has_cf_clearance_cookie(&self) -> bool {
-            self.window
-                .cookies_for_url(self.start_url.clone())
-                .ok()
-                .map(|cookies| cookies.iter().any(|c| c.name() == "cf_clearance"))
-                .unwrap_or(false)
-        }
-
         pub async fn open(
             app_handle: &tauri::AppHandle,
             provider: WebnovelProvider,
@@ -206,50 +260,15 @@ mod desktop_impl {
             }
 
             let expected_origin = provider.canonical_origin().to_string();
-            let origin_header = HeaderValue::from_str(&expected_origin)
-                .map_err(|e| format!("Invalid origin header: {e}"))?;
             let token = Uuid::new_v4().simple().to_string();
 
             let state = BridgeState {
-                token: token.clone(),
                 expected_origin: expected_origin.clone(),
                 ready: Arc::new(AtomicBool::new(false)),
                 ready_notify: Arc::new(Notify::new()),
-                queue: Arc::new(Mutex::new(VecDeque::new())),
                 pending: Arc::new(Mutex::new(HashMap::new())),
+                assembler: Arc::new(Mutex::new(ChunkAssembler::default())),
             };
-
-            let cors = CorsLayer::new()
-                .allow_origin(origin_header)
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([
-                    header::CONTENT_TYPE,
-                    HeaderName::from_static(BRIDGE_TOKEN_HEADER),
-                ])
-                .allow_private_network(true);
-
-            let router = Router::new()
-                .route("/ready", post(bridge_ready))
-                .route("/next", get(bridge_next))
-                .route("/result", post(bridge_result))
-                .with_state(state.clone())
-                .layer(cors);
-
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|e| format!("Failed to bind local verification bridge: {e}"))?;
-            let port = listener
-                .local_addr()
-                .map_err(|e| format!("Failed to inspect bridge port: {e}"))?
-                .port();
-
-            let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-            tokio::spawn(async move {
-                let server = axum::serve(listener, router).with_graceful_shutdown(async {
-                    let _ = shutdown_rx.await;
-                });
-                let _ = server.await;
-            });
 
             // Only apply the R18 cookie after Cloudflare verification completes and only
             // when not already set, so we never mutate cookies mid-challenge.
@@ -263,7 +282,6 @@ mod desktop_impl {
                 None => String::new(),
             };
 
-            let bridge_base = format!("http://127.0.0.1:{port}");
             let init_script = format!(
                 r#"(function() {{
   // Guard before touching any window property so Turnstile iframes and foreign origins
@@ -273,10 +291,14 @@ mod desktop_impl {
   if (window.location.origin !== ORIGIN) return;
   if (window.__kyaruWebnovelBridgeStarted) return;
   window.__kyaruWebnovelBridgeStarted = true;
-  const BRIDGE = {bridge_base:?};
+  const PREFIX = {TITLE_PREFIX:?};
   const TOKEN = {token:?};
+  const CHUNK_LEN = {JS_CHUNK_LEN};
   let r18Applied = false;
-  let loggedBridgeFailure = false;
+  let readyAcked = false;
+  let readySeq = 0;
+  let sendingTitle = false;
+  const pendingAcks = new Map();
 
   function applyDeferredCookies() {{
     if (r18Applied) return;
@@ -285,12 +307,13 @@ mod desktop_impl {
   }}
 
   function isChallengePage() {{
-    const t = (document.title || '').toLowerCase();
+    const rawTitle = sendingTitle ? '' : (document.title || '');
+    const t = rawTitle.toLowerCase();
     if (
       t.includes('just a moment') ||
       t.includes('attention required') ||
-      (document.title || '').includes('しばらくお待ちください') ||
-      (document.title || '').includes('しばらくお待ち下さい')
+      rawTitle.includes('しばらくお待ちください') ||
+      rawTitle.includes('しばらくお待ち下さい')
     ) {{
       return true;
     }}
@@ -310,87 +333,128 @@ mod desktop_impl {
     return false;
   }}
 
-  function logBridgeError(err) {{
-    if (!loggedBridgeFailure) {{
-      loggedBridgeFailure = true;
-      try {{
-        console.warn('[kyaru-webnovel-bridge] Local bridge request failed:', err);
-      }} catch (_) {{}}
+  function toBase64Utf8(str) {{
+    const bytes = new TextEncoder().encode(str);
+    const step = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += step) {{
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
     }}
+    return btoa(binary);
   }}
 
-  async function postReady() {{
-    try {{
-      const res = await fetch(BRIDGE + '/ready', {{
-        method: 'POST',
-        headers: {{ 'x-kyaru-bridge-token': TOKEN }},
+  function waitForChunkAck(key, timeoutMs) {{
+    return new Promise((resolve) => {{
+      const timer = setTimeout(() => {{
+        pendingAcks.delete(key);
+        resolve(false);
+      }}, timeoutMs);
+      pendingAcks.set(key, () => {{
+        clearTimeout(timer);
+        pendingAcks.delete(key);
+        resolve(true);
       }});
-      if (!res.ok) logBridgeError('HTTP ' + res.status);
-    }} catch (err) {{
-      logBridgeError(err);
-    }}
+    }});
   }}
 
-  async function pollLoop() {{
+  window.__kyaruWnAck = function(id, index) {{
+    const resolver = pendingAcks.get(id + ':' + index);
+    if (resolver) resolver();
+  }};
+
+  window.__kyaruWnReadyAck = function() {{
+    readyAcked = true;
+  }};
+
+  window.__kyaruWnResetReady = function() {{
+    readyAcked = false;
+  }};
+
+  // Serialize title-frame writes so concurrent fetches never interleave `document.title`.
+  let sendQueue = Promise.resolve();
+  function sendResult(id, payloadObj) {{
+    sendQueue = sendQueue.then(async () => {{
+      const origTitle = document.title;
+      sendingTitle = true;
+      try {{
+        const b64 = toBase64Utf8(JSON.stringify(payloadObj));
+        const total = Math.max(1, Math.ceil(b64.length / CHUNK_LEN));
+        for (let i = 0; i < total; i++) {{
+          const chunk = b64.slice(i * CHUNK_LEN, (i + 1) * CHUNK_LEN);
+          const key = id + ':' + i;
+          let acked = false;
+          for (let attempt = 0; attempt < 10 && !acked; attempt++) {{
+            const ackPromise = waitForChunkAck(key, 350);
+            document.title = PREFIX + TOKEN + ':B:' + id + ':' + i + ':' + total + ':' + attempt + ':' + chunk;
+            acked = await ackPromise;
+          }}
+          if (!acked) break;
+        }}
+      }} catch (err) {{
+        try {{
+          console.warn('[kyaru-webnovel-bridge] Failed to send chunked result:', err);
+        }} catch (_) {{}}
+      }} finally {{
+        sendingTitle = false;
+        try {{
+          if (!document.title || document.title.startsWith(PREFIX)) {{
+            document.title = origTitle;
+          }}
+        }} catch (_) {{}}
+      }}
+    }});
+    return sendQueue;
+  }}
+
+  window.__kyaruWnFetch = function(id, url) {{
+    void (async () => {{
+      if (typeof url !== 'string' || !url.startsWith(ORIGIN + '/')) {{
+        await sendResult(id, {{ ok: false, status: 403, html: '', error: 'Cross-origin fetch blocked' }});
+        return;
+      }}
+      try {{
+        const pageRes = await fetch(url, {{ credentials: 'include' }});
+        const html = await pageRes.text();
+        await sendResult(id, {{ ok: pageRes.ok, status: pageRes.status, html, error: null }});
+      }} catch (err) {{
+        await sendResult(id, {{ ok: false, status: 0, html: '', error: String(err) }});
+      }}
+    }})();
+  }};
+
+  async function readyLoop() {{
     while (true) {{
-      if (isChallengePage()) {{
+      if (readyAcked || sendingTitle || isChallengePage()) {{
         await new Promise((r) => setTimeout(r, 600));
         continue;
       }}
       applyDeferredCookies();
-      await postReady();
+      readySeq += 1;
+      const origTitle = document.title;
+      sendingTitle = true;
       try {{
-        const res = await fetch(BRIDGE + '/next', {{
-          method: 'GET',
-          headers: {{ 'x-kyaru-bridge-token': TOKEN }},
-        }});
-        if (!res.ok) {{
-          logBridgeError('GET /next HTTP ' + res.status);
-          await new Promise((r) => setTimeout(r, 500));
-          continue;
-        }}
-        const job = await res.json();
-        if (!job || !job.id || !job.url) {{
-          await new Promise((r) => setTimeout(r, 250));
-          continue;
-        }}
-        if (!job.url.startsWith(ORIGIN + '/')) {{
-          await fetch(BRIDGE + '/result', {{
-            method: 'POST',
-            headers: {{ 'Content-Type': 'application/json', 'x-kyaru-bridge-token': TOKEN }},
-            body: JSON.stringify({{ id: job.id, ok: false, status: 403, error: 'Cross-origin fetch blocked' }}),
-          }});
-          continue;
-        }}
-        try {{
-          const pageRes = await fetch(job.url, {{ credentials: 'include' }});
-          const html = await pageRes.text();
-          await fetch(BRIDGE + '/result', {{
-            method: 'POST',
-            headers: {{ 'Content-Type': 'application/json', 'x-kyaru-bridge-token': TOKEN }},
-            body: JSON.stringify({{ id: job.id, ok: pageRes.ok, status: pageRes.status, html }}),
-          }});
-        }} catch (err) {{
-          await fetch(BRIDGE + '/result', {{
-            method: 'POST',
-            headers: {{ 'Content-Type': 'application/json', 'x-kyaru-bridge-token': TOKEN }},
-            body: JSON.stringify({{ id: job.id, ok: false, status: 0, error: String(err) }}),
-          }});
-        }}
-      }} catch (err) {{
-        logBridgeError(err);
-        await new Promise((r) => setTimeout(r, 500));
+        document.title = PREFIX + TOKEN + ':R:' + readySeq;
+      }} finally {{
+        sendingTitle = false;
       }}
+      await new Promise((r) => setTimeout(r, 250));
+      if (document.title.startsWith(PREFIX + TOKEN + ':R:')) {{
+        try {{ document.title = origTitle; }} catch (_) {{}}
+      }}
+      await new Promise((r) => setTimeout(r, 950));
     }}
   }}
 
   if (document.readyState === 'loading') {{
-    document.addEventListener('DOMContentLoaded', () => {{ void pollLoop(); }});
+    document.addEventListener('DOMContentLoaded', () => {{ void readyLoop(); }});
   }} else {{
-    void pollLoop();
+    void readyLoop();
   }}
 }})();"#,
             );
+
+            let state_for_title = state.clone();
+            let token_for_title = token.clone();
 
             let label = format!("kyaru-wn-{}", &Uuid::new_v4().simple().to_string()[..10]);
             let window = tauri::WebviewWindowBuilder::new(
@@ -404,6 +468,50 @@ mod desktop_impl {
             .resizable(true)
             .initialization_script(&init_script)
             .on_navigation(is_allowed_webview_url)
+            .on_document_title_changed(move |win, title| {
+                let Some(msg) = parse_title_frame(&title, &token_for_title) else {
+                    return;
+                };
+                match msg {
+                    BridgeMessage::Ready => {
+                        state_for_title.ready.store(true, Ordering::SeqCst);
+                        state_for_title.ready_notify.notify_waiters();
+                        let ack_js = escape_js_eval_call("__kyaruWnReadyAck", &[]);
+                        let _ = win.eval(&ack_js);
+                    }
+                    BridgeMessage::Chunk {
+                        job_id,
+                        index,
+                        total,
+                        payload,
+                    } => {
+                        let ack_js = escape_js_eval_call(
+                            "__kyaruWnAck",
+                            &[
+                                serde_json::Value::String(job_id.to_string()),
+                                serde_json::Value::Number(index.into()),
+                            ],
+                        );
+                        let _ = win.eval(&ack_js);
+
+                        let completed = state_for_title
+                            .assembler
+                            .lock()
+                            .ok()
+                            .and_then(|mut asm| asm.push(job_id, index, total, payload));
+                        if let Some(res) = completed {
+                            let sender = state_for_title
+                                .pending
+                                .lock()
+                                .ok()
+                                .and_then(|mut map| map.remove(job_id));
+                            if let Some(tx) = sender {
+                                let _ = tx.send(res);
+                            }
+                        }
+                    }
+                }
+            })
             .build()
             .map_err(|e| format!("Could not open site verification window: {e}"))?;
 
@@ -420,10 +528,8 @@ mod desktop_impl {
 
             let session = Self {
                 provider,
-                start_url: parsed_url,
                 state,
                 window,
-                shutdown_tx: Some(shutdown_tx),
                 closed,
             };
 
@@ -431,13 +537,10 @@ mod desktop_impl {
             Ok(session)
         }
 
-        /// Waits until the WebView reports that Cloudflare verification has cleared.
-        /// If `cf_clearance` is set in the WebView cookie store but `/ready` never arrives
-        /// within the grace period, reports a clear CSP/bridge error instead of stalling
-        /// for the full 180 seconds.
+        /// Waits until the WebView reports via `document.title` that Cloudflare verification
+        /// has cleared.
         pub async fn wait_until_ready(&self, cancel: &Arc<AtomicBool>) -> Result<(), String> {
             let deadline = tokio::time::Instant::now() + VERIFICATION_TIMEOUT;
-            let mut clearance_seen_at: Option<tokio::time::Instant> = None;
 
             while !self.state.ready.load(Ordering::SeqCst) {
                 if cancel.load(Ordering::SeqCst) {
@@ -449,23 +552,11 @@ mod desktop_impl {
                             .to_string(),
                     );
                 }
-                let now = tokio::time::Instant::now();
-                if now >= deadline {
+                if tokio::time::Instant::now() >= deadline {
                     return Err(
                         "Timed out waiting for site verification to complete. On Linux, WebKitGTK may be blocked by Cloudflare Turnstile for this site."
                             .to_string(),
                     );
-                }
-                if self.has_cf_clearance_cookie() {
-                    let seen = *clearance_seen_at.get_or_insert(now);
-                    if now.duration_since(seen) >= CSP_BRIDGE_GRACE_PERIOD {
-                        return Err(
-                            "Cloudflare verification completed in the browser window, but the page blocked Kyaru's local verification bridge (CSP / mixed content). Please try again or import the novel EPUB manually."
-                                .to_string(),
-                        );
-                    }
-                } else {
-                    clearance_seen_at = None;
                 }
                 let _ = tokio::time::timeout(
                     Duration::from_millis(350),
@@ -500,13 +591,19 @@ mod desktop_impl {
                     .map_err(|_| "Verification bridge lock poisoned".to_string())?;
                 pending.insert(job_id.clone(), tx);
             }
-            {
-                let mut q = self
-                    .state
-                    .queue
-                    .lock()
-                    .map_err(|_| "Verification bridge queue lock poisoned".to_string())?;
-                q.push_back((job_id.clone(), url.to_string()));
+
+            let js = escape_js_eval_call(
+                "__kyaruWnFetch",
+                &[
+                    serde_json::Value::String(job_id.clone()),
+                    serde_json::Value::String(url.to_string()),
+                ],
+            );
+            if let Err(e) = self.window.eval(&js) {
+                if let Ok(mut pending) = self.state.pending.lock() {
+                    pending.remove(&job_id);
+                }
+                return Err(format!("Failed to dispatch browser fetch: {e}"));
             }
 
             let deadline = tokio::time::Instant::now() + SINGLE_FETCH_TIMEOUT;
@@ -514,6 +611,9 @@ mod desktop_impl {
                 if cancel.load(Ordering::SeqCst) {
                     if let Ok(mut pending) = self.state.pending.lock() {
                         pending.remove(&job_id);
+                    }
+                    if let Ok(mut asm) = self.state.assembler.lock() {
+                        asm.remove(&job_id);
                     }
                     return Err("Download cancelled.".to_string());
                 }
@@ -530,6 +630,9 @@ mod desktop_impl {
                             if let Ok(mut pending) = self.state.pending.lock() {
                                 pending.remove(&job_id);
                             }
+                            if let Ok(mut asm) = self.state.assembler.lock() {
+                                asm.remove(&job_id);
+                            }
                             return Err(format!("Timed out fetching {url} via verification window."));
                         }
                     }
@@ -540,9 +643,6 @@ mod desktop_impl {
 
     impl Drop for WebviewFetchSession {
         fn drop(&mut self) {
-            if let Some(tx) = self.shutdown_tx.take() {
-                let _ = tx.send(());
-            }
             let _ = self.window.close();
         }
     }
@@ -591,5 +691,76 @@ impl WebviewFetchSession {
         _cancel: &Arc<AtomicBool>,
     ) -> Result<String, String> {
         Err("Interactive browser verification is unavailable on this platform.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::protocol::{parse_title_frame, BridgeMessage, ChunkAssembler, JS_CHUNK_LEN};
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
+
+    #[test]
+    fn parses_ready_and_rejects_wrong_token() {
+        assert_eq!(parse_title_frame("Normal Page Title", "tok123"), None);
+        assert_eq!(parse_title_frame("KYARU_WN:wrong:R:1", "tok123"), None);
+        assert_eq!(
+            parse_title_frame("KYARU_WN:tok123:R:42", "tok123"),
+            Some(BridgeMessage::Ready)
+        );
+    }
+
+    #[test]
+    fn reassembles_chunked_utf8_html_response() {
+        let html = "<html><body><h1>第1話 異世界転生</h1>".repeat(400) + "</body></html>";
+        let json = serde_json::json!({
+            "ok": true,
+            "status": 200,
+            "html": html,
+            "error": null
+        })
+        .to_string();
+        let b64 = BASE64_STD.encode(json.as_bytes());
+        let chunks: Vec<&str> = b64
+            .as_bytes()
+            .chunks(JS_CHUNK_LEN)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        assert!(chunks.len() >= 2);
+
+        let mut asm = ChunkAssembler::default();
+        for (i, chunk) in chunks.iter().enumerate() {
+            let frame = format!("KYARU_WN:tok:B:job1:{i}:{}:0:{chunk}", chunks.len());
+            let Some(BridgeMessage::Chunk {
+                job_id,
+                index,
+                total,
+                payload,
+            }) = parse_title_frame(&frame, "tok")
+            else {
+                panic!("failed to parse chunk frame {i}");
+            };
+            let out = asm.push(job_id, index, total, payload);
+            if i + 1 < chunks.len() {
+                assert!(out.is_none());
+            } else {
+                assert_eq!(out, Some(Ok(html.clone())));
+            }
+        }
+    }
+
+    #[test]
+    fn returns_error_payload_from_bridge() {
+        let json = serde_json::json!({
+            "ok": false,
+            "status": 403,
+            "html": "",
+            "error": "Cross-origin fetch blocked"
+        })
+        .to_string();
+        let b64 = BASE64_STD.encode(json.as_bytes());
+        let mut asm = ChunkAssembler::default();
+        let out = asm.push("job2", 0, 1, &b64);
+        assert_eq!(out, Some(Err("Cross-origin fetch blocked".to_string())));
     }
 }
