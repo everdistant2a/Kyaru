@@ -31,7 +31,9 @@ chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 regex = "1"
 thiserror = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "blocking"] }
+prost = "0.14"
+rayon = "1"
 url = "2"
 sha2 = "0.10"
 hex = "0.4"
@@ -103,7 +105,6 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-tract-onnx = "0.23"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 kimochi-capture = { path = "../crates/kimochi-capture" }
 kimochi-vocr = { path = "../crates/kimochi-vocr" }

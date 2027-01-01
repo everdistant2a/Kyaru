@@ -1,25 +1,84 @@
-//! Unified Kimochi-style OCR engine registry, settings, and execution dispatch.
-//!
-//! Supported engines:
-//! - **Google Lens** (default, online, zero download, horizontal & vertical Japanese)
-//! - **PaddleOCR** (local ONNX via pure-Rust `tract-onnx`, ~30 MB, also preferred Auto OCR watcher)
-//! - **MeikiOCR** (local ONNX, ~46 MB, fast Japanese game dialogue/menus)
-//! - **VOCR6** (local ONNX, 3.6 MB, ultra-fast horizontal VN dialogue)
-//! - **OneOCR** (Windows Snipping Tool local engine)
+//! Unified Kimochi OCR engine suite, on-demand model + ONNX Runtime downloader,
+//! and 1-slot latest-wins `TextObserver` architecture.
 
 pub mod google_lens;
-pub mod local;
-pub mod onnx_common;
+pub mod incremental;
+pub mod letterbox;
+pub mod livetext;
+pub mod manga_ocr;
+pub mod meiki_ocr;
+pub mod model_store;
+pub mod ocr_resize;
+pub mod ocr_result;
+pub mod oneocr;
+pub mod pp_ocr;
+pub mod screen_ai;
+pub mod text_observer;
+pub mod vocr;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::capture::{CapturedFrame, NormalizedRect};
-use super::engine_store::{inspect_package_status, EnginePackageId};
-use super::ocr::{OcrBlock, OcrLine};
+use super::engine_store::EnginePackageId;
 use super::session::PlayLineEvent;
+
+pub use model_store::{Engine, ModelStatus, ModelStore, Phase};
+pub use ocr_result::{
+    filter_furigana_lines, group_ocr_lines_into_blocks, value_to_ocr_lines, OcrBlock, OcrImage,
+    OcrLine, OcrObservation,
+};
+pub use text_observer::Observers;
+
+/// Shared OCR runtime context owned by `PlayController`.
+pub struct OcrContext {
+    pub app_data_dir: PathBuf,
+    pub resource_dirs: Vec<PathBuf>,
+    pub model_store: Arc<ModelStore>,
+    pub meiki_state: meiki_ocr::MeikiState,
+    pub pp_state: pp_ocr::PpState,
+    pub manga_state: manga_ocr::MangaState,
+    pub vocr_state: vocr::VocrState,
+}
+
+impl OcrContext {
+    pub fn new(app_data_dir: PathBuf, resource_dirs: Vec<PathBuf>) -> Self {
+        let models_root = app_data_dir.join("models");
+        let model_store = ModelStore::new(
+            models_root,
+            model_store::manifest().clone(),
+            Arc::new(model_store::HttpFetch::default()),
+        );
+        Self {
+            app_data_dir,
+            resource_dirs,
+            model_store,
+            meiki_state: meiki_ocr::MeikiState::default(),
+            pp_state: pp_ocr::PpState::default(),
+            manga_state: manga_ocr::MangaState::default(),
+            vocr_state: vocr::VocrState::default(),
+        }
+    }
+
+    pub fn unload_engine(&self, engine: Engine) {
+        match engine {
+            Engine::Meiki => self.meiki_state.unload(),
+            Engine::PpOcr => self.pp_state.unload(),
+            Engine::Manga => self.manga_state.unload(),
+            Engine::Vocr => self.vocr_state.unload(),
+            Engine::ScreenAi => screen_ai::unload(),
+            Engine::OnnxRuntime => {
+                self.meiki_state.unload();
+                self.pp_state.unload();
+                self.manga_state.unload();
+                self.vocr_state.unload();
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,8 +87,11 @@ pub enum OcrEngineId {
     GoogleLens,
     PaddleOcr,
     MeikiOcr,
+    MangaOcr,
     Vocr6,
+    ScreenAi,
     OneOcr,
+    LiveText,
 }
 
 impl OcrEngineId {
@@ -38,17 +100,43 @@ impl OcrEngineId {
             Self::GoogleLens => "Google Lens",
             Self::PaddleOcr => "PaddleOCR",
             Self::MeikiOcr => "MeikiOCR",
+            Self::MangaOcr => "Manga OCR",
             Self::Vocr6 => "VOCR6",
+            Self::ScreenAi => "Screen AI",
             Self::OneOcr => "OneOCR",
+            Self::LiveText => "Apple Live Text",
+        }
+    }
+
+    pub fn model_engine(self) -> Option<Engine> {
+        match self {
+            Self::PaddleOcr => Some(Engine::PpOcr),
+            Self::MeikiOcr => Some(Engine::Meiki),
+            Self::MangaOcr => Some(Engine::Manga),
+            Self::Vocr6 => Some(Engine::Vocr),
+            Self::ScreenAi => Some(Engine::ScreenAi),
+            Self::GoogleLens | Self::OneOcr | Self::LiveText => None,
+        }
+    }
+
+    pub fn watcher_key(self) -> Option<&'static str> {
+        match self {
+            Self::PaddleOcr => Some("ppocr"),
+            Self::MeikiOcr => Some("meikiocr"),
+            Self::Vocr6 => Some("vocr"),
+            Self::ScreenAi => Some("screenai"),
+            Self::OneOcr => Some("oneocr"),
+            Self::LiveText => Some("livetext"),
+            Self::GoogleLens | Self::MangaOcr => None,
         }
     }
 
     pub fn package_id(self) -> Option<EnginePackageId> {
         match self {
-            Self::GoogleLens | Self::OneOcr => None,
             Self::PaddleOcr => Some(EnginePackageId::OcrPaddle),
             Self::MeikiOcr => Some(EnginePackageId::OcrMeiki),
             Self::Vocr6 => Some(EnginePackageId::OcrVocr6),
+            _ => None,
         }
     }
 
@@ -193,13 +281,14 @@ pub struct OcrScanResult {
     pub elapsed_ms: f64,
 }
 
-/// Lists all OCR engines in Kimochi's canonical order with live installation status.
-pub fn list_ocr_engines(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Vec<OcrEngineInfo> {
-    let paddle = inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrPaddle);
-    let meiki = inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrMeiki);
-    let vocr6 = inspect_package_status(app_data_dir, resource_dirs, EnginePackageId::OcrVocr6);
-    let oneocr_ok = local::is_oneocr_available(app_data_dir);
+/// Lists all Kimochi-backed OCR engines with live model-store & platform availability.
+pub fn list_ocr_engines(ctx: &OcrContext) -> Vec<OcrEngineInfo> {
     let desktop = !cfg!(target_os = "android");
+    let pp_ready = ctx.model_store.models_dir(Engine::PpOcr, &ctx.resource_dirs).is_ok();
+    let meiki_ready = ctx.model_store.models_dir(Engine::Meiki, &ctx.resource_dirs).is_ok();
+    let manga_ready = ctx.model_store.models_dir(Engine::Manga, &ctx.resource_dirs).is_ok();
+    let vocr_ready = ctx.model_store.models_dir(Engine::Vocr, &ctx.resource_dirs).is_ok();
+    let screenai_ready = screen_ai::is_available(ctx);
 
     let mut engines = vec![
         OcrEngineInfo {
@@ -216,11 +305,11 @@ pub fn list_ocr_engines(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Vec<O
         OcrEngineInfo {
             id: OcrEngineId::PaddleOcr,
             name: "PaddleOCR".into(),
-            description: "Local PP-OCR Japanese detector & recognizer; also the preferred Auto OCR watcher.".into(),
+            description: "Local PP-OCRv6 Japanese detector & recognizer; preferred Auto OCR watcher.".into(),
             best_for: "Fast, accurate offline reading of game dialogue, menus, and vertical text.".into(),
             runs_locally: true,
-            installed: paddle.installed,
-            download_size_label: "~30 MB".into(),
+            installed: pp_ready,
+            download_size_label: "~31 MB".into(),
             package_id: Some(EnginePackageId::OcrPaddle),
             platform_supported: desktop,
         },
@@ -230,21 +319,43 @@ pub fn list_ocr_engines(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Vec<O
             description: "Small, fast Japanese video game text detector & recognizer.".into(),
             best_for: "Fast offline reading of dialogue boxes, menus, and subtitles.".into(),
             runs_locally: true,
-            installed: meiki.installed,
+            installed: meiki_ready,
             download_size_label: "~46 MB".into(),
             package_id: Some(EnginePackageId::OcrMeiki),
             platform_supported: desktop,
         },
         OcrEngineInfo {
+            id: OcrEngineId::MangaOcr,
+            name: "Manga OCR".into(),
+            description: "Comic Text Detector + Manga OCR for stylized manga speech bubbles.".into(),
+            best_for: "Vertical manga bubbles, stylized fonts, and furigana-heavy pages.".into(),
+            runs_locally: true,
+            installed: manga_ready,
+            download_size_label: "~540 MB".into(),
+            package_id: None,
+            platform_supported: desktop,
+        },
+        OcrEngineInfo {
             id: OcrEngineId::Vocr6,
             name: "VOCR6".into(),
-            description: "Tiny CPU model trained on visual-novel dialogue boxes and speaker names.".into(),
-            best_for: "Ultra-fast horizontal visual novel dialogue boxes.".into(),
+            description: "Tiny CPU model + character LM trained on visual-novel dialogue boxes.".into(),
+            best_for: "Ultra-fast horizontal visual novel dialogue boxes (~11 ms on CPU).".into(),
             runs_locally: true,
-            installed: vocr6.installed,
+            installed: vocr_ready,
             download_size_label: "3.6 MB".into(),
             package_id: Some(EnginePackageId::OcrVocr6),
             platform_supported: desktop,
+        },
+        OcrEngineInfo {
+            id: OcrEngineId::ScreenAi,
+            name: "Screen AI".into(),
+            description: "Google Chrome's on-device OCR engine via isolated worker process.".into(),
+            best_for: "High-accuracy offline horizontal & vertical reading.".into(),
+            runs_locally: true,
+            installed: screenai_ready,
+            download_size_label: "~78 MB".into(),
+            package_id: None,
+            platform_supported: desktop && model_store::manifest().engine(Engine::ScreenAi).offered(),
         },
     ];
 
@@ -255,8 +366,22 @@ pub fn list_ocr_engines(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Vec<O
             description: "Microsoft Snipping Tool's built-in offline OCR engine.".into(),
             best_for: "Offline Windows reading with word & line positions.".into(),
             runs_locally: true,
-            installed: oneocr_ok,
+            installed: oneocr::is_available(ctx),
             download_size_label: "Built-in (Win11)".into(),
+            package_id: None,
+            platform_supported: true,
+        });
+    }
+
+    if cfg!(target_os = "macos") {
+        engines.push(OcrEngineInfo {
+            id: OcrEngineId::LiveText,
+            name: "Apple Live Text".into(),
+            description: "macOS Vision framework offline Japanese OCR.".into(),
+            best_for: "Zero-download offline macOS reading and watching.".into(),
+            runs_locally: true,
+            installed: livetext::is_available(),
+            download_size_label: "Built-in (macOS)".into(),
             package_id: None,
             platform_supported: true,
         });
@@ -265,27 +390,29 @@ pub fn list_ocr_engines(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Vec<O
     engines
 }
 
-/// Resolves which watcher Auto OCR uses to detect text changes before invoking
-/// the active OCR engine (mirroring Kimochi's priority order).
+/// Resolves which watcher Auto OCR uses to detect text changes.
 pub fn resolve_auto_ocr_watcher_label(
     settings: &OcrSettings,
     engines: &[OcrEngineInfo],
 ) -> String {
-    if settings.active_engine.is_local() {
+    if settings.active_engine.is_local() && settings.active_engine != OcrEngineId::MangaOcr {
         return settings.active_engine.display_name().to_string();
     }
     match settings.auto_ocr_watcher.as_str() {
         "image_diff" => "Image comparison".into(),
-        "paddle_ocr" => "PaddleOCR".into(),
-        "meiki_ocr" => "MeikiOCR".into(),
-        "vocr6" => "VOCR6".into(),
-        "one_ocr" => "OneOCR".into(),
+        "paddle_ocr" | "ppocr" => "PaddleOCR".into(),
+        "meiki_ocr" | "meikiocr" => "MeikiOCR".into(),
+        "vocr6" | "vocr" => "VOCR6".into(),
+        "screen_ai" | "screenai" => "Screen AI".into(),
+        "one_ocr" | "oneocr" => "OneOCR".into(),
+        "livetext" | "live_text" => "Apple Live Text".into(),
         _ => {
-            // Automatic: prefer installed PaddleOCR -> OneOCR -> MeikiOCR -> Image comparison
             for pref in [
+                OcrEngineId::LiveText,
                 OcrEngineId::PaddleOcr,
                 OcrEngineId::OneOcr,
                 OcrEngineId::MeikiOcr,
+                OcrEngineId::ScreenAi,
                 OcrEngineId::Vocr6,
             ] {
                 if engines.iter().any(|e| e.id == pref && e.installed) {
@@ -297,34 +424,28 @@ pub fn resolve_auto_ocr_watcher_label(
     }
 }
 
-/// Executes the chosen [`OcrEngineId`] on `frame`.
+/// Executes the chosen [`OcrEngineId`] on `frame`, returning Kyaru's [`OcrLine`] list.
 pub async fn run_ocr_engine(
+    ctx: Arc<OcrContext>,
     engine: OcrEngineId,
     frame: CapturedFrame,
-    app_data_dir: PathBuf,
-    resource_dirs: Vec<PathBuf>,
+    source_id: String,
 ) -> Result<Vec<OcrLine>, String> {
-    match engine {
-        OcrEngineId::GoogleLens => google_lens::recognize_google_lens(&frame).await,
-        OcrEngineId::PaddleOcr => tokio::task::spawn_blocking(move || {
-            local::run_paddle_ocr(&frame, &app_data_dir, &resource_dirs)
-        })
-        .await
-        .map_err(|e| format!("PaddleOCR task failed: {e}"))?,
-        OcrEngineId::MeikiOcr => tokio::task::spawn_blocking(move || {
-            local::run_meiki_ocr(&frame, &app_data_dir, &resource_dirs)
-        })
-        .await
-        .map_err(|e| format!("MeikiOCR task failed: {e}"))?,
-        OcrEngineId::Vocr6 => tokio::task::spawn_blocking(move || {
-            local::run_vocr6_ocr(&frame, &app_data_dir, &resource_dirs)
-        })
-        .await
-        .map_err(|e| format!("VOCR6 task failed: {e}"))?,
-        OcrEngineId::OneOcr => {
-            tokio::task::spawn_blocking(move || local::run_oneocr(&frame, &app_data_dir))
-                .await
-                .map_err(|e| format!("OneOCR task failed: {e}"))?
-        }
-    }
+    let crop = [0, 0, frame.width, frame.height];
+    let image = OcrImage::from_kyaru_frame(&frame, &source_id, crop);
+    tokio::task::spawn_blocking(move || {
+        let value = match engine {
+            OcrEngineId::GoogleLens => google_lens::recognize_image(&image, "ja")?,
+            OcrEngineId::PaddleOcr => pp_ocr::recognize(&ctx, &image)?,
+            OcrEngineId::MeikiOcr => meiki_ocr::recognize(&ctx, &image)?,
+            OcrEngineId::MangaOcr => manga_ocr::recognize(&ctx, &image)?,
+            OcrEngineId::Vocr6 => vocr::recognize(&ctx, &image)?,
+            OcrEngineId::ScreenAi => screen_ai::recognize(&ctx, &image)?,
+            OcrEngineId::OneOcr => oneocr::recognize(&ctx, &image)?,
+            OcrEngineId::LiveText => livetext::recognize(&image)?,
+        };
+        Ok(value_to_ocr_lines(&value))
+    })
+    .await
+    .map_err(|e| format!("{} task failed: {e}", engine.display_name()))?
 }

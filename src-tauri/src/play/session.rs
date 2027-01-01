@@ -45,10 +45,10 @@ use super::engine_store::{
     resolve_active_package_dir, uninstall_package, EngineDownloadProgressEvent, EnginePackageId,
     EnginePackageStatus, HookEnginesOverview,
 };
-use super::ocr::{filter_furigana_lines, group_ocr_lines_into_blocks, OcrLine, RecentOcrCache};
-use super::ocr_engines::{
-    list_ocr_engines, resolve_auto_ocr_watcher_label, run_ocr_engine, OcrAutoStatus,
-    OcrOverviewSnapshot, OcrScanResult, OcrSettings,
+use super::ocr::{
+    filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
+    resolve_auto_ocr_watcher_label, run_ocr_engine, Observers as OcrObservers, OcrAutoStatus,
+    OcrContext, OcrLine, OcrObservation, OcrOverviewSnapshot, OcrScanResult, OcrSettings,
 };
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
@@ -493,8 +493,10 @@ struct PlayInner {
     custom_hook_processes: Mutex<BTreeMap<String, String>>,
     replacements: Mutex<Vec<TextReplacementRule>>,
     texthooker_settings: Mutex<TexthookerSettingsSnapshot>,
+    ocr_ctx: Arc<OcrContext>,
+    ocr_observers: Mutex<OcrObservers>,
     ocr_settings: Mutex<OcrSettings>,
-    ocr_cache: Mutex<RecentOcrCache>,
+    ocr_last_cache: Mutex<VecDeque<(u64, u64, OcrObservation)>>,
     ocr_auto_status: Mutex<OcrAutoStatus>,
     ocr_auto_cancel: Mutex<Option<Arc<AtomicBool>>>,
     runtime: Mutex<ActiveRuntime>,
@@ -543,7 +545,12 @@ impl PlayController {
         let mut ocr_settings: OcrSettings =
             load_json_or_default(&app_data_dir.join("play").join("ocr_settings.json"));
         ocr_settings.normalize();
-        let initial_engines = list_ocr_engines(&app_data_dir, &resource_dirs);
+        let ocr_ctx = Arc::new(OcrContext::new(
+            app_data_dir.clone(),
+            resource_dirs.clone(),
+        ));
+        let ocr_observers = OcrObservers::new(Arc::clone(&ocr_ctx));
+        let initial_engines = list_ocr_engines(&ocr_ctx);
         let initial_watcher = resolve_auto_ocr_watcher_label(&ocr_settings, &initial_engines);
         let ocr_auto_status = OcrAutoStatus {
             enabled: false,
@@ -579,8 +586,10 @@ impl PlayController {
                 custom_hook_processes: Mutex::new(custom_hook_processes),
                 replacements: Mutex::new(replacements),
                 texthooker_settings: Mutex::new(texthooker_settings),
+                ocr_ctx,
+                ocr_observers: Mutex::new(ocr_observers),
                 ocr_settings: Mutex::new(ocr_settings),
-                ocr_cache: Mutex::new(RecentOcrCache::new()),
+                ocr_last_cache: Mutex::new(VecDeque::with_capacity(8)),
                 ocr_auto_status: Mutex::new(ocr_auto_status),
                 ocr_auto_cancel: Mutex::new(None),
                 runtime: Mutex::new(ActiveRuntime::default()),
@@ -596,6 +605,14 @@ impl PlayController {
                 runtime_task_tx,
             }),
         }
+    }
+
+    pub fn ocr_context(&self) -> Arc<OcrContext> {
+        Arc::clone(&self.inner.ocr_ctx)
+    }
+
+    pub fn ocr_observers(&self) -> &Mutex<OcrObservers> {
+        &self.inner.ocr_observers
     }
 
     pub fn app_data_dir(&self) -> &std::path::Path {
@@ -1418,7 +1435,7 @@ impl PlayController {
     }
 
     pub fn get_ocr_overview(&self) -> OcrOverviewSnapshot {
-        let engines = list_ocr_engines(&self.inner.app_data_dir, &self.inner.resource_dirs);
+        let engines = list_ocr_engines(&self.inner.ocr_ctx);
         let settings = self
             .inner
             .ocr_settings
@@ -1457,9 +1474,13 @@ impl PlayController {
             &self.inner.app_data_dir.join("play").join("ocr_settings.json"),
             &settings,
         )?;
-        // Clear recent OCR cache when engine/filter settings change so next Scan is fresh.
-        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+        if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
             cache.clear();
+        }
+        if let Some(watcher) = settings.active_engine.watcher_key() {
+            if let Ok(mut obs) = self.inner.ocr_observers.lock() {
+                obs.select(watcher);
+            }
         }
         Ok(self.get_ocr_overview())
     }
@@ -1502,7 +1523,7 @@ impl PlayController {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.ocr_region_norm = crop.map(|r| r.clamped());
         }
-        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+        if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
             cache.clear();
         }
         self.broadcast_snapshot();
@@ -1552,15 +1573,17 @@ impl PlayController {
 
         let frame = captured.to_ocr_frame();
         if force {
-            if let Ok(mut cache) = self.inner.ocr_cache.lock() {
+            if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
                 cache.clear();
             }
-        } else if let Ok(cache) = self.inner.ocr_cache.lock() {
-            if let Some(hit) = cache.lookup(&frame) {
+        } else if let Ok(cache) = self.inner.ocr_last_cache.lock() {
+            if let Some((_, _, hit)) = cache.iter().rev().find(|(ph, dh, _)| {
+                *ph == frame.pixel_hash || (*dh ^ frame.dhash).count_ones() <= 1
+            }) {
                 return Ok(OcrScanResult {
                     engine,
-                    lines: hit.lines,
-                    blocks: hit.blocks,
+                    lines: hit.lines.clone(),
+                    blocks: hit.blocks.clone(),
                     emitted_line: None,
                     cached: true,
                     elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1569,10 +1592,10 @@ impl PlayController {
         }
 
         let raw_lines = run_ocr_engine(
+            Arc::clone(&self.inner.ocr_ctx),
             engine,
             frame.clone(),
-            self.inner.app_data_dir.clone(),
-            self.inner.resource_dirs.clone(),
+            source_id_owned.clone(),
         )
         .await
         .map_err(DbError::Validation)?;
@@ -1584,17 +1607,21 @@ impl PlayController {
         };
         let blocks = group_ocr_lines_into_blocks(&lines);
 
-        if let Ok(mut cache) = self.inner.ocr_cache.lock() {
-            cache.insert(
-                &frame,
-                super::ocr::OcrObservation {
+        if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
+            if cache.len() >= 8 {
+                cache.pop_front();
+            }
+            cache.push_back((
+                frame.pixel_hash,
+                frame.dhash,
+                OcrObservation {
                     engine: engine.display_name().to_string(),
                     lines: lines.clone(),
                     blocks: blocks.clone(),
                     cached: false,
                     observed_at_ms: frame.captured_at_ms,
                 },
-            );
+            ));
         }
 
         let emitted_line = if !lines.is_empty() {
@@ -1649,7 +1676,7 @@ impl PlayController {
             }
         }
 
-        let engines = list_ocr_engines(&self.inner.app_data_dir, &self.inner.resource_dirs);
+        let engines = list_ocr_engines(&self.inner.ocr_ctx);
         let settings = self
             .inner
             .ocr_settings
