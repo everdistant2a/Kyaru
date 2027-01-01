@@ -284,6 +284,16 @@ fn out_of_view() -> CaptureError {
     CaptureError::new("unavailable", "The window is minimized or on another workspace")
 }
 
+/// Whether a window must be rejected before opening or reading its compositor stream.
+///
+/// Minimized windows cannot be captured, whereas windows on another workspace can still be
+/// streamed directly by Wayland compositors (e.g. `ext_image_copy_capture_v1` on Hyprland/Sway
+/// and PipeWire window screencasts on KWin/Mutter/Niri). If a compositor genuinely produces no
+/// frame while off-workspace, `grab` still reports [`out_of_view`] after waiting.
+fn reject_before_grab(window: &NativeWindow) -> bool {
+    window.minimized
+}
+
 /// What a source id resolves to now.
 enum Resolved {
     Window(NativeWindow),
@@ -360,10 +370,7 @@ impl NativeCapture {
         let driver = driver().ok_or_else(|| CaptureError::new("unsupported", "No native Wayland capture"))?;
         let resolved = self.resolve(source_id)?;
         if let Resolved::Window(w) = &resolved {
-            // A window on another workspace may still stream its last picture: a scan would read
-            // what is no longer there, so it waits, as on X11 and Windows. A picker thumbnail may
-            // show it (macOS lists other Spaces' windows the same way).
-            if w.minimized || (!thumbnail && w.on_screen == Some(false)) {
+            if reject_before_grab(w) {
                 return Err(out_of_view());
             }
         }
@@ -545,5 +552,30 @@ mod tests {
         assert_eq!(names("Hyprland"), ["ext", "mutter", "kwin", "niri"]);
         assert_eq!(names(""), ["ext", "mutter", "kwin", "niri"]);
         assert_eq!(names("niri"), ["niri", "mutter", "kwin", "ext"]);
+    }
+
+    #[test]
+    fn windows_on_another_workspace_are_not_rejected_before_grab() {
+        let mut w = NativeWindow {
+            handle: "0x1234".into(),
+            title: "Visual Novel".into(),
+            app_id: Some("vn.exe".into()),
+            app_name: Some("Visual Novel".into()),
+            pid: Some(4242),
+            bounds: Some(Rect { x: 0.0, y: 0.0, width: 1280.0, height: 720.0 }),
+            output: Some("DP-1".into()),
+            minimized: false,
+            on_screen: Some(false),
+            focused: false,
+            auxiliary: false,
+        };
+        assert!(!reject_before_grab(&w), "off-workspace window should be allowed to stream");
+        w.on_screen = Some(true);
+        assert!(!reject_before_grab(&w), "visible window should be allowed");
+        w.on_screen = None;
+        assert!(!reject_before_grab(&w), "window with unknown visibility should be allowed");
+        w.minimized = true;
+        w.on_screen = Some(false);
+        assert!(reject_before_grab(&w), "minimized window should still be rejected");
     }
 }
