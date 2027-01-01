@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      linux_only:
+        description: "Build and publish only Linux (Arch + AppImage) release artifacts"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -294,7 +299,7 @@ jobs:
 
   build-android-apk:
     name: Build Android APK (arm64-v8a)
-    if: ${{ !inputs.windows_only }}
+    if: ${{ !inputs.windows_only && !inputs.linux_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -745,6 +750,7 @@ jobs:
 
   build-windows:
     name: Build Windows (x64 NSIS + Portable ZIP)
+    if: ${{ !inputs.linux_only }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -885,7 +891,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-arch-package, build-linux-appimage, build-android-apk, build-windows]
-    if: ${{ always() && !cancelled() && needs.build-windows.result == 'success' && (inputs.windows_only || (needs.build-arch-package.result == 'success' && needs.build-linux-appimage.result == 'success' && needs.build-android-apk.result == 'success')) }}
+    if: ${{ always() && !cancelled() && ((inputs.windows_only && needs.build-windows.result == 'success') || (inputs.linux_only && needs.build-arch-package.result == 'success' && needs.build-linux-appimage.result == 'success') || (!inputs.windows_only && !inputs.linux_only && needs.build-windows.result == 'success' && needs.build-arch-package.result == 'success' && needs.build-linux-appimage.result == 'success' && needs.build-android-apk.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Download build artifacts
@@ -903,6 +909,7 @@ jobs:
           INPUT_TAG_NAME: ${{ inputs.tag_name }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_WINDOWS_ONLY: ${{ inputs.windows_only }}
+          INPUT_LINUX_ONLY: ${{ inputs.linux_only }}
           SIGNING_MODE: ${{ needs.build-android-apk.outputs.signing_mode }}
         run: |
           set -euo pipefail
@@ -927,14 +934,14 @@ jobs:
           curl -fsSL -o "${LUNA_SRC_TARBALL}" \
             "https://github.com/HIllya51/LunaTranslator/archive/refs/tags/v12.1.4.9.tar.gz"
 
-          WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
-          WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
-          WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
-          WIN_PORTABLE_NAME="$(basename "${WIN_PORTABLE_FILE}")"
-
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
 
           if [ "${INPUT_WINDOWS_ONLY}" = "true" ]; then
+            WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
+            WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
+            WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
+            WIN_PORTABLE_NAME="$(basename "${WIN_PORTABLE_FILE}")"
+
             (
               cd release-artifacts
               sha256sum "${WIN_SETUP_NAME}" "${WIN_PORTABLE_NAME}" "LunaTranslator-v12.1.4.9-source.tar.gz" > SHA256SUMS.txt
@@ -956,9 +963,9 @@ jobs:
             \`\`\`
 
           <details>
-          <summary>Checksums &amp; build info (GPL-3.0-or-later)</summary>
+          <summary>Checksums &amp; build info (GPL-3.0-only)</summary>
 
-          Built from commit \`${GITHUB_SHA:0:7}\`. Licensed under \`GPL-3.0-or-later\` (includes corresponding upstream source \`LunaTranslator-v12.1.4.9-source.tar.gz\`).
+          Built from commit \`${GITHUB_SHA:0:7}\`. Licensed under \`GPL-3.0-only\` (includes corresponding upstream source \`LunaTranslator-v12.1.4.9-source.tar.gz\`).
 
           \`\`\`text
           $(cat release-artifacts/SHA256SUMS.txt)
@@ -973,7 +980,54 @@ jobs:
               "${LUNA_SRC_TARBALL}"
               release-artifacts/SHA256SUMS.txt
             )
+          elif [ "${INPUT_LINUX_ONLY}" = "true" ]; then
+            ARCH_PKG_FILE="$(ls release-artifacts/kyaru-*.pkg.tar.zst | head -n 1)"
+            APPIMAGE_FILE="$(ls release-artifacts/Kyaru_*_amd64.AppImage | head -n 1)"
+            ARCH_PKG_NAME="$(basename "${ARCH_PKG_FILE}")"
+            APPIMAGE_NAME="$(basename "${APPIMAGE_FILE}")"
+
+            (
+              cd release-artifacts
+              sha256sum "${ARCH_PKG_NAME}" "${APPIMAGE_NAME}" "LunaTranslator-v12.1.4.9-source.tar.gz" > SHA256SUMS.txt
+            )
+
+            cat <<EOF > "${NOTES_FILE}"
+          Download Kyaru for Linux below. Everything is saved privately on your own device with no account required. Game text hooking (**LunaHook**, **Agent**, and \`kimochi-hookd\`) and isolated OCR workers (\`kimochi-screenai-worker\`) are built in; local ONNX OCR models and \`libonnxruntime\` download on demand.
+
+          ### Linux
+          - **Arch / CachyOS (\`${ARCH_PKG_NAME}\`):**
+            \`\`\`bash
+            sudo pacman -U ${ARCH_PKG_NAME}
+            \`\`\`
+          - **AppImage (\`${APPIMAGE_NAME}\`):**
+            \`\`\`bash
+            chmod +x ${APPIMAGE_NAME} && ./${APPIMAGE_NAME}
+            \`\`\`
+
+          <details>
+          <summary>Checksums &amp; build info (GPL-3.0-only)</summary>
+
+          Built from commit \`${GITHUB_SHA:0:7}\`. Licensed under \`GPL-3.0-only\` (includes corresponding upstream source \`LunaTranslator-v12.1.4.9-source.tar.gz\`).
+
+          \`\`\`text
+          $(cat release-artifacts/SHA256SUMS.txt)
+          \`\`\`
+          </details>
+          EOF
+
+            RELEASE_TITLE="Kyaru ${TAG_NAME} (Linux)"
+            RELEASE_FILES=(
+              "${ARCH_PKG_FILE}"
+              "${APPIMAGE_FILE}"
+              "${LUNA_SRC_TARBALL}"
+              release-artifacts/SHA256SUMS.txt
+            )
           else
+            WIN_SETUP_FILE="$(ls release-artifacts/Kyaru_*_x64-setup.exe | head -n 1)"
+            WIN_PORTABLE_FILE="$(ls release-artifacts/Kyaru_*_x64-portable.zip | head -n 1)"
+            WIN_SETUP_NAME="$(basename "${WIN_SETUP_FILE}")"
+            WIN_PORTABLE_NAME="$(basename "${WIN_PORTABLE_FILE}")"
+
             (
               cd release-artifacts
               sha256sum kyaru-*.pkg.tar.zst Kyaru_* "LunaTranslator-v12.1.4.9-source.tar.gz" > SHA256SUMS.txt
