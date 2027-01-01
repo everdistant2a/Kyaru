@@ -288,7 +288,7 @@ export function EngineManagerModal({
               <div className="flex items-center gap-2 min-w-0">
                 <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--m3-on-surface-variant)]" />
                 <span className="font-mono font-medium text-[var(--m3-on-surface)]">
-                  kyaru-hook-helper.exe
+                  kimochi-hookd-x64.exe
                 </span>
                 {overview.helperPath && (
                   <span

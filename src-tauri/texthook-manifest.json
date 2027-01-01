@@ -1,0 +1,497 @@
+{
+  "engines": {
+    "agent-gadget-macos": {
+      "name": "Agent launch",
+      "version": "17.27.4",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "Gadget.dylib",
+          "size": 94406832,
+          "sha256": "b086b3a7660bf63e7e216e055a31788aeb58defcc20ed2d5e8255df08706d228",
+          "xz": {
+            "size": 25464384,
+            "sha256": "cbae308319700ec6a380ee1c25adae50f83a4b5e6bc14076a708906feb1640ee"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/17.27.4/frida-gadget-17.27.4-macos-universal.dylib.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-gadget-macos/17.27.4/Gadget.dylib.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/17.27.4/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-gadget-macos/17.27.4/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "luna": {
+      "name": "LunaHook",
+      "version": "12.1.4.9",
+      "project": "https://github.com/HIllya51/LunaTranslator",
+      "license": "GPL-3.0",
+      "files": [
+        {
+          "name": "LunaHost64.dll",
+          "size": 263480,
+          "sha256": "d70957919893f65c9acdcce08081569bb72a31abecfc5650d81db9a4666a29ac",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/LunaHook/LunaHost64.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/LunaHost64.dll"
+            }
+          ]
+        },
+        {
+          "name": "LunaHook64.dll",
+          "size": 2673464,
+          "sha256": "20cebbeaa596ef8d0e0f1f719af71e5e136d33073fa1fc196af5efa8a6aa22f5",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/LunaHook/LunaHook64.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/LunaHook64.dll"
+            }
+          ]
+        },
+        {
+          "name": "LunaHook32.dll",
+          "size": 2180408,
+          "sha256": "983698627ccde3e2aafe11a68a5517947a9337ff2ec57bddc9a9388c85cccbb7",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/LunaHook/LunaHook32.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/LunaHook32.dll"
+            }
+          ]
+        },
+        {
+          "name": "msvcp140.dll",
+          "size": 652136,
+          "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/runtime3.13-64/msvcp140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/msvcp140.dll"
+            }
+          ]
+        },
+        {
+          "name": "vcruntime140.dll",
+          "size": 176488,
+          "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/runtime3.13-64/vcruntime140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/vcruntime140.dll"
+            }
+          ]
+        },
+        {
+          "name": "vcruntime140_1.dll",
+          "size": 50544,
+          "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/files/runtime3.13-64/vcruntime140_1.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/vcruntime140_1.dll"
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 35823,
+          "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+          "sources": [
+            {
+              "url": "https://github.com/HIllya51/LunaTranslator/releases/download/v12.1.4.9/LunaTranslator_x64.zip",
+              "zipEntry": "LunaTranslator_x64/LICENSES/LICENSE.LunaTranslator"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/luna/12.1.4.9/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "textractor": {
+      "name": "Textractor",
+      "version": "5.2.0",
+      "project": "https://github.com/Artikash/Textractor",
+      "license": "GPL-3.0",
+      "files": [
+        {
+          "name": "x64/TextractorCLI.exe",
+          "size": 155000,
+          "sha256": "3c70e50a33fe1165e430eb3df6b9658c3a848257d294b92aab29d87632fe3783",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x64/TextractorCLI.exe"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x64/TextractorCLI.exe"
+            }
+          ]
+        },
+        {
+          "name": "x64/texthook.dll",
+          "size": 279928,
+          "sha256": "43b966f566e1d6362416041bfb55dc4e04aef7bcb8b5aae2da8179c24b2dd58e",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x64/texthook.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x64/texthook.dll"
+            }
+          ]
+        },
+        {
+          "name": "x64/msvcp140.dll",
+          "size": 565640,
+          "sha256": "d86ac158123a245b927592c80cc020fea29c8c4addc144466c4625a00ca9c77a",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x64/msvcp140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x64/msvcp140.dll"
+            }
+          ]
+        },
+        {
+          "name": "x64/vcruntime140.dll",
+          "size": 97160,
+          "sha256": "e1d6f78a72836ea120bd27a33ae89cbdc3f3ca7d9d0231aaa3aac91996d2fa4e",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x64/vcruntime140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x64/vcruntime140.dll"
+            }
+          ]
+        },
+        {
+          "name": "x64/vcruntime140_1.dll",
+          "size": 37256,
+          "sha256": "04e7ccbdcad7cbaf0ed28692fb08eab832c38aad9071749037ee7a58f45e9d7d",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x64/vcruntime140_1.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x64/vcruntime140_1.dll"
+            }
+          ]
+        },
+        {
+          "name": "x86/TextractorCLI.exe",
+          "size": 129400,
+          "sha256": "b8cebf066023db1ef5921135e0aa0f68f17bade795d910a2df58a3da2bebf233",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x86/TextractorCLI.exe"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x86/TextractorCLI.exe"
+            }
+          ]
+        },
+        {
+          "name": "x86/texthook.dll",
+          "size": 337784,
+          "sha256": "8fde589a24ef861c581b61829626d35d6b0fcc958aaaeca620dff630f1ed465b",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x86/texthook.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x86/texthook.dll"
+            }
+          ]
+        },
+        {
+          "name": "x86/msvcp140.dll",
+          "size": 436600,
+          "sha256": "885a0a146a83b0d5a19b88c4eb6372b648cfaed817bd31d8cd3fb91313dea13d",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x86/msvcp140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x86/msvcp140.dll"
+            }
+          ]
+        },
+        {
+          "name": "x86/vcruntime140.dll",
+          "size": 76168,
+          "sha256": "1e0f8f7f13502f5cee17232e9bebca7b44dd6ec29f1842bb61033044c65b2bbf",
+          "sources": [
+            {
+              "url": "https://github.com/Artikash/Textractor/releases/download/v5.2.0/Textractor-5.2.0-Zip-Version-English-Only.zip",
+              "zipEntry": "Textractor/x86/vcruntime140.dll"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/x86/vcruntime140.dll"
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 35147,
+          "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/Artikash/Textractor/v5.2.0/LICENSE"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/textractor/5.2.0/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "agent-x64": {
+      "name": "Agent",
+      "version": "17.27.4",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "frida-inject.exe",
+          "size": 102915584,
+          "sha256": "3415601f709ffa1aefa8e5aa8825ec91ea36f94ee5c61e1e8f1441a13f384edc",
+          "xz": {
+            "size": 28042520,
+            "sha256": "68474826ac22767b8c5711fde83cb2f468deddcfdacaffd1b2fce547419e0a01"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/17.27.4/frida-inject-17.27.4-windows-x86_64.exe.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-x64/17.27.4/frida-inject.exe.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/17.27.4/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-x64/17.27.4/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "agent-macos-arm64": {
+      "name": "Agent",
+      "version": "17.27.4",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "frida-inject",
+          "size": 87997424,
+          "sha256": "735a9aea5e235bce883bab1faeebc4c0779f5e5813415fc07792808a09590aff",
+          "xz": {
+            "size": 22725936,
+            "sha256": "7fc59a6d36c4c075d539e3167cff483c973b386e9d7674bb8970ee0d6c9ac230"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/17.27.4/frida-inject-17.27.4-macos-arm64.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-macos-arm64/17.27.4/frida-inject.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/17.27.4/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-macos-arm64/17.27.4/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "agent-arm64": {
+      "name": "Agent",
+      "version": "17.27.4",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "frida-inject.exe",
+          "size": 140830720,
+          "sha256": "187a0ce6d8d6792048a527823d5753651ba404dee5f2159487ad2d20464c1380",
+          "xz": {
+            "size": 37319896,
+            "sha256": "c9afcf833fb95bf6c5d0cc8aa8550b3fad67cfb5024bc9d4f9dcf734cfc63d83"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/17.27.4/frida-inject-17.27.4-windows-arm64.exe.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-arm64/17.27.4/frida-inject.exe.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/17.27.4/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-arm64/17.27.4/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "agent-linux-x64": {
+      "name": "Agent",
+      "version": "17.27.4",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "frida-inject",
+          "size": 104375864,
+          "sha256": "ed6c84b3be4d84587a57db06de67d53928a43738220dd5959db005b95d3eb1d5",
+          "xz": {
+            "size": 28185592,
+            "sha256": "b70d4aac432fcd9e9596768848f2f21e8e45fdaad822ba357ee670c3ee0a32bc"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/17.27.4/frida-inject-17.27.4-linux-x86_64.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-linux-x64/17.27.4/frida-inject.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/17.27.4/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-linux-x64/17.27.4/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    },
+    "agent-wine": {
+      "name": "Agent",
+      "version": "16.7.19",
+      "project": "https://github.com/frida/frida",
+      "license": "wxWindows Library Licence 3.1",
+      "files": [
+        {
+          "name": "frida-inject.exe",
+          "size": 69428736,
+          "sha256": "2c81058b8463c087a53255624087ad05ba1eeb46f82b476ac71c889d8dbcca1e",
+          "xz": {
+            "size": 20407008,
+            "sha256": "7d3c62bbd90bfae41e8891dce0e78bef37fa7a3e67d2a8d3dd5c42d9350d59ad"
+          },
+          "sources": [
+            {
+              "url": "https://github.com/frida/frida/releases/download/16.7.19/frida-inject-16.7.19-windows-x86_64.exe.xz",
+              "xz": true
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-wine/16.7.19/frida-inject.exe.xz",
+              "xz": true
+            }
+          ]
+        },
+        {
+          "name": "LICENSE.txt",
+          "size": 2416,
+          "sha256": "5ea1544b51a28bc823b03159190d4108f9fb4f4ef912389f5137c6d295e175b2",
+          "sources": [
+            {
+              "url": "https://raw.githubusercontent.com/frida/frida/16.7.19/COPYING"
+            },
+            {
+              "url": "https://downloads.kimochiapp.com/texthook/agent-wine/16.7.19/LICENSE.txt"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

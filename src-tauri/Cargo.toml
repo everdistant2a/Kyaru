@@ -63,6 +63,10 @@ rcgen = { version = "0.13", default-features = false, features = ["crypto", "rin
 network-interface = "2"
 socket2 = "0.6"
 mdns-sd = "0.13"
+lzma-rs = "0.3"
+encoding_rs = "0.8"
+crc32fast = "1.5"
+log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mangaocr = { path = "../crates/mangaocr", features = ["onnx"] }
@@ -150,5 +154,7 @@ opt-level = 3
 [profile.dev.package.flate2]
 opt-level = 3
 [profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.lzma-rs]
 opt-level = 3
 

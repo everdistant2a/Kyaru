@@ -23,7 +23,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::capture_bridge::{CapturedFrame, NormalizedRect};
-use super::engine_store::EnginePackageId;
+use super::text_hook::bridge::EnginePackageId;
 use super::session::PlayLineEvent;
 
 pub use model_store::{Engine, ModelStatus, ModelStore, Phase};

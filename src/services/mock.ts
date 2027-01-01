@@ -10315,7 +10315,7 @@ export function createMockServices(): AppServices {
       return {
         packages: Array.from(mockPlayEngines.values()),
         helperAvailable: true,
-        helperPath: "/mock/texthook/kyaru-hook-helper.exe",
+        helperPath: "/mock/texthook/kimochi-hookd-x64.exe",
         activeSessionBlocksUpdates:
           mockPlaySession.phase === "starting" ||
           mockPlaySession.phase === "attached",

@@ -72,6 +72,7 @@ pub fn is_wine_game_program(program: &str) -> bool {
         && !lower.starts_with("c:\\windows\\")
         && !SYSTEM_EXES.contains(&name)
         && !name.starts_with("kyaru-")
+        && !name.starts_with("kimochi-hookd")
         && !name.starts_with("frida-")
 }
 
@@ -446,6 +447,8 @@ mod tests {
         assert!(!is_wine_game_program(r"C:\windows\system32\services.exe"));
         assert!(!is_wine_game_program("steamwebhelper.exe"));
         assert!(!is_wine_game_program("kyaru-hook-helper.exe"));
+        assert!(!is_wine_game_program("kimochi-hookd.exe"));
+        assert!(!is_wine_game_program("kimochi-hookd-x64.exe"));
         assert_eq!(detect_emulator_platform("/usr/bin/ryujinx"), Some("ns"));
         assert_eq!(detect_emulator_platform("C:\\emu\\Vita3K.exe"), Some("psvita"));
         assert_eq!(detect_emulator_platform("/usr/bin/PPSSPPSDL"), Some("psp"));

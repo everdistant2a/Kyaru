@@ -1,28 +1,22 @@
 //! Game Hooking, Window Capture, Local OCR Observer, Overlay & Play Workbench backend (`M9a`–`M9c`).
 
-pub mod agent;
 pub mod audio_ring;
 pub mod capture_bridge;
-pub mod clean;
 pub mod config_io;
 pub mod emulator;
-pub mod engine_store;
 pub mod env_presets;
 pub mod launcher;
 pub mod ocr;
 pub mod overlay;
 pub mod pause_guard;
-pub mod pick;
 pub mod profiles;
 pub mod regedit;
 pub mod runtime;
 pub mod savedata;
 pub mod session;
-pub mod through;
+pub mod text_hook;
 pub mod wine;
-pub mod witness;
 
-pub use agent::{AgentScriptEntry, MatchedAgentScript};
 pub use audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
@@ -31,11 +25,6 @@ pub use capture_bridge::{
     CapturePlatform, CapturePreviewSnapshot, CaptureRect, CaptureRequest, CaptureSource,
     CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview, CapturedFrame,
     LocalTextObserverStatus, NormalizedRect, PixelRect,
-};
-pub use clean::{RepeatHandling, TextCleaningOptions, TextReplacementRule};
-pub use engine_store::{
-    default_system_resource_dirs, EngineDownloadProgressEvent, EnginePackageId,
-    EnginePackageStatus, HookEnginesOverview, PackageInstallSource,
 };
 pub use ocr::{
     filter_furigana_lines, Engine as OcrModelEngine, ModelStatus as OcrModelStatus,
@@ -49,7 +38,6 @@ pub use overlay::{
     UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
 };
 pub use pause_guard::PauseGuard;
-pub use pick::ThreadPickResult;
 pub use profiles::{
     GameLaunchProfile, GameLauncherKind, HookEngineKind, HookSignature, PlayShelfGame,
     SaveGameProfileInput,
@@ -59,6 +47,10 @@ pub use session::{
     PlaySessionPhase, PlaySessionSnapshot, StartPlayHookInput, TextSourceMode, TexthookerDefaults,
     TexthookerSettingsSnapshot,
 };
-pub use through::{HookProcessChoice, HookProcessesResponse, HookVia};
+pub use text_hook::bridge::{
+    default_system_resource_dirs, AgentScriptEntry, EngineDownloadProgressEvent, EnginePackageId,
+    EnginePackageStatus, HookEnginesOverview, HookProcessChoice, HookProcessesResponse, HookVia,
+    MatchedAgentScript, PackageInstallSource, RepeatHandling, TextCleaningOptions,
+    TextReplacementRule, ThreadPickResult, WitnessVerdict,
+};
 pub use wine::RunningGameProcess;
-pub use witness::WitnessVerdict;

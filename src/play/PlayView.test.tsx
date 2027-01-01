@@ -98,7 +98,7 @@ describe("PlayView", () => {
       expect(
         within(dialog).getByText("Frida (Wine/Proton Agent Runtime)"),
       ).toBeTruthy();
-      expect(within(dialog).getByText("kyaru-hook-helper.exe")).toBeTruthy();
+      expect(within(dialog).getByText("kimochi-hookd-x64.exe")).toBeTruthy();
       expect(within(dialog).getByText("GPL-3.0")).toBeTruthy();
       expect(within(dialog).getByText("MIT")).toBeTruthy();
       expect(

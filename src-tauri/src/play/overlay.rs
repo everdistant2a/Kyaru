@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::capture_bridge::NormalizedRect;
 use super::ocr::OcrLine;
-use super::pick::normalize_for_match;
+use super::text_hook::pick::normalize as normalize_for_match;
 
 pub const OVERLAY_WINDOW_TITLE: &str = "Kyaru — Overlay";
 pub const GAMESCOPE_LEASE_MS: i64 = 2500;

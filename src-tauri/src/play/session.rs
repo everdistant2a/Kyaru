@@ -25,25 +25,12 @@ use crate::db::models::MediaCategory;
 use crate::db::DbHandle;
 use crate::telemetry::runtime::{MiningEventInput, ReadingEventInput, TelemetryRuntime};
 
-use super::agent::{
-    compose_frida_bundle, match_agent_script_for_target, search_agent_scripts, AgentScriptEntry,
-    MatchedAgentScript, AGENT_EVENT_PREFIX,
-};
 use super::audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
 use super::capture_bridge::{
     CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource, CaptureSourceInfo,
     CaptureStatusOverview, LocalTextObserverStatus, NormalizedRect,
-};
-use super::clean::{
-    apply_text_cleaning, contains_japanese, extract_cumulative_delta, is_likely_noise_thread,
-    RepeatHandling, RevisionWindow, TextCleaningOptions, TextReplacementRule,
-};
-use super::engine_store::{
-    download_and_install_package, get_engines_overview, locate_hook_helper,
-    resolve_active_package_dir, uninstall_package, EngineDownloadProgressEvent, EnginePackageId,
-    EnginePackageStatus, HookEnginesOverview,
 };
 use super::ocr::{
     filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
@@ -56,17 +43,19 @@ use super::overlay::{
     GAMESCOPE_LEASE_MS,
 };
 use super::pause_guard::PauseGuard;
-use super::pick::{
-    rank_candidates_against_blocks, ThreadCandidate, ThreadPickResult, WitnessAction,
-    WitnessTracker,
-};
 use super::profiles::{
     apply_profile_update, load_profiles, save_profiles, GameLaunchProfile, HookEngineKind,
     HookSignature, PlayShelfGame, SaveGameProfileInput,
 };
-use super::through::{
-    list_hookable_process_choices, program_name, resolve_target_process, HookProcessesResponse,
-    HookVia,
+use super::text_hook::bridge::{
+    apply_text_cleaning, compose_frida_bundle, contains_japanese, download_and_install_package,
+    extract_cumulative_delta, get_engines_overview, is_likely_noise_thread,
+    list_hookable_process_choices, locate_hook_helper, match_agent_script_for_target, program_name,
+    rank_candidates_against_blocks, resolve_active_package_dir, resolve_target_process,
+    search_agent_scripts, uninstall_package, AgentScriptEntry, EngineDownloadProgressEvent,
+    EnginePackageId, EnginePackageStatus, HookEnginesOverview, HookProcessesResponse, HookVia,
+    MatchedAgentScript, RepeatHandling, RevisionWindow, TextCleaningOptions, TextReplacementRule,
+    ThreadCandidate, ThreadPickResult, WitnessAction, WitnessTracker, AGENT_EVENT_PREFIX,
 };
 use super::wine::{
     detect_emulator_platform, list_running_game_processes, unix_path_to_wine_z, RunningGameProcess,
@@ -613,6 +602,47 @@ impl PlayController {
 
     pub fn ocr_observers(&self) -> &Mutex<OcrObservers> {
         &self.inner.ocr_observers
+    }
+
+    pub fn ocr_observer_lock(&self) -> std::sync::MutexGuard<'_, OcrObservers> {
+        self.inner
+            .ocr_observers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn capture_whole_frame(&self, source_id: &str) -> Result<kimochi_capture::Frame, DbError> {
+        let request = CaptureRequest {
+            source_id: source_id.to_string(),
+            crop: None,
+            binarize: false,
+        };
+        let frame = self
+            .inner
+            .capture
+            .capture_frame(&request)
+            .map_err(|e| DbError::Validation(e.to_string()))?;
+        let stride = (frame.info.width as usize) * 4;
+        Ok(kimochi_capture::Frame {
+            info: kimochi_capture::FrameInfo {
+                source_id: frame.info.source_id,
+                width: frame.info.width,
+                height: frame.info.height,
+                stride,
+                full_width: frame.info.full_width,
+                full_height: frame.info.full_height,
+                crop_pixels: frame.info.crop_pixels,
+                scale_factor: 1.0,
+                source_bounds: None,
+                pixel_format: "rgba8",
+                color_space: "srgb",
+                resolve_ms: 0.0,
+                acquisition_ms: frame.info.total_ms,
+                pixels_ms: 0.0,
+                total_ms: frame.info.total_ms,
+            },
+            pixels: frame.rgba,
+        })
     }
 
     pub fn app_data_dir(&self) -> &std::path::Path {
@@ -2021,7 +2051,7 @@ impl PlayController {
                 let helper =
                     locate_hook_helper(&self.inner.app_data_dir, &self.inner.resource_dirs)
                         .ok_or_else(|| {
-                            let msg = "kyaru-hook-helper.exe was not found beside Kyaru. Build or place it in <app_data>/texthook/helper/.";
+                            let msg = "kimochi-hookd-x64.exe was not found beside Kyaru. Build or place it in <app_data>/texthook/helper/.";
                             self.mark_session_error(generation, msg);
                             DbError::Validation(msg.into())
                         })?;
@@ -2056,7 +2086,7 @@ impl PlayController {
                         "cmd": "attach",
                         "pid": pid,
                         "bits": bits,
-                        "pc_hooks": "auto",
+                        "pcHooks": "auto",
                     })
                     .to_string(),
                 );
@@ -2067,7 +2097,7 @@ impl PlayController {
                     if !hcode.trim().is_empty() {
                         let _ = tx.send(
                             serde_json::json!({
-                                "cmd": "insert_hcode",
+                                "cmd": "insert",
                                 "pid": pid,
                                 "code": hcode.trim(),
                             })
@@ -2363,7 +2393,9 @@ impl PlayController {
             let Ok(val) = serde_json::from_str::<serde_json::Value>(json_part) else {
                 continue;
             };
-            if val.get("event").and_then(|v| v.as_str()) == Some("text") {
+            let is_copy = val.get("cmd").and_then(|v| v.as_str()) == Some("copy")
+                || val.get("event").and_then(|v| v.as_str()) == Some("text");
+            if is_copy {
                 if let Some(text) = val.get("text").and_then(|v| v.as_str()) {
                     let _ = self
                         .ingest_hook_thread_text(
@@ -2634,7 +2666,7 @@ impl PlayController {
             .ok_or_else(|| DbError::Validation("Active engine does not accept H-codes".into()))?;
         tx.send(
             serde_json::json!({
-                "cmd": "insert_hcode",
+                "cmd": "insert",
                 "pid": pid,
                 "code": trimmed,
             })

@@ -112,7 +112,7 @@ fn send_process_resume(pid: u32) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn send_process_pause(_pid: u32) -> Result<(), String> {
-    // Windows NtSuspendProcess is handled via kyaru-hook-helper when attached.
+    // Windows NtSuspendProcess is handled via kimochi-hookd when attached.
     Ok(())
 }
 
