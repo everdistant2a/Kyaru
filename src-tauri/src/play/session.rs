@@ -32,8 +32,8 @@ use super::audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
 use super::capture_bridge::{
-    CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource, CaptureSourceInfo,
-    CaptureStatusOverview, LocalTextObserverStatus, NormalizedRect,
+    CaptureFrame, CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource,
+    CaptureSourceInfo, CaptureStatusOverview, LocalTextObserverStatus, NormalizedRect,
 };
 use super::ocr::{
     filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
@@ -1822,46 +1822,52 @@ impl PlayController {
         Ok(self.get_ocr_overview())
     }
 
-    /// Captures the chosen window/display (cropped to the source's saved OCR region
-    /// if configured), runs the active OCR engine, applies furigana/small-text
-    /// filtering, updates overlay alignment, and emits new lines to the Reading Log.
-    pub async fn scan_ocr_once(
+    fn resolve_source_app_name(&self, source_id: &str) -> Option<String> {
+        self.list_capture_sources()
+            .into_iter()
+            .find(|s| s.id == source_id)
+            .and_then(|s| s.app_name)
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+    }
+
+    fn resolve_crop_for_source(
+        &self,
+        settings: &OcrSettings,
+        source_id: &str,
+        cached_app_name: Option<&str>,
+    ) -> Option<NormalizedRect> {
+        if let Some(rect) = lookup_source_crop(&settings.per_source_crops, source_id, cached_app_name)
+        {
+            return Some(rect);
+        }
+        if cached_app_name.is_none() && !settings.per_source_crops.is_empty() {
+            let app_name = self.resolve_source_app_name(source_id);
+            return lookup_source_crop(
+                &settings.per_source_crops,
+                source_id,
+                app_name.as_deref(),
+            );
+        }
+        None
+    }
+
+    /// Runs the active OCR engine on an already-captured frame, applies
+    /// furigana filtering, updates overlay alignment, and emits new lines.
+    async fn run_ocr_on_captured_frame(
         &self,
         source_id: &str,
+        captured: CaptureFrame,
         force: bool,
     ) -> Result<OcrScanResult, DbError> {
         let started = std::time::Instant::now();
-        let source_id_owned = source_id.trim().to_string();
-        if source_id_owned.is_empty() {
-            return Err(DbError::Validation(
-                "Choose a capture source before scanning.".into(),
-            ));
-        }
-
         let settings = self
             .inner
             .ocr_settings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let crop = settings.per_source_crops.get(&source_id_owned).copied();
-        let binarize = settings.binarize;
         let engine = settings.active_engine;
-
-        let capture_req = CaptureRequest {
-            source_id: source_id_owned.clone(),
-            crop,
-            binarize,
-        };
-        let inner_clone = self.inner.clone();
-        let captured = tokio::task::spawn_blocking(move || {
-            inner_clone
-                .capture
-                .capture_frame(&capture_req)
-                .map_err(|e| DbError::Validation(e.to_string()))
-        })
-        .await
-        .map_err(|e| DbError::Validation(format!("Capture worker failed: {e}")))??;
 
         let frame = captured.to_ocr_frame();
         if force {
@@ -1869,9 +1875,11 @@ impl PlayController {
                 cache.clear();
             }
         } else if let Ok(cache) = self.inner.ocr_last_cache.lock() {
-            if let Some((_, _, hit)) = cache.iter().rev().find(|(ph, dh, _)| {
-                *ph == frame.pixel_hash || (*dh ^ frame.dhash).count_ones() <= 1
-            }) {
+            // Only reuse cached OCR on an exact pixel-hash match. Matching on
+            // coarse 9x8 dHash distance <= 1 falsely suppresses short dialogue
+            // changes inside a static dialogue box.
+            if let Some((_, _, hit)) = cache.iter().rev().find(|(ph, _, _)| *ph == frame.pixel_hash)
+            {
                 return Ok(OcrScanResult {
                     engine,
                     lines: hit.lines.clone(),
@@ -1887,7 +1895,7 @@ impl PlayController {
             Arc::clone(&self.inner.ocr_ctx),
             engine,
             frame.clone(),
-            source_id_owned.clone(),
+            source_id.to_string(),
         )
         .await
         .map_err(DbError::Validation)?;
@@ -1947,9 +1955,52 @@ impl PlayController {
         })
     }
 
+    /// Captures the chosen window/display (cropped to the source's saved OCR region
+    /// if configured), runs the active OCR engine, applies furigana/small-text
+    /// filtering, updates overlay alignment, and emits new lines to the Reading Log.
+    pub async fn scan_ocr_once(
+        &self,
+        source_id: &str,
+        force: bool,
+    ) -> Result<OcrScanResult, DbError> {
+        let source_id_owned = source_id.trim().to_string();
+        if source_id_owned.is_empty() {
+            return Err(DbError::Validation(
+                "Choose a capture source before scanning.".into(),
+            ));
+        }
+
+        let settings = self
+            .inner
+            .ocr_settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let crop = self.resolve_crop_for_source(&settings, &source_id_owned, None);
+        let binarize = settings.binarize;
+
+        let capture_req = CaptureRequest {
+            source_id: source_id_owned.clone(),
+            crop,
+            binarize,
+        };
+        let inner_clone = self.inner.clone();
+        let captured = tokio::task::spawn_blocking(move || {
+            inner_clone
+                .capture
+                .capture_frame(&capture_req)
+                .map_err(|e| DbError::Validation(e.to_string()))
+        })
+        .await
+        .map_err(|e| DbError::Validation(format!("Capture worker failed: {e}")))??;
+
+        self.run_ocr_on_captured_frame(&source_id_owned, captured, force)
+            .await
+    }
+
     /// Turns Kimochi-style **Auto OCR** on or off for `source_id`.
     /// Watches the cropped region with adaptive polling, waits for `settle_readings`
-    /// identical frames (up to `max_wait_ms`), respects `min_interval_ms`, and
+    /// consistent frames (up to `max_wait_ms`), respects `min_interval_ms`, and
     /// auto-pauses after 5 consecutive errors.
     pub fn set_auto_ocr_enabled(
         &self,
@@ -1998,6 +2049,7 @@ impl PlayController {
         }
 
         let source_id_str = target_source.clone().unwrap();
+        let initial_app_name = self.resolve_source_app_name(&source_id_str);
         let cancel_flag = Arc::new(AtomicBool::new(false));
         {
             let mut cancel_guard = self
@@ -2025,8 +2077,10 @@ impl PlayController {
 
         let ctrl = self.clone();
         tokio::spawn(async move {
-            let mut last_scanned_dhash: Option<u64> = None;
-            let mut candidate_dhash: Option<u64> = None;
+            let mut source_app_name = initial_app_name;
+            let mut last_crop: Option<NormalizedRect> = None;
+            let mut last_scanned: Option<FrameSignature> = None;
+            let mut candidate: Option<FrameSignature> = None;
             let mut stable_count: u8 = 0;
             let mut change_started_at: Option<std::time::Instant> = None;
             let mut last_ocr_at: Option<std::time::Instant> = None;
@@ -2039,7 +2093,21 @@ impl PlayController {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                let crop = cfg.per_source_crops.get(&source_id_str).copied();
+                if source_app_name.is_none() && !cfg.per_source_crops.is_empty() {
+                    source_app_name = ctrl.resolve_source_app_name(&source_id_str);
+                }
+                let crop = lookup_source_crop(
+                    &cfg.per_source_crops,
+                    &source_id_str,
+                    source_app_name.as_deref(),
+                );
+                if crop != last_crop {
+                    last_crop = crop;
+                    last_scanned = None;
+                    candidate = None;
+                    stable_count = 0;
+                    change_started_at = None;
+                }
                 let req = CaptureRequest {
                     source_id: source_id_str.clone(),
                     crop,
@@ -2054,20 +2122,21 @@ impl PlayController {
                 let mut idle_frame = true;
                 match cap_res {
                     Ok(frame) => {
-                        let dhash = frame.dhash;
-                        let differs_from_last_scan = last_scanned_dhash
-                            .map(|prev| (prev ^ dhash).count_ones() > 2)
+                        let differs_from_last_scan = last_scanned
+                            .as_ref()
+                            .map(|prev| frames_meaningfully_differ(prev, &frame))
                             .unwrap_or(true);
 
                         if differs_from_last_scan {
                             idle_frame = false;
-                            let same_as_candidate = candidate_dhash
-                                .map(|cand| (cand ^ dhash).count_ones() <= 1)
+                            let same_as_candidate = candidate
+                                .as_ref()
+                                .map(|cand| !frames_meaningfully_differ(cand, &frame))
                                 .unwrap_or(false);
                             if same_as_candidate {
                                 stable_count = stable_count.saturating_add(1);
                             } else {
-                                candidate_dhash = Some(dhash);
+                                candidate = Some(FrameSignature::from_frame(&frame));
                                 stable_count = 1;
                                 change_started_at = Some(std::time::Instant::now());
                             }
@@ -2083,10 +2152,14 @@ impl PlayController {
                                 if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
                                     st.state = "scanning".into();
                                 }
-                                match ctrl.scan_ocr_once(&source_id_str, false).await {
+                                let scanned_sig = FrameSignature::from_frame(&frame);
+                                match ctrl
+                                    .run_ocr_on_captured_frame(&source_id_str, frame, false)
+                                    .await
+                                {
                                     Ok(_) => {
-                                        last_scanned_dhash = Some(dhash);
-                                        candidate_dhash = None;
+                                        last_scanned = Some(scanned_sig);
+                                        candidate = None;
                                         stable_count = 0;
                                         change_started_at = None;
                                         last_ocr_at = Some(std::time::Instant::now());
@@ -2117,7 +2190,7 @@ impl PlayController {
                                 st.state = "settling".into();
                             }
                         } else {
-                            candidate_dhash = None;
+                            candidate = None;
                             stable_count = 0;
                             change_started_at = None;
                             if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
@@ -3461,6 +3534,91 @@ impl PlayController {
     }
 }
 
+/// Resolves the saved per-source OCR crop for `source_id`, checking the exact
+/// capture `source_id` first and falling back to the window's `app_name`
+/// (which `HookWorkbench` uses as the persistent `sourceKey` across restarts).
+fn lookup_source_crop(
+    crops: &BTreeMap<String, NormalizedRect>,
+    source_id: &str,
+    app_name: Option<&str>,
+) -> Option<NormalizedRect> {
+    if let Some(rect) = crops.get(source_id) {
+        return Some(*rect);
+    }
+    let app = app_name?.trim();
+    if app.is_empty() {
+        return None;
+    }
+    crops.get(app).copied()
+}
+
+/// Compact snapshot of a captured frame used by Auto OCR to detect subtle text
+/// changes reliably without relying solely on coarse 9×8 `dHash` bits.
+struct FrameSignature {
+    pixel_hash: u64,
+    dhash: u64,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl FrameSignature {
+    fn from_frame(frame: &CaptureFrame) -> Self {
+        Self {
+            pixel_hash: frame.pixel_hash,
+            dhash: frame.dhash,
+            width: frame.info.width,
+            height: frame.info.height,
+            rgba: frame.rgba.clone(),
+        }
+    }
+}
+
+/// Returns `true` when `curr` differs meaningfully from `prev`.
+///
+/// Uses exact `pixel_hash` for fast idle detection, `dHash` for broad visual
+/// changes, and a bounded strided luma-diff check (>= 0.15% of sampled pixels
+/// changing luminance by >= 16) so short dialogue updates inside a static box
+/// are never missed when the 9×8 `dHash` happens to stay unchanged.
+fn frames_meaningfully_differ(prev: &FrameSignature, curr: &CaptureFrame) -> bool {
+    if prev.width != curr.info.width || prev.height != curr.info.height {
+        return true;
+    }
+    if prev.pixel_hash == curr.pixel_hash {
+        return false;
+    }
+    if (prev.dhash ^ curr.dhash).count_ones() >= 1 {
+        return true;
+    }
+    let pixel_count = (curr.info.width as usize).saturating_mul(curr.info.height as usize);
+    let byte_len = pixel_count.saturating_mul(4);
+    if pixel_count == 0 || prev.rgba.len() < byte_len || curr.rgba.len() < byte_len {
+        return true;
+    }
+    // Sample up to ~16,384 pixels evenly across the crop to keep polling sub-millisecond.
+    let step = (pixel_count / 16_384).max(1);
+    let mut sampled: usize = 0;
+    let mut changed: usize = 0;
+    let mut idx = 0usize;
+    while idx < pixel_count {
+        let off = idx * 4;
+        let p_luma = (u32::from(prev.rgba[off]) * 77
+            + u32::from(prev.rgba[off + 1]) * 150
+            + u32::from(prev.rgba[off + 2]) * 29)
+            >> 8;
+        let c_luma = (u32::from(curr.rgba[off]) * 77
+            + u32::from(curr.rgba[off + 1]) * 150
+            + u32::from(curr.rgba[off + 2]) * 29)
+            >> 8;
+        if p_luma.abs_diff(c_luma) >= 16 {
+            changed += 1;
+        }
+        sampled += 1;
+        idx += step;
+    }
+    sampled > 0 && changed.saturating_mul(10_000) >= sampled.saturating_mul(15)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4020,5 +4178,92 @@ mod tests {
         assert!(mined.telemetry_recorded);
 
         ctrl.shutdown().await;
+    }
+
+    #[test]
+    fn lookup_source_crop_resolves_source_id_and_app_name_fallback() {
+        let mut crops = BTreeMap::new();
+        let app_crop = NormalizedRect {
+            x: 0.1,
+            y: 0.7,
+            width: 0.8,
+            height: 0.25,
+        };
+        let id_crop = NormalizedRect {
+            x: 0.2,
+            y: 0.6,
+            width: 0.5,
+            height: 0.3,
+        };
+        crops.insert("steam_app_12345".into(), app_crop);
+
+        // Matches HookWorkbench's appName-keyed crop even when queried by capture source_id.
+        assert_eq!(
+            lookup_source_crop(&crops, "wayland:window:0xabc:999", Some("steam_app_12345")),
+            Some(app_crop)
+        );
+        // Exact source_id match takes precedence over app_name fallback.
+        crops.insert("wayland:window:0xabc:999".into(), id_crop);
+        assert_eq!(
+            lookup_source_crop(&crops, "wayland:window:0xabc:999", Some("steam_app_12345")),
+            Some(id_crop)
+        );
+        // Unknown source returns None.
+        assert_eq!(
+            lookup_source_crop(&crops, "wayland:window:0xdef:111", Some("other_app")),
+            None
+        );
+    }
+
+    #[test]
+    fn frames_meaningfully_differ_catches_small_text_changes_and_ignores_noise() {
+        use super::super::capture_bridge::CaptureFrameInfo;
+
+        let make_frame = |rgba: Vec<u8>, pixel_hash: u64, dhash: u64| CaptureFrame {
+            info: CaptureFrameInfo {
+                frame_id: 1,
+                source_id: "wayland:window:1".into(),
+                width: 100,
+                height: 100,
+                full_width: 100,
+                full_height: 100,
+                crop_pixels: [0, 0, 100, 100],
+                scale_factor: 1.0,
+                source_bounds: None,
+                captured_at_ms: 0,
+                acquire_ms: 0.5,
+                total_ms: 1.0,
+            },
+            rgba,
+            dhash,
+            pixel_hash,
+        };
+
+        let base_rgba = vec![20u8; 100 * 100 * 4];
+        let base_frame = make_frame(base_rgba.clone(), 111, 0x1234_5678);
+        let sig = FrameSignature::from_frame(&base_frame);
+
+        // Identical pixel_hash is immediately unchanged.
+        assert!(!frames_meaningfully_differ(&sig, &base_frame));
+
+        // 1-LSB noise across pixels with same dHash is ignored.
+        let mut noisy = base_rgba.clone();
+        for p in noisy.chunks_exact_mut(4).take(500) {
+            p[0] = 21;
+            p[1] = 21;
+            p[2] = 21;
+        }
+        let noisy_frame = make_frame(noisy, 222, 0x1234_5678);
+        assert!(!frames_meaningfully_differ(&sig, &noisy_frame));
+
+        // A small bright text change (~0.4% of pixels) is detected even when dHash is unchanged.
+        let mut text_changed = base_rgba;
+        for p in text_changed.chunks_exact_mut(4).take(40) {
+            p[0] = 240;
+            p[1] = 240;
+            p[2] = 240;
+        }
+        let text_frame = make_frame(text_changed, 333, 0x1234_5678);
+        assert!(frames_meaningfully_differ(&sig, &text_frame));
     }
 }

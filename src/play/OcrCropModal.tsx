@@ -542,36 +542,41 @@ export function OcrCropModal({
             </div>
           )}
 
-          <div
-            ref={stageRef}
-            data-ocr-crop-stage="true"
-            onPointerDown={handleStagePointerDown}
-            onPointerMove={handleStagePointerMove}
-            onPointerUp={handleStagePointerUp}
-            onPointerCancel={handleStagePointerUp}
-            className="relative mx-auto aspect-video w-full max-h-[52vh] select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-black/80 cursor-crosshair"
-          >
-            {previewMeta ? (
-              <img
-                src={services.getPlayCapturePreviewUrl(
-                  previewMeta.frameId + previewSeq,
-                )}
-                alt={`Captured frame of ${source.title}`}
-                draggable={false}
-                className="pointer-events-none h-full w-full object-contain"
-              />
-            ) : (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-[var(--m3-on-surface-variant)]">
-                {capturing ? (
-                  <Loader2 className="h-7 w-7 animate-spin text-[var(--m3-primary)]" />
-                ) : (
-                  <Camera className="h-7 w-7 opacity-50" />
-                )}
-                <p className="text-xs font-medium text-[var(--m3-on-surface)]">
-                  {capturing ? "Capturing…" : "No frame"}
-                </p>
-              </div>
-            )}
+          <div className="flex w-full justify-center">
+            <div
+              ref={stageRef}
+              data-ocr-crop-stage="true"
+              onPointerDown={handleStagePointerDown}
+              onPointerMove={handleStagePointerMove}
+              onPointerUp={handleStagePointerUp}
+              onPointerCancel={handleStagePointerUp}
+              className={
+                previewMeta
+                  ? "relative inline-block max-w-full select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-black/80 cursor-crosshair"
+                  : "relative mx-auto aspect-video w-full max-h-[52vh] select-none overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-black/80 cursor-crosshair"
+              }
+            >
+              {previewMeta ? (
+                <img
+                  src={services.getPlayCapturePreviewUrl(
+                    previewMeta.frameId + previewSeq,
+                  )}
+                  alt={`Captured frame of ${source.title}`}
+                  draggable={false}
+                  className="pointer-events-none block max-h-[52vh] max-w-full h-auto w-auto"
+                />
+              ) : (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center text-[var(--m3-on-surface-variant)]">
+                  {capturing ? (
+                    <Loader2 className="h-7 w-7 animate-spin text-[var(--m3-primary)]" />
+                  ) : (
+                    <Camera className="h-7 w-7 opacity-50" />
+                  )}
+                  <p className="text-xs font-medium text-[var(--m3-on-surface)]">
+                    {capturing ? "Capturing…" : "No frame"}
+                  </p>
+                </div>
+              )}
 
             {/* Exterior darkened mask + interactive crop rectangle */}
             {activeBox && (
@@ -668,6 +673,7 @@ export function OcrCropModal({
                 </div>
               </>
             )}
+            </div>
           </div>
         </div>
 
