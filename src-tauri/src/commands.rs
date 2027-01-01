@@ -2212,6 +2212,7 @@ pub async fn import_youtube_video_cmd(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_unit_video_stream_cmd(
     db: State<'_, DbHandle>,
     media_server: State<'_, crate::media_stream_server::LocalMediaStreamServer>,
@@ -2444,6 +2445,7 @@ pub fn native_video_set_rect_cmd(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn native_video_load_cmd(
     db: State<'_, DbHandle>,
     media_store: State<'_, crate::media_assets::MediaAssetStore>,
@@ -3960,22 +3962,12 @@ pub async fn set_play_lookup_pause_cmd(
     play.set_lookup_pause(paused)
 }
 
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopQolSettings {
     pub discord: crate::discord::DiscordPresenceSettings,
     pub blur_nsfw_covers: bool,
     pub minimize_to_tray_on_close: bool,
-}
-
-impl Default for DesktopQolSettings {
-    fn default() -> Self {
-        Self {
-            discord: crate::discord::DiscordPresenceSettings::default(),
-            blur_nsfw_covers: false,
-            minimize_to_tray_on_close: false,
-        }
-    }
 }
 
 pub(crate) fn load_desktop_qol_settings_sync(conn: &rusqlite::Connection) -> DesktopQolSettings {

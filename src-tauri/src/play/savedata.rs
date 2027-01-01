@@ -332,9 +332,9 @@ fn hash_file_and_mtime(path: &Path) -> Result<(String, f64, u64), String> {
     Ok((sha256, mtime_secs, bytes.len() as u64))
 }
 
-fn scan_local_files(
-    folders: &[SavedataFolder],
-) -> Result<BTreeMap<String, (PathBuf, String, f64, u64)>, String> {
+type LocalFileMap = BTreeMap<String, (PathBuf, String, f64, u64)>;
+
+fn scan_local_files(folders: &[SavedataFolder]) -> Result<LocalFileMap, String> {
     let mut files = BTreeMap::new();
     for folder in folders {
         let root = Path::new(folder.path.trim());

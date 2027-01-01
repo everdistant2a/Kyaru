@@ -243,5 +243,5 @@ Kyaru is inspired by and integrates with many wonderful projects from the Japane
 
 ## License
 
-Kyaru is free software distributed under the terms of the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license terms and bundled component notices.
+Kyaru is free software distributed under the terms of the **GNU General Public License v3.0 only (`GPL-3.0-only`)**. See [LICENSE](LICENSE), [LICENSE-APACHE](LICENSE-APACHE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license terms and bundled/vendored component notices.
 

@@ -5333,7 +5333,7 @@ mod tests {
     #[tokio::test]
     async fn local_only_delete_unit_and_work_suppresses_tombstones_and_cleans_flag() {
         let dir = tempdir().expect("tempdir");
-        let db = DbHandle::open(&dir.path().join("kyaru.db")).expect("open db");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
         let dev = db.device_id().to_string();
 
         let (work_uid, unit_uid) = db

@@ -2,7 +2,7 @@
 name = "kyaru"
 version = "0.1.0"
 description = "Kyaru — local-first Japanese immersion tracker and linguistic intelligence engine"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-only"
 edition = "2021"
 default-run = "kyaru"
 
@@ -63,6 +63,7 @@ socket2 = "0.6"
 mdns-sd = "0.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+mangaocr = { path = "../crates/mangaocr", features = ["onnx"] }
 gtk = "0.19"
 glib = "0.22"
 gdk = "0.19"
@@ -79,7 +80,11 @@ wayland-scanner = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 rustix = { version = "1", features = ["std", "fs", "mm", "event", "pipe"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mangaocr = { path = "../crates/mangaocr", features = ["metal"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+mangaocr = { path = "../crates/mangaocr", features = ["directml"] }
 webview2-com = "0.39"
 windows-capture = "2"
 windows-core = "0.62"
@@ -99,6 +104,13 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tract-onnx = "0.23"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+kimochi-capture = { path = "../crates/kimochi-capture" }
+kimochi-vocr = { path = "../crates/kimochi-vocr" }
+kimochi-screenai = { path = "../crates/kimochi-screenai" }
+meikiocr = { path = "../crates/meikiocr" }
+ppocr = { path = "../crates/ppocr" }
+mangaocr = { path = "../crates/mangaocr" }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 rfd = { version = "0.15", default-features = false }
@@ -109,3 +121,51 @@ proptest = "1"
 
 [profile.release]
 strip = "symbols"
+
+# Local OCR and capture hot loops (Candle/gemm, PP-OCR, VOCR6, Screen AI, MeikiOCR, capture pixel
+# hashing, and PNG coding) are optimized in dev builds so OCR runs in milliseconds instead of minutes.
+[profile.dev.package.ppocr]
+opt-level = 3
+[profile.dev.package.kimochi-vocr]
+opt-level = 3
+[profile.dev.package.kimochi-screenai]
+opt-level = 3
+[profile.dev.package.mangaocr]
+opt-level = 3
+[profile.dev.package.meikiocr]
+opt-level = 3
+[profile.dev.package.kimochi-capture]
+opt-level = 3
+[profile.dev.package.candle-core]
+opt-level = 3
+[profile.dev.package.candle-nn]
+opt-level = 3
+[profile.dev.package.gemm]
+opt-level = 3
+[profile.dev.package.gemm-common]
+opt-level = 3
+[profile.dev.package.gemm-f32]
+opt-level = 3
+[profile.dev.package.gemm-f16]
+opt-level = 3
+[profile.dev.package.pulp]
+opt-level = 3
+[profile.dev.package.half]
+opt-level = 3
+[profile.dev.package.libm]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+

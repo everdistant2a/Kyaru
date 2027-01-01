@@ -5054,7 +5054,7 @@ mod tests {
     #[tokio::test]
     async fn list_watch_shelf_populates_series_metadata_for_linked_seasons() {
         let dir = tempfile::tempdir().unwrap();
-        let db = DbHandle::open(&dir.path().join("kyaru.db")).unwrap();
+        let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
 
         let (series_uid, s1_uid, standalone_uid) = db
             .write(DbPriority::High, |conn| {

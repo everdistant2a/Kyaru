@@ -1,6 +1,6 @@
 //! Layered built-in + on-demand game text-hook engine and Agent script store.
 //!
-//! Under Kyaru's `GPL-3.0-or-later` license, Desktop builds (`Arch`, `AppImage`,
+//! Under Kyaru's `GPL-3.0-only` license, Desktop builds (`Arch`, `AppImage`,
 //! `Windows NSIS`, `Windows Portable`) ship `kyaru-hook-helper.exe`, `LunaHook`,
 //! `Frida` (`linux-x86_64-musl` + `windows-x86_64` for Wine/Proton), and
 //! `0xDC00/scripts` **built-in** inside read-only bundle resource directories.

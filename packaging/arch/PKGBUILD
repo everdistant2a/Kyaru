@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Local-first Japanese immersion tracker, linguistic engine, and media player"
 arch=('x86_64')
 url="https://github.com/everdistant2a/Kyaru"
-license=('GPL-3.0-or-later')
+license=('GPL-3.0-only')
 depends=(
   'webkit2gtk-4.1'
   'gtk3'

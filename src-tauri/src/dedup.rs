@@ -190,10 +190,10 @@ fn find_duplicate_session_ids(
         // Pass 1: exact external ID match
         if !r.source_external_id.trim().is_empty() {
             let ext_key = (r.source.clone(), r.source_external_id.clone());
-            if seen_ext.contains_key(&ext_key) {
-                is_dup = true;
+            if let std::collections::hash_map::Entry::Vacant(e) = seen_ext.entry(ext_key) {
+                e.insert(r.id);
             } else {
-                seen_ext.insert(ext_key, r.id);
+                is_dup = true;
             }
         }
 
@@ -216,10 +216,10 @@ fn find_duplicate_session_ids(
             r.notes.trim(),
         );
         if !is_dup {
-            if seen_sig.contains_key(&sig) {
-                is_dup = true;
+            if let std::collections::hash_map::Entry::Vacant(e) = seen_sig.entry(sig) {
+                e.insert(1);
             } else {
-                seen_sig.insert(sig, 1);
+                is_dup = true;
             }
         }
 

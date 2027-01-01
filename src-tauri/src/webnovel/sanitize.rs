@@ -150,10 +150,11 @@ pub fn strip_html_to_text(html: &str) -> String {
             if let Some(rel_end) = html[i..].find('>') {
                 let raw_tag = &html[i + 1..i + rel_end];
                 let name = parse_tag_name(raw_tag);
-                if matches!(name.as_str(), "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3") {
-                    if !out.ends_with('\n') && !out.is_empty() {
-                        out.push('\n');
-                    }
+                if matches!(name.as_str(), "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3")
+                    && !out.ends_with('\n')
+                    && !out.is_empty()
+                {
+                    out.push('\n');
                 }
                 i += rel_end + 1;
                 continue;
@@ -197,10 +198,9 @@ pub fn normalize_safe_image_url(raw_src: &str, base_url: Option<&str>) -> Option
         format!("https:{trimmed}")
     } else if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
-    } else if let Some(base) = base_url.and_then(|b| url::Url::parse(b).ok()) {
-        base.join(trimmed).ok()?.to_string()
     } else {
-        return None;
+        let base = base_url.and_then(|b| url::Url::parse(b).ok())?;
+        base.join(trimmed).ok()?.to_string()
     };
     let parsed = url::Url::parse(&resolved).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -246,9 +246,13 @@ pub fn sanitize_html_to_xhtml(
         }
 
         if bytes[i] == b'<' {
-            if let Some(tag_end) = find_tag_end(raw_html, i) {
-                let inner = raw_html[i + 1..tag_end].trim();
-                i = tag_end + 1;
+            let starts_tag = bytes
+                .get(i + 1)
+                .is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
+            if starts_tag {
+                if let Some(tag_end) = find_tag_end(raw_html, i) {
+                    let inner = raw_html[i + 1..tag_end].trim();
+                    i = tag_end + 1;
 
                 if inner.is_empty() || inner.starts_with('!') || inner.starts_with('?') {
                     continue;
@@ -369,7 +373,13 @@ pub fn sanitize_html_to_xhtml(
                 out.push('>');
                 open_stack.push(tag_name);
                 continue;
+                }
             }
+            if drop_stack.is_empty() {
+                out.push_str("&lt;");
+            }
+            i += 1;
+            continue;
         }
 
         // Plain text chunk until next '<'

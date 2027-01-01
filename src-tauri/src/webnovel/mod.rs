@@ -790,7 +790,7 @@ impl WebnovelController {
                         body_html: cached.body_html,
                         afterword_html: cached.afterword_html,
                     });
-                    if current % 10 == 0 || current == total_chapters {
+                    if current.is_multiple_of(10) || current == total_chapters {
                         self.emit_progress(WebnovelProgressEvent {
                             job_id: job_id.to_string(),
                             stage: "downloading".to_string(),

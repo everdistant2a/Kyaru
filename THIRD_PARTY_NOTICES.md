@@ -1,8 +1,8 @@
 # Third-Party Notices & Corresponding Source Information
 
-Kyaru is free software distributed under the terms of the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**; see [LICENSE](LICENSE) for the full text.
+Kyaru is free software distributed under the terms of the **GNU General Public License v3.0 only (`GPL-3.0-only`)**; see [LICENSE](LICENSE) for the full text. Apache-2.0 licensed vendored crates are accompanied by [LICENSE-APACHE](LICENSE-APACHE).
 
-Desktop distributions of Kyaru (Arch Linux `.pkg.tar.zst`, Linux `.AppImage`, Windows NSIS installer, and Windows Portable `.zip`) bundle the following open-source game text-hooking runtimes and scripts under GPL-3.0-compatible licenses:
+Desktop distributions of Kyaru (Arch Linux `.pkg.tar.zst`, Linux `.AppImage`, Windows NSIS installer, and Windows Portable `.zip`) bundle or vendor the following open-source game text-hooking, capture, and OCR components under GPL-3.0-compatible licenses:
 
 ---
 
@@ -72,7 +72,52 @@ Library.
 
 ---
 
-## 4. Optional On-Demand Local OCR Models (`MIT`)
+## 4. Vendored Kimochi Capture, Text-Hook & OCR Crates
 
-- **VOCR6:** `bee-san/vita-vn-ocr` (`vocr6-L-fast.onnx`), MIT License.
-- **MeikiOCR Detector:** `rtr46/meiki.text.detect.v0` (`meiki.text.detect.v0.1.320x192.onnx`, SHA-256: `8cdc5daa5c13a5f93adb40ee2e53ad1a3d2f7e372584c5c665b038adeb74ae6d`), MIT License.
+Kyaru vendors the following Rust crates from **Kimochi** (`Copyright (C) 2026 Hamish Macpherson`, `https://github.com/KimochiApp/kimochi`, `GPL-3.0-only`) and its companion OCR repositories in `crates/` (see [crates/VENDORED.md](crates/VENDORED.md) for pinned commits and local paths):
+
+### 4.1. Kimochi In-Tree Crates (`GPL-3.0-only`)
+
+Copyright (C) 2026 Hamish Macpherson. Licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`; see [LICENSE](LICENSE)). Vendored from `https://github.com/KimochiApp/kimochi` at commit `17b05bc03247c79120b9cccf7fe3e16cd85b4bc3`:
+
+- **`kimochi-capture`** (`crates/kimochi-capture`, upstream `capture-core/`): Cross-platform screen/window capture and desktop metadata (`GPL-3.0-only`).
+- **`kimochi-vocr`** (`crates/kimochi-vocr`, upstream `vocr-core/`): `GPL-3.0-only`. A Rust port of `bee-san/vita-vn-ocr`'s reference ONNX pipeline `tools/vocr_onnx.py` (`https://github.com/bee-san/vita-vn-ocr`, `GPL-3.0-or-later`, release `v0.5.1-onnx.2`, commit `983d2354b99edef8e4cf09a1b05fadadf5757d6c`): the `textspot8` decode, the recognizer's preprocessing, CTC and character cells, and the character LM's beam decoder.
+- **`kimochi-screenai`** (`crates/kimochi-screenai`, upstream `screenai/`): Chrome Screen AI worker pipe protocol, result decoding, and component discovery (`GPL-3.0-only`). Google's Screen AI library itself is not included.
+- **`kimochi-oneocr-worker`** (`crates/kimochi-oneocr-worker`, upstream `oneocr-worker/`): Helper process that loads user-supplied Windows Snipping Tool OneOCR libraries (`GPL-3.0-only`). No Microsoft binaries are included or redistributed.
+- **`kimochi-hookd`** (`crates/kimochi-hookd`, upstream `hookd/`): Out-of-process text-hook sidecar hosting LunaHook or driving TextractorCLI (`GPL-3.0-only`).
+
+### 4.2. `meikiocr` (`Apache-2.0`)
+
+- **Local Path:** `crates/meikiocr`
+- **Upstream Project:** `https://github.com/hamstu/kimochi-meikiocr` (commit `7a1b9a762acbdf6b09d7386b4395c366f135733b`), Copyright (C) 2026 Hamish Macpherson.
+- **Derivation:** A Rust port of MeikiOCR (`https://github.com/rtr46/meikiocr`, `Apache-2.0`, upstream revision `52aa607ecdc1038c7bf390f37cd9a8b306e8a08a`); its preprocessing and postprocessing were adapted from `meikiocr/ocr.py`.
+- **License:** Apache License, Version 2.0 (see [LICENSE-APACHE](LICENSE-APACHE)).
+
+### 4.3. `ppocr` (`Apache-2.0`)
+
+- **Local Path:** `crates/ppocr`
+- **Upstream Project:** `https://github.com/hamstu/kimochi-ppocr` (commit `2972b089c1e9d00b6354a42b555c6f549df26a1f`), Copyright (C) 2026 Hamish Macpherson.
+- **Derivation:** Native Rust inference for PaddleOCR's PP-OCRv6 models (`https://github.com/PaddlePaddle/PaddleOCR`, `Apache-2.0`); its preprocessing and postprocessing follow PaddleOCR/PaddleX's reference behaviour.
+- **License:** Apache License, Version 2.0 (see [LICENSE-APACHE](LICENSE-APACHE)).
+
+### 4.4. `mangaocr` (`GPL-3.0-only`)
+
+- **Local Path:** `crates/mangaocr`
+- **Upstream Project:** `https://github.com/hamstu/kimochi-mangaocr` (commit `6a5dec4fd59977ca70a76255ca1ff4633aa790bd`), Copyright (C) 2026 Hamish Macpherson.
+- **Derivation:** Native Rust inference and page grouping combining:
+  - **Manga OCR:** `https://github.com/kha-white/manga-ocr` (`Apache-2.0`; see [LICENSE-APACHE](LICENSE-APACHE)).
+  - **Comic Text Detector:** `https://github.com/dmMaze/comic-text-detector` (`GPL-3.0`), source revision `440b978563c71b758e31aaa315d100faba1efa2f`. Because the detector is ported from it, the crate as a whole is licensed under `GPL-3.0-only` (see [LICENSE](LICENSE)).
+- Test manga imagery is not bundled or licensed by this project.
+
+---
+
+## 5. Optional On-Demand OCR Runtime & Models (Downloaded on Demand, Not Bundled)
+
+Kyaru does not bundle ONNX Runtime binaries or local OCR model weights into base Desktop installers. When enabled by the user, they are fetched on demand into `<app_data_dir>/models/`:
+
+- **ONNX Runtime:** `https://github.com/microsoft/onnxruntime`, MIT License, Copyright (c) Microsoft Corporation (loaded dynamically at runtime from `<app_data_dir>/models/onnxruntime/`).
+- **MeikiOCR Models:** `LGPL-3.0`, by `rtr46` on Hugging Face (`rtr46/meiki.text.detect.v0`, `rtr46/meiki.txt.recognition.v0`).
+- **Manga OCR Model:** `Apache-2.0`, `https://huggingface.co/kha-white/manga-ocr-base`.
+- **Comic Text Detector ONNX Weights:** `GPL-3.0`, from `dmMaze/comic-text-detector` as distributed by `zyddnys/manga-image-translator` (`GPL-3.0`).
+- **VOCR6 Models:** `bee-san/vita-vn-ocr` (`textspot8` line spotter, `VOCR6` recognizer, and 1 MB character LM): weights `GPL-3.0-or-later` (non-commercial use per upstream training-input attributions) and character LM `CC BY-SA 4.0`.
+

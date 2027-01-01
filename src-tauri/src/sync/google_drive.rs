@@ -1196,8 +1196,9 @@ impl GoogleDriveTransport {
 
     async fn note_rate_limited(&self) {
         let mut pacer = self.write_pacer.lock().await;
-        if pacer.min_gap_ms < WRITE_PACING_THROTTLED_MS {
-            pacer.min_gap_ms = WRITE_PACING_THROTTLED_MS;
+        #[allow(clippy::unnecessary_min_or_max)]
+        {
+            pacer.min_gap_ms = pacer.min_gap_ms.max(WRITE_PACING_THROTTLED_MS);
         }
         pacer.last_write_at = Some(tokio::time::Instant::now());
     }

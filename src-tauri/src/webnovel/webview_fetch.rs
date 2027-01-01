@@ -29,6 +29,8 @@ mod desktop_impl {
     const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(180);
     const SINGLE_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
 
+    type PendingFetchMap = HashMap<String, oneshot::Sender<Result<String, String>>>;
+
     #[derive(Clone)]
     struct BridgeState {
         token: String,
@@ -36,7 +38,7 @@ mod desktop_impl {
         ready: Arc<AtomicBool>,
         ready_notify: Arc<Notify>,
         queue: Arc<Mutex<VecDeque<(String, String)>>>,
-        pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>>,
+        pending: Arc<Mutex<PendingFetchMap>>,
     }
 
     #[derive(Serialize)]
