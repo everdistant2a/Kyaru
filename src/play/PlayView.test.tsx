@@ -1388,15 +1388,17 @@ describe("PlayView", () => {
     });
   });
 
-  it("displays Google Lens as the default OCR model in the sidebar OcrModelMenu and downloads/selects a local model", async () => {
+  it("displays Google Lens as the default OCR model in the sidebar OcrModelMenu and downloads/selects a local model via model_store", async () => {
     const services = createMockServices();
-    const installSpy = vi.spyOn(services, "installPlayEngine");
+    const downloadModelSpy = vi.spyOn(services, "startPlayOcrModelDownload");
     const saveOcrSpy = vi.spyOn(services, "savePlayOcrSettings");
+    const titleSpy = vi.spyOn(services, "setWindowTitle");
 
     render(<PlayView services={services} />);
 
     await waitFor(() => {
       expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+      expect(titleSpy).toHaveBeenCalledWith("Play");
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
@@ -1416,16 +1418,20 @@ describe("PlayView", () => {
     const listbox = await within(workbench).findByRole("listbox", {
       name: /OCR models/i,
     });
-    expect(within(listbox).getByText("PaddleOCR")).toBeTruthy();
+    expect(within(listbox).getByText(/PaddleOCR/i)).toBeTruthy();
     expect(within(listbox).getByText("MeikiOCR")).toBeTruthy();
+    expect(within(listbox).getByText("Manga OCR")).toBeTruthy();
     expect(within(listbox).getByText("VOCR6")).toBeTruthy();
+    expect(within(listbox).getByText("Chrome Screen AI")).toBeTruthy();
     expect(within(listbox).getByText("Windows only")).toBeTruthy();
+    expect(within(listbox).getByText("macOS only")).toBeTruthy();
+    expect(within(listbox).getByText("ONNX Runtime")).toBeTruthy();
 
-    // Clicking uninstalled VOCR6 installs it and switches activeEngine to vocr6
+    // Clicking uninstalled VOCR6 downloads it via model_store (auto-provisioning ONNX Runtime) and switches activeEngine to vocr6
     fireEvent.click(within(listbox).getByRole("option", { name: /VOCR6/i }));
 
     await waitFor(() => {
-      expect(installSpy).toHaveBeenCalledWith("ocr_vocr6");
+      expect(downloadModelSpy).toHaveBeenCalledWith("vocr");
       expect(saveOcrSpy).toHaveBeenCalledWith(
         expect.objectContaining({ activeEngine: "vocr6" }),
       );
@@ -1772,5 +1778,45 @@ describe("PlayView", () => {
       ).toBe("false");
     });
   });
+
+  it("opens unified Hachidori DictionaryPopup on hooked lines and sets Hyprland-safe Kyaru — Play / Kyaru — Overlay titles", async () => {
+    const services = createMockServices();
+    const titleSpy = vi.spyOn(services, "setWindowTitle");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
+      expect(titleSpy).toHaveBeenCalledWith("Play");
+      expect(document.title).toBe("Kyaru — Play");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
+    });
+
+    // Ingest a hooked line and open Hachidori DictionaryPopup on it
+    const lineText = "運命石の扉の選択だ";
+    await services.ingestPlayHookText(lineText, "luna:main");
+
+    const lookupBtn = await within(workbench).findByRole("button", {
+      name: new RegExp(`Lookup line ${lineText}`),
+    });
+    fireEvent.click(lookupBtn);
+
+    await waitFor(() => {
+      expect(
+        within(workbench).getByRole("region", {
+          name: /Texthooker Dictionary Lookup/i,
+        }),
+      ).toBeTruthy();
+    });
+
+    // Verify Overlay title invariant
+    await services.setWindowTitle("Overlay");
+    expect(document.title).toBe("Kyaru — Overlay");
+  });
 });
+
 

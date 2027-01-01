@@ -1,21 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  Cpu,
   Download,
   Loader2,
+  Pause,
+  Play,
   ScanText,
   Trash2,
   X,
 } from "lucide-react";
 import type {
   AppServices,
-  EngineDownloadProgressEvent,
-  EnginePackageId,
   OcrEngineId,
   OcrEngineInfo,
+  OcrModelEngineId,
+  OcrModelStatus,
   OcrOverviewSnapshot,
   OcrSettings,
 } from "../services/types";
+import {
+  capabilitiesFromOcrOverview,
+  resolveWatcher,
+  watcherChoiceApplies,
+  type WatcherChoice,
+} from "./ocr/watcher";
 
 export interface OcrSettingsModalProps {
   open: boolean;
@@ -40,6 +49,14 @@ const DEFAULT_OCR_SETTINGS: OcrSettings = {
   perSourceCrops: {},
 };
 
+const ENGINE_TO_MODEL_ID: Partial<Record<OcrEngineId, OcrModelEngineId>> = {
+  paddle_ocr: "ppocr",
+  meiki_ocr: "meikiocr",
+  manga_ocr: "mangaocr",
+  vocr6: "vocr",
+  screen_ai: "screenai",
+};
+
 const FURIGANA_STRENGTH_LABELS: Record<number, string> = {
   1: "1: Gentle",
   2: "2: Light",
@@ -55,23 +72,57 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatDownloadProgress(
-  ev: EngineDownloadProgressEvent | null,
-): string {
-  if (!ev) return "Starting download…";
-  if (ev.phase === "extracting") return ev.message ?? "Extracting…";
-  if (ev.phase === "completed") return ev.message ?? "Finalizing…";
-  if (ev.totalBytes !== null && ev.totalBytes > 0) {
+function formatModelProgress(status: OcrModelStatus | undefined): string {
+  if (!status) return "Starting download…";
+  if (status.state === "verifying") {
+    return status.message ?? "Verifying SHA-256…";
+  }
+  if (status.overallTotal > 0) {
     const pct = Math.min(
       100,
-      Math.round((ev.downloadedBytes / ev.totalBytes) * 100),
+      Math.round((status.overallReceived / status.overallTotal) * 100),
     );
-    return `${formatBytes(ev.downloadedBytes)} / ${formatBytes(ev.totalBytes)} (${pct}%)`;
+    return `${formatBytes(status.overallReceived)} / ${formatBytes(status.overallTotal)} (${pct}%)`;
   }
-  if (ev.downloadedBytes > 0) {
-    return `${formatBytes(ev.downloadedBytes)} downloaded…`;
+  if (
+    status.receivedBytes !== null &&
+    status.totalBytes !== null &&
+    status.totalBytes > 0
+  ) {
+    const pct = Math.min(
+      100,
+      Math.round((status.receivedBytes / status.totalBytes) * 100),
+    );
+    return `${formatBytes(status.receivedBytes)} / ${formatBytes(status.totalBytes)} (${pct}%)`;
   }
-  return ev.message ?? "Downloading…";
+  return status.message ?? "Downloading…";
+}
+
+function modelProgressPct(status: OcrModelStatus | undefined): number | null {
+  if (!status) return null;
+  if (status.overallTotal > 0) {
+    return Math.min(
+      100,
+      Math.round((status.overallReceived / status.overallTotal) * 100),
+    );
+  }
+  if (
+    status.receivedBytes !== null &&
+    status.totalBytes !== null &&
+    status.totalBytes > 0
+  ) {
+    return Math.min(
+      100,
+      Math.round((status.receivedBytes / status.totalBytes) * 100),
+    );
+  }
+  return null;
+}
+
+function getUnsupportedLabel(engine: OcrEngineInfo): string {
+  if (engine.id === "one_ocr") return "Windows only";
+  if (engine.id === "live_text") return "macOS only";
+  return "Unsupported";
 }
 
 export function OcrSettingsModal({
@@ -81,11 +132,8 @@ export function OcrSettingsModal({
   onOverviewChange,
   onClose,
 }: OcrSettingsModalProps) {
-  const [busyEngineId, setBusyEngineId] = useState<OcrEngineId | null>(null);
-  const [downloadingPkgId, setDownloadingPkgId] =
-    useState<EnginePackageId | null>(null);
-  const [progress, setProgress] =
-    useState<EngineDownloadProgressEvent | null>(null);
+  const [busyModelId, setBusyModelId] = useState<OcrModelEngineId | null>(null);
+  const [modelsById, setModelsById] = useState<Record<string, OcrModelStatus>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -97,10 +145,25 @@ export function OcrSettingsModal({
     };
   }, []);
 
+  const refreshModels = useCallback(async () => {
+    try {
+      const list = await services.listPlayOcrModels();
+      if (!mountedRef.current) return;
+      const next: Record<string, OcrModelStatus> = {};
+      for (const m of list) {
+        next[m.engine] = m;
+      }
+      setModelsById(next);
+    } catch {
+      // Non-fatal in minimal mock/web setups
+    }
+  }, [services]);
+
   useEffect(() => {
     if (!open) return;
     setError(null);
     setNotice(null);
+    void refreshModels();
     void services
       .getPlayOcrOverview()
       .then((fresh) => {
@@ -109,22 +172,18 @@ export function OcrSettingsModal({
         }
       })
       .catch(() => {});
-  }, [onOverviewChange, open, services]);
+  }, [onOverviewChange, open, refreshModels, services]);
 
   useEffect(() => {
-    if (!open || !downloadingPkgId) {
-      setProgress(null);
-      return;
-    }
-    const unsub = services.subscribePlayEngineProgress?.((ev) => {
-      if (mountedRef.current && ev.packageId === downloadingPkgId) {
-        setProgress(ev);
-      }
+    if (!open) return;
+    const unsub = services.subscribePlayOcrModelProgress?.((status) => {
+      if (!mountedRef.current) return;
+      setModelsById((prev) => ({ ...prev, [status.engine]: status }));
     });
     return () => {
       unsub?.();
     };
-  }, [downloadingPkgId, open, services]);
+  }, [open, services]);
 
   useEffect(() => {
     if (!open) return;
@@ -138,10 +197,35 @@ export function OcrSettingsModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, open]);
 
-  if (!open) return null;
-
   const settings = overview?.settings ?? DEFAULT_OCR_SETTINGS;
-  const engines = overview?.engines ?? [];
+  const engines = useMemo(() => overview?.engines ?? [], [overview?.engines]);
+  const onnxStatus = modelsById["onnxruntime"];
+
+  const watcherContext = useMemo(() => {
+    const caps = capabilitiesFromOcrOverview(
+      engines,
+      Object.values(modelsById),
+    );
+    const raw = settings.autoOcrWatcher;
+    const choice: WatcherChoice =
+      raw === "dhash" || raw === "image_diff" || raw === "image"
+        ? "image"
+        : raw === "paddle_ocr" || raw === "ppocr"
+          ? "ppocr"
+          : raw === "meiki_ocr" || raw === "meikiocr"
+            ? "meikiocr"
+            : raw === "one_ocr" || raw === "oneocr"
+              ? "oneocr"
+              : raw === "live_text" || raw === "livetext"
+                ? "livetext"
+                : "auto";
+    return {
+      resolved: resolveWatcher(settings.activeEngine, caps, choice, "ja"),
+      applies: watcherChoiceApplies(settings.activeEngine, caps, "ja"),
+    };
+  }, [engines, modelsById, settings.activeEngine, settings.autoOcrWatcher]);
+
+  if (!open) return null;
 
   const updateSettings = async (patch: Partial<OcrSettings>) => {
     const nextSettings: OcrSettings = {
@@ -168,19 +252,25 @@ export function OcrSettingsModal({
     }
   };
 
-  const handleInstallEngine = async (engine: OcrEngineInfo) => {
-    if (!engine.packageId || busyEngineId !== null) return;
-    setBusyEngineId(engine.id);
-    setDownloadingPkgId(engine.packageId);
-    setProgress(null);
+  const handleDownloadModel = async (
+    engine: OcrEngineInfo,
+    modelId: OcrModelEngineId,
+  ) => {
+    if (busyModelId !== null) return;
+    setBusyModelId(modelId);
     setError(null);
     setNotice(null);
     try {
-      await services.installPlayEngine(engine.packageId);
+      const updated = await services.startPlayOcrModelDownload(modelId);
       if (!mountedRef.current) return;
+      setModelsById((prev) => ({ ...prev, [updated.engine]: updated }));
+      await refreshModels();
       const refreshed = await services.getPlayOcrOverview();
       if (mountedRef.current) {
         onOverviewChange(refreshed);
+        if (updated.state === "ready") {
+          setNotice(`${engine.name} ready`);
+        }
       }
     } catch (err) {
       if (!mountedRef.current) return;
@@ -192,21 +282,51 @@ export function OcrSettingsModal({
       }
     } finally {
       if (mountedRef.current) {
-        setBusyEngineId(null);
-        setDownloadingPkgId(null);
-        setProgress(null);
+        setBusyModelId(null);
       }
     }
   };
 
-  const handleRemoveEngine = async (engine: OcrEngineInfo) => {
-    if (!engine.packageId || busyEngineId !== null) return;
-    setBusyEngineId(engine.id);
+  const handlePauseModel = async (modelId: OcrModelEngineId) => {
+    try {
+      const updated = await services.pausePlayOcrModelDownload(modelId);
+      if (mountedRef.current) {
+        setModelsById((prev) => ({ ...prev, [updated.engine]: updated }));
+        setNotice(`Paused ${updated.name}`);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const handleCancelModel = async (modelId: OcrModelEngineId) => {
+    try {
+      const updated = await services.cancelPlayOcrModelDownload(modelId);
+      if (mountedRef.current) {
+        setModelsById((prev) => ({ ...prev, [updated.engine]: updated }));
+        setNotice("Download cancelled");
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  const handleRemoveModel = async (
+    engine: OcrEngineInfo,
+    modelId: OcrModelEngineId,
+  ) => {
+    if (busyModelId !== null) return;
+    setBusyModelId(modelId);
     setError(null);
     setNotice(null);
     try {
-      await services.uninstallPlayEngine(engine.packageId);
+      const updated = await services.deletePlayOcrModel(modelId);
       if (!mountedRef.current) return;
+      setModelsById((prev) => ({ ...prev, [updated.engine]: updated }));
       let refreshed = await services.getPlayOcrOverview();
       if (
         mountedRef.current &&
@@ -219,6 +339,7 @@ export function OcrSettingsModal({
       }
       if (mountedRef.current) {
         onOverviewChange(refreshed);
+        setNotice(`Removed ${engine.name}`);
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -226,28 +347,10 @@ export function OcrSettingsModal({
       }
     } finally {
       if (mountedRef.current) {
-        setBusyEngineId(null);
+        setBusyModelId(null);
       }
     }
   };
-
-  const handleCancelDownload = async () => {
-    try {
-      await services.cancelPlayEngineInstall();
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
-  const progressPct =
-    progress && progress.totalBytes !== null && progress.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round((progress.downloadedBytes / progress.totalBytes) * 100),
-        )
-      : null;
 
   return (
     <div
@@ -306,21 +409,52 @@ export function OcrSettingsModal({
           )}
 
           <div className="grid gap-5 lg:grid-cols-2">
-            {/* Left / Top — OCR Engines */}
+            {/* Left — OCR Engines + On-Demand ONNX Runtime */}
             <section className="space-y-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
-                OCR Engines
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
+                  OCR Engines
+                </h3>
+                {onnxStatus && (
+                  <span
+                    data-onnx-runtime-status={onnxStatus.state}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-medium ${
+                      onnxStatus.state === "ready"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : onnxStatus.state === "downloading"
+                          ? "bg-sky-500/15 text-sky-300"
+                          : "bg-[var(--m3-surface-high)] text-[var(--m3-on-surface-variant)]"
+                    }`}
+                  >
+                    <Cpu className="h-3 w-3" />
+                    <span>
+                      ONNX Runtime:{" "}
+                      {onnxStatus.state === "ready"
+                        ? "Ready"
+                        : onnxStatus.state === "downloading"
+                          ? formatModelProgress(onnxStatus)
+                          : "On-demand"}
+                    </span>
+                  </span>
+                )}
+              </div>
 
               <div className="space-y-2.5">
                 {engines.map((engine) => {
+                  const modelId = ENGINE_TO_MODEL_ID[engine.id];
+                  const model = modelId ? modelsById[modelId] : undefined;
                   const isActive = settings.activeEngine === engine.id;
-                  const isBusy = busyEngineId === engine.id;
                   const isDownloading =
-                    isBusy && downloadingPkgId === engine.packageId;
-                  const canUse =
-                    engine.platformSupported &&
-                    (engine.installed || !engine.runsLocally);
+                    model?.state === "downloading" ||
+                    model?.state === "verifying" ||
+                    (modelId !== undefined && busyModelId === modelId);
+                  const isPaused = model?.state === "paused";
+                  const isReady =
+                    !engine.runsLocally ||
+                    engine.installed ||
+                    model?.state === "ready";
+                  const canUse = engine.platformSupported && isReady;
+                  const pct = modelProgressPct(model);
 
                   return (
                     <div
@@ -348,7 +482,7 @@ export function OcrSettingsModal({
                           </span>
                           {!engine.platformSupported && (
                             <span className="rounded-full bg-[var(--m3-surface-high)] px-2 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)]">
-                              Windows only
+                              {getUnsupportedLabel(engine)}
                             </span>
                           )}
                         </div>
@@ -362,7 +496,7 @@ export function OcrSettingsModal({
                           ) : canUse ? (
                             <button
                               type="button"
-                              disabled={busyEngineId !== null}
+                              disabled={busyModelId !== null}
                               onClick={() =>
                                 void updateSettings({ activeEngine: engine.id })
                               }
@@ -372,33 +506,41 @@ export function OcrSettingsModal({
                             </button>
                           ) : null}
 
-                          {engine.packageId && !engine.installed && (
+                          {modelId && !isReady && !isDownloading && (
                             <button
                               type="button"
                               disabled={
                                 !engine.platformSupported ||
-                                busyEngineId !== null
+                                busyModelId !== null
                               }
-                              onClick={() => void handleInstallEngine(engine)}
+                              onClick={() =>
+                                void handleDownloadModel(engine, modelId)
+                              }
                               className="inline-flex h-7.5 items-center gap-1 rounded-full bg-[var(--m3-primary-container)] px-3 text-[11px] font-semibold text-[var(--m3-on-primary-container)] transition hover:opacity-90 disabled:opacity-45 cursor-pointer"
                             >
-                              {isDownloading ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
+                              {isPaused ? (
+                                <Play className="h-3 w-3" />
                               ) : (
                                 <Download className="h-3 w-3" />
                               )}
-                              <span>Download ({engine.downloadSizeLabel})</span>
+                              <span>
+                                {isPaused
+                                  ? "Resume"
+                                  : `Download (${engine.downloadSizeLabel})`}
+                              </span>
                             </button>
                           )}
 
-                          {engine.packageId && engine.installed && (
+                          {modelId && isReady && (
                             <button
                               type="button"
-                              disabled={busyEngineId !== null}
-                              onClick={() => void handleRemoveEngine(engine)}
+                              disabled={busyModelId !== null}
+                              onClick={() =>
+                                void handleRemoveModel(engine, modelId)
+                              }
                               className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-[10px] font-medium text-[var(--m3-on-surface-variant)] transition hover:bg-[var(--m3-surface-high)] hover:text-rose-300 disabled:opacity-45 cursor-pointer"
                             >
-                              {isBusy && !isDownloading ? (
+                              {busyModelId === modelId ? (
                                 <Loader2 className="h-3 w-3 animate-spin" />
                               ) : (
                                 <Trash2 className="h-3 w-3" />
@@ -409,36 +551,52 @@ export function OcrSettingsModal({
                         </div>
                       </div>
 
-                      {isDownloading && (
+                      <p className="text-[11px] leading-snug text-[var(--m3-on-surface-variant)]">
+                        {engine.bestFor}
+                      </p>
+
+                      {modelId && (isDownloading || isPaused) && (
                         <div className="space-y-1.5 pt-1">
                           <div
                             role="progressbar"
                             aria-valuemin={0}
                             aria-valuemax={100}
-                            aria-valuenow={progressPct ?? undefined}
+                            aria-valuenow={pct ?? undefined}
                             className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--m3-surface-high)]"
                           >
                             <div
                               className={`h-full rounded-full bg-[var(--m3-primary)] transition-all ${
-                                progressPct === null ? "w-2/3 animate-pulse" : ""
+                                pct === null ? "w-2/3 animate-pulse" : ""
                               }`}
                               style={
-                                progressPct !== null
-                                  ? { width: `${progressPct}%` }
-                                  : undefined
+                                pct !== null ? { width: `${pct}%` } : undefined
                               }
                             />
                           </div>
                           <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-[var(--m3-on-surface-variant)]">
-                            <span>{formatDownloadProgress(progress)}</span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCancelDownload()}
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-0.5 font-sans text-[10px] font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                            >
-                              <X className="h-2.5 w-2.5" />
-                              <span>Cancel</span>
-                            </button>
+                            <span>
+                              {isPaused ? "Paused" : formatModelProgress(model)}
+                            </span>
+                            <div className="flex items-center gap-1.5 font-sans">
+                              {!isPaused && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePauseModel(modelId)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                                >
+                                  <Pause className="h-2.5 w-2.5" />
+                                  <span>Pause</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleCancelModel(modelId)}
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                                <span>Cancel</span>
+                              </button>
+                            </div>
                           </div>
                         </div>
                       )}
@@ -448,7 +606,7 @@ export function OcrSettingsModal({
               </div>
             </section>
 
-            {/* Right / Bottom — Auto OCR & Text Filtering */}
+            {/* Right — Auto OCR & Text Filtering */}
             <div className="space-y-5">
               {/* Auto OCR */}
               <section className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4 text-xs">
@@ -463,17 +621,29 @@ export function OcrSettingsModal({
                   <select
                     aria-label="Watch the screen with"
                     value={settings.autoOcrWatcher}
+                    disabled={!watcherContext.applies}
                     onChange={(e) =>
                       void updateSettings({ autoOcrWatcher: e.target.value })
                     }
-                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-60"
                   >
                     <option value="automatic">Automatic</option>
                     <option value="paddle_ocr">PaddleOCR</option>
                     <option value="meiki_ocr">MeikiOCR</option>
-                    <option value="dhash">dHash</option>
+                    <option value="one_ocr">OneOCR (Windows)</option>
+                    <option value="live_text">Apple Live Text (macOS)</option>
+                    <option value="dhash">Image comparison (dHash)</option>
                   </select>
                 </label>
+
+                <p className="text-[11px] text-[var(--m3-on-surface-variant)]">
+                  {watcherContext.resolved.kind === "text" &&
+                  watcherContext.resolved.because === "selected"
+                    ? `Active local engine (${watcherContext.resolved.engine}) watches frames for itself.`
+                    : watcherContext.resolved.kind === "text"
+                      ? `Watching with local ${watcherContext.resolved.engine} before sending settled frames to ${settings.activeEngine}.`
+                      : "No local watcher installed; falling back to perceptual image comparison."}
+                </p>
 
                 <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5">
                   <span className="font-medium text-[var(--m3-on-surface)]">
@@ -481,160 +651,155 @@ export function OcrSettingsModal({
                   </span>
                   <input
                     type="checkbox"
-                    aria-label="Adaptive polling"
                     checked={settings.adaptivePolling}
                     onChange={(e) =>
-                      void updateSettings({
-                        adaptivePolling: e.target.checked,
-                      })
+                      void updateSettings({ adaptivePolling: e.target.checked })
                     }
                     className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer"
                   />
                 </label>
 
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-2 gap-3 pt-1">
                   <label className="block space-y-1">
-                    <span className="font-medium text-[var(--m3-on-surface)]">
+                    <span className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
                       Settle after
                     </span>
-                    <select
-                      aria-label="Settle after"
-                      value={String(settings.settleReadings)}
+                    <input
+                      type="number"
+                      min={1}
+                      max={6}
+                      value={settings.settleReadings}
                       onChange={(e) =>
                         void updateSettings({
-                          settleReadings: Number(e.target.value),
+                          settleReadings: Math.max(
+                            1,
+                            Math.min(6, Number(e.target.value) || 2),
+                          ),
                         })
                       }
-                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-                    >
-                      <option value="2">2 readings</option>
-                      <option value="3">3 readings</option>
-                      <option value="4">4 readings</option>
-                    </select>
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)]"
+                    />
                   </label>
-
                   <label className="block space-y-1">
-                    <span className="font-medium text-[var(--m3-on-surface)]">
-                      Max wait
+                    <span className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                      Base poll (ms)
                     </span>
-                    <select
-                      aria-label="Give up waiting after"
-                      value={String(settings.maxWaitMs)}
+                    <input
+                      type="number"
+                      min={100}
+                      max={3000}
+                      step={50}
+                      value={settings.basePollMs}
                       onChange={(e) =>
                         void updateSettings({
-                          maxWaitMs: Number(e.target.value),
+                          basePollMs: Math.max(
+                            100,
+                            Math.min(3000, Number(e.target.value) || 500),
+                          ),
                         })
                       }
-                      className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-                    >
-                      <option value="2000">2s</option>
-                      <option value="4000">4s</option>
-                      <option value="8000">8s</option>
-                    </select>
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                      Max wait (ms)
+                    </span>
+                    <input
+                      type="number"
+                      min={500}
+                      max={15000}
+                      step={250}
+                      value={settings.maxWaitMs}
+                      onChange={(e) =>
+                        void updateSettings({
+                          maxWaitMs: Math.max(
+                            500,
+                            Math.min(15000, Number(e.target.value) || 4000),
+                          ),
+                        })
+                      }
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[var(--m3-on-surface-variant)]">
+                      Min spacing (ms)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10000}
+                      step={100}
+                      value={settings.minIntervalMs}
+                      onChange={(e) =>
+                        void updateSettings({
+                          minIntervalMs: Math.max(
+                            0,
+                            Math.min(10000, Number(e.target.value) || 1200),
+                          ),
+                        })
+                      }
+                      className="h-8 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 text-xs text-[var(--m3-on-surface)]"
+                    />
                   </label>
                 </div>
-
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--m3-on-surface)]">
-                    Min interval
-                  </span>
-                  <select
-                    aria-label="Min time between requests"
-                    value={String(settings.minIntervalMs)}
-                    onChange={(e) =>
-                      void updateSettings({
-                        minIntervalMs: Number(e.target.value),
-                      })
-                    }
-                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
-                  >
-                    <option value="0">0 ms</option>
-                    <option value="600">600 ms</option>
-                    <option value="1200">1200 ms</option>
-                    <option value="2000">2000 ms</option>
-                    <option value="3000">3000 ms</option>
-                  </select>
-                </label>
-
-                <label className="block space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-[var(--m3-on-surface)]">
-                      Poll interval
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums text-[var(--m3-on-surface-variant)]">
-                      {settings.basePollMs} ms
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Base poll interval"
-                    min={250}
-                    max={5000}
-                    step={50}
-                    value={settings.basePollMs}
-                    onChange={(e) =>
-                      void updateSettings({
-                        basePollMs: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-[var(--m3-primary)] cursor-pointer"
-                  />
-                </label>
               </section>
 
-              {/* Text filtering */}
+              {/* Text & Furigana Processing */}
               <section className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4 text-xs">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--m3-on-surface-variant)]">
-                  Text filtering
+                  Text Filtering &amp; Layout
                 </h3>
 
                 <label className="flex cursor-pointer items-center justify-between gap-2">
                   <span className="font-medium text-[var(--m3-on-surface)]">
-                    Filter furigana
+                    Filter furigana (ruby)
                   </span>
                   <input
                     type="checkbox"
-                    aria-label="Filter out furigana and small text"
                     checked={settings.filterFurigana}
                     onChange={(e) =>
-                      void updateSettings({
-                        filterFurigana: e.target.checked,
-                      })
+                      void updateSettings({ filterFurigana: e.target.checked })
                     }
                     className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer"
                   />
                 </label>
 
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--m3-on-surface)]">
-                    Strength
-                  </span>
-                  <select
-                    aria-label="Furigana filter strength"
-                    disabled={!settings.filterFurigana}
-                    value={String(settings.furiganaStrength)}
-                    onChange={(e) =>
-                      void updateSettings({
-                        furiganaStrength: Number(e.target.value),
-                      })
-                    }
-                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-xs text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none disabled:opacity-50"
-                  >
-                    {[1, 2, 3, 4, 5].map((step) => (
-                      <option key={step} value={String(step)}>
-                        {FURIGANA_STRENGTH_LABELS[step]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {settings.filterFurigana && (
+                  <label className="block space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--m3-on-surface-variant)]">
+                        Furigana filter strength
+                      </span>
+                      <span className="font-semibold text-[var(--m3-on-surface)]">
+                        {FURIGANA_STRENGTH_LABELS[settings.furiganaStrength] ??
+                          `${settings.furiganaStrength}`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Furigana filter strength"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={settings.furiganaStrength}
+                      onChange={(e) =>
+                        void updateSettings({
+                          furiganaStrength: Number(e.target.value) || 3,
+                        })
+                      }
+                      className="w-full accent-[var(--m3-primary)] cursor-pointer"
+                    />
+                  </label>
+                )}
 
                 <label className="flex cursor-pointer items-center justify-between gap-2">
                   <span className="font-medium text-[var(--m3-on-surface)]">
-                    Group text regions
+                    Group text into regions
                   </span>
                   <input
                     type="checkbox"
-                    aria-label="Group text into regions"
                     checked={settings.groupTextRegions}
                     onChange={(e) =>
                       void updateSettings({
@@ -647,16 +812,13 @@ export function OcrSettingsModal({
 
                 <label className="flex cursor-pointer items-center justify-between gap-2">
                   <span className="font-medium text-[var(--m3-on-surface)]">
-                    Binarize
+                    Binarize high-contrast capture
                   </span>
                   <input
                     type="checkbox"
-                    aria-label="Binarize"
                     checked={settings.binarize}
                     onChange={(e) =>
-                      void updateSettings({
-                        binarize: e.target.checked,
-                      })
+                      void updateSettings({ binarize: e.target.checked })
                     }
                     className="h-4 w-4 accent-[var(--m3-primary)] cursor-pointer"
                   />
@@ -664,17 +826,6 @@ export function OcrSettingsModal({
               </section>
             </div>
           </div>
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-end border-t border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-9 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-4 text-xs font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
-          >
-            Done
-          </button>
         </div>
       </div>
     </div>

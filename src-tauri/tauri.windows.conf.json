@@ -16,7 +16,9 @@
   },
   "bundle": {
     "resources": {
-      "resources/texthook": "texthook"
+      "resources/texthook": "texthook",
+      "resources/screenai": "screenai",
+      "resources/oneocr": "oneocr"
     }
   }
 }

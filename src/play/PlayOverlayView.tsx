@@ -20,15 +20,17 @@ import type {
   OverlayStateSnapshot,
 } from "../services/types";
 import {
-  computeAlignedSpans,
   computeInteractiveRects,
   segmentJapaneseForOverlay,
   sliceOverlayLookupText,
 } from "./hookAlign";
+import { alignHookToOcrBoxes } from "./ocr/incremental";
 
 export interface PlayOverlayViewProps {
   services: AppServices;
   overlay: OverlayStateSnapshot;
+  workUid?: string | null;
+  standalone?: boolean;
   onOverlayChange: (next: OverlayStateSnapshot) => void;
   onMineLatest: () => void;
   onClose: () => void;
@@ -65,6 +67,8 @@ function isNormalizedSpan(span: GlyphAlignmentSpan): boolean {
 export function PlayOverlayView({
   services,
   overlay,
+  workUid = null,
+  standalone = false,
   onOverlayChange,
   onMineLatest,
   onClose,
@@ -73,6 +77,11 @@ export function PlayOverlayView({
   const [error, setError] = useState<string | null>(null);
   const [lookupSelection, setLookupSelection] =
     useState<PendingLookupSelection | null>(null);
+
+  useEffect(() => {
+    if (!standalone) return;
+    void services.setWindowTitle("Overlay");
+  }, [services, standalone]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -160,7 +169,7 @@ export function PlayOverlayView({
       setLookupSelection({
         query: cleanedQuery,
         sentence,
-        openPopup: false,
+        openPopup: true,
       });
       if (overlay.config.autoPauseOnLookup) {
         try {
@@ -206,7 +215,7 @@ export function PlayOverlayView({
       );
       const next = await services.alignPlayOverlayOcr(linesToAlign);
       if (next.alignedSpans.length === 0) {
-        const fallbackSpans = computeAlignedSpans(text, linesToAlign);
+        const fallbackSpans = alignHookToOcrBoxes(text, linesToAlign);
         onOverlayChange({ ...next, alignedSpans: fallbackSpans });
       } else {
         onOverlayChange(next);
@@ -546,10 +555,11 @@ export function PlayOverlayView({
             <DictionaryPopup
               services={services}
               inline
-              recordTelemetry={false}
+              recordTelemetry
               context={{
                 query: lookupSelection.query,
                 sentence: lookupSelection.sentence,
+                workUid: workUid ?? undefined,
               }}
               onClose={() =>
                 setLookupSelection((prev) =>

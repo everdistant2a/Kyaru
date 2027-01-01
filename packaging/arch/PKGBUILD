@@ -79,6 +79,13 @@ package() {
       chmod 755 "${pkgdir}/usr/lib/kyaru/texthook/frida_native/frida-inject"
     fi
   fi
+  if [ -d "${src_root}/src-tauri/resources/screenai" ]; then
+    install -dm755 "${pkgdir}/usr/lib/kyaru"
+    cp -a "${src_root}/src-tauri/resources/screenai" "${pkgdir}/usr/lib/kyaru/screenai"
+    if [ -f "${pkgdir}/usr/lib/kyaru/screenai/kimochi-screenai-worker" ]; then
+      chmod 755 "${pkgdir}/usr/lib/kyaru/screenai/kimochi-screenai-worker"
+    fi
+  fi
 
   install -Dm644 "${src_root}/src-tauri/icons/32x32.png" "${pkgdir}/usr/share/icons/hicolor/32x32/apps/kyaru.png"
   install -Dm644 "${src_root}/src-tauri/icons/64x64.png" "${pkgdir}/usr/share/icons/hicolor/64x64/apps/kyaru.png"

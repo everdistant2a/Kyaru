@@ -413,83 +413,167 @@ function runChecked(cmd, args, opts = {}) {
   }
 }
 
-function buildHookHelper(target, outDir) {
-  const helperManifest = path.join(
+function buildHookd(target, outDir) {
+  const hookdManifest = path.join(
     REPO_ROOT,
-    "src-tauri",
-    "hook-helper",
+    "crates",
+    "kimochi-hookd",
     "Cargo.toml",
   );
   const helperOutDir = path.join(outDir, "helper");
   fs.rmSync(helperOutDir, { recursive: true, force: true });
   fs.mkdirSync(helperOutDir, { recursive: true });
 
-  const helperTargetDir =
+  const hookdTargetDir =
     process.env.CARGO_TARGET_DIR ||
-    path.join(REPO_ROOT, "src-tauri", "hook-helper", "target");
+    path.join(REPO_ROOT, "crates", "kimochi-hookd", "target");
 
   if (target === "linux-x64" && process.platform !== "win32") {
     runChecked("cargo", [
       "build",
       "--manifest-path",
-      helperManifest,
+      hookdManifest,
       "--target",
       "x86_64-pc-windows-gnu",
       "--release",
     ]);
     const builtExe = path.join(
-      helperTargetDir,
+      hookdTargetDir,
       "x86_64-pc-windows-gnu",
       "release",
-      "kyaru-hook-helper.exe",
+      "kimochi-hookd.exe",
     );
-    fs.copyFileSync(builtExe, path.join(helperOutDir, "kyaru-hook-helper.exe"));
+    fs.copyFileSync(builtExe, path.join(helperOutDir, "kimochi-hookd-x64.exe"));
+    fs.copyFileSync(builtExe, path.join(helperOutDir, "kimochi-hookd.exe"));
 
     // Build Wine <= 8.13 ProcessPrng stand-in shim alongside helper & frida_wine.
     const shimC = path.join(
       REPO_ROOT,
-      "src-tauri",
-      "hook-helper",
+      "crates",
+      "kimochi-hookd",
       "shim",
       "bcryptprimitives.c",
     );
     const shimDef = path.join(
       REPO_ROOT,
-      "src-tauri",
-      "hook-helper",
+      "crates",
+      "kimochi-hookd",
       "shim",
       "bcryptprimitives.def",
     );
-    const shimOut = path.join(helperOutDir, "bcryptprimitives.dll");
-    runChecked("x86_64-w64-mingw32-gcc", [
-      "-shared",
-      "-O2",
-      "-s",
-      "-o",
-      shimOut,
-      shimC,
-      shimDef,
-      "-ladvapi32",
-    ]);
-    const fridaWineDir = path.join(outDir, "frida_wine");
-    if (fs.existsSync(fridaWineDir)) {
-      fs.copyFileSync(shimOut, path.join(fridaWineDir, "bcryptprimitives.dll"));
+    if (fs.existsSync(shimC) && fs.existsSync(shimDef)) {
+      const shimOut = path.join(helperOutDir, "bcryptprimitives.dll");
+      runChecked("x86_64-w64-mingw32-gcc", [
+        "-shared",
+        "-O2",
+        "-s",
+        "-o",
+        shimOut,
+        shimC,
+        shimDef,
+        "-ladvapi32",
+      ]);
+      const fridaWineDir = path.join(outDir, "frida_wine");
+      if (fs.existsSync(fridaWineDir)) {
+        fs.copyFileSync(shimOut, path.join(fridaWineDir, "bcryptprimitives.dll"));
+      }
     }
-    console.log(`[texthook] cross-compiled kyaru-hook-helper.exe + bcryptprimitives.dll`);
+    console.log(`[texthook] cross-compiled kimochi-hookd-x64.exe + bcryptprimitives.dll`);
   } else {
     runChecked("cargo", [
       "build",
       "--manifest-path",
-      helperManifest,
+      hookdManifest,
       "--release",
     ]);
     const builtExe = path.join(
-      helperTargetDir,
+      hookdTargetDir,
       "release",
-      "kyaru-hook-helper.exe",
+      "kimochi-hookd.exe",
     );
-    fs.copyFileSync(builtExe, path.join(helperOutDir, "kyaru-hook-helper.exe"));
-    console.log(`[texthook] built native kyaru-hook-helper.exe`);
+    fs.copyFileSync(builtExe, path.join(helperOutDir, "kimochi-hookd-x64.exe"));
+    fs.copyFileSync(builtExe, path.join(helperOutDir, "kimochi-hookd.exe"));
+    console.log(`[texthook] built native kimochi-hookd-x64.exe`);
+  }
+}
+
+function buildOcrWorkers(target, resourcesRoot) {
+  // 1. Chrome Screen AI isolated worker (`kimochi-screenai-worker` / `kimochi-screenai-x64.exe`)
+  const screenAiManifest = path.join(
+    REPO_ROOT,
+    "crates",
+    "kimochi-screenai",
+    "Cargo.toml",
+  );
+  const screenAiTargetDir =
+    process.env.CARGO_TARGET_DIR ||
+    path.join(REPO_ROOT, "crates", "kimochi-screenai", "target");
+  const screenAiOutDir = path.join(resourcesRoot, "screenai");
+  fs.rmSync(screenAiOutDir, { recursive: true, force: true });
+  fs.mkdirSync(screenAiOutDir, { recursive: true });
+
+  runChecked("cargo", [
+    "build",
+    "--manifest-path",
+    screenAiManifest,
+    "--features",
+    "worker",
+    "--release",
+  ]);
+  if (target === "windows-x64") {
+    const builtWorker = path.join(
+      screenAiTargetDir,
+      "release",
+      "kimochi-screenai-worker.exe",
+    );
+    fs.copyFileSync(
+      builtWorker,
+      path.join(screenAiOutDir, "kimochi-screenai-x64.exe"),
+    );
+    console.log(`[ocr-workers] staged kimochi-screenai-x64.exe`);
+  } else {
+    const builtWorker = path.join(
+      screenAiTargetDir,
+      "release",
+      "kimochi-screenai-worker",
+    );
+    const dest = path.join(screenAiOutDir, "kimochi-screenai-worker");
+    fs.copyFileSync(builtWorker, dest);
+    fs.chmodSync(dest, 0o755);
+    console.log(`[ocr-workers] staged kimochi-screenai-worker`);
+  }
+
+  // 2. Windows OneOCR isolated worker (`kimochi-oneocr-x64.exe`)
+  if (target === "windows-x64") {
+    const oneOcrManifest = path.join(
+      REPO_ROOT,
+      "crates",
+      "kimochi-oneocr-worker",
+      "Cargo.toml",
+    );
+    const oneOcrTargetDir =
+      process.env.CARGO_TARGET_DIR ||
+      path.join(REPO_ROOT, "crates", "kimochi-oneocr-worker", "target");
+    const oneOcrOutDir = path.join(resourcesRoot, "oneocr");
+    fs.rmSync(oneOcrOutDir, { recursive: true, force: true });
+    fs.mkdirSync(oneOcrOutDir, { recursive: true });
+
+    runChecked("cargo", [
+      "build",
+      "--manifest-path",
+      oneOcrManifest,
+      "--release",
+    ]);
+    const builtOneOcr = path.join(
+      oneOcrTargetDir,
+      "release",
+      "kimochi-oneocr-worker.exe",
+    );
+    fs.copyFileSync(
+      builtOneOcr,
+      path.join(oneOcrOutDir, "kimochi-oneocr-x64.exe"),
+    );
+    console.log(`[ocr-workers] staged kimochi-oneocr-x64.exe`);
   }
 }
 
@@ -497,6 +581,7 @@ async function main() {
   const { target, cacheDir, outDir, skipHelper } = parseArgs(
     process.argv.slice(2),
   );
+  const resourcesRoot = path.dirname(outDir);
   console.log(`[texthook] staging bundled engines for ${target} -> ${outDir}`);
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -504,9 +589,10 @@ async function main() {
   await stageAgentScripts(outDir, cacheDir);
   await stageFrida(target, outDir, cacheDir);
   if (!skipHelper) {
-    buildHookHelper(target, outDir);
+    buildHookd(target, outDir);
+    buildOcrWorkers(target, resourcesRoot);
   }
-  console.log(`[texthook] all bundled engines staged successfully.`);
+  console.log(`[texthook] all bundled engines and OCR workers staged successfully (no ONNX runtime or .onnx models bundled).`);
 }
 
 main().catch((err) => {

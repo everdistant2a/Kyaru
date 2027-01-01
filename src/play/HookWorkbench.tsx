@@ -9,6 +9,7 @@ import {
 import {
   AlertTriangle,
   AppWindow,
+  BookOpen,
   Camera,
   Check,
   CheckCircle2,
@@ -61,6 +62,7 @@ import type {
   TexthookerDefaults,
   TexthookerSettingsSnapshot,
 } from "../services/types";
+import { DictionaryPopup } from "../dictionary/DictionaryPopup";
 import { HookControls } from "./HookControls";
 import { HookProcessDialog } from "./HookProcessDialog";
 import { OcrCropModal } from "./OcrCropModal";
@@ -255,6 +257,10 @@ export function HookWorkbench({
     string | null
   >(null);
   const [showProcessDialog, setShowProcessDialog] = useState(false);
+  const [logLookup, setLogLookup] = useState<{
+    query: string;
+    sentence: string;
+  } | null>(null);
 
   const [texthookerSettings, setTexthookerSettings] =
     useState<TexthookerSettingsSnapshot>({
@@ -2262,10 +2268,31 @@ export function HookWorkbench({
             <PlayOverlayView
               services={services}
               overlay={overlay}
+              workUid={snapshot.workUid ?? boundGame?.workUid ?? null}
               onOverlayChange={setOverlay}
               onMineLatest={() => void handleMineLine()}
               onClose={() => void handleToggleOverlay(false)}
             />
+          )}
+
+          {logLookup && (
+            <div
+              role="region"
+              aria-label="Texthooker Dictionary Lookup"
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3"
+            >
+              <DictionaryPopup
+                services={services}
+                inline
+                recordTelemetry
+                context={{
+                  query: logLookup.query,
+                  sentence: logLookup.sentence,
+                  workUid: snapshot.workUid ?? boundGame?.workUid ?? undefined,
+                }}
+                onClose={() => setLogLookup(null)}
+              />
+            </div>
           )}
 
           {/* Spacious Reading Log Stream */}
@@ -2326,6 +2353,20 @@ export function HookWorkbench({
                         </button>
 
                         <div className="mt-1 flex shrink-0 items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLogLookup({
+                                query: line.text.trim(),
+                                sentence: line.text,
+                              })
+                            }
+                            aria-label={`Lookup line ${line.text}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] cursor-pointer"
+                          >
+                            <BookOpen className="h-3 w-3 text-[var(--m3-primary)]" />
+                            <span>Lookup</span>
+                          </button>
                           <button
                             type="button"
                             disabled={miningBusy}

@@ -71,7 +71,7 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
 
-      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+      - name: Stage built-in LunaHook, Frida, Agent scripts, kimochi-hookd, and kimochi-screenai-worker
         env:
           KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}/texthook-cache
         run: |
@@ -220,7 +220,7 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+      - name: Stage built-in LunaHook, Frida, Agent scripts, kimochi-hookd, and kimochi-screenai-worker
         env:
           KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}/texthook-cache
         run: |
@@ -241,8 +241,8 @@ jobs:
           APP_VERSION="$(jq -r '.version' src-tauri/tauri.conf.json)"
           # Run Tauri's AppImage build without static-musl/PE texthook binaries in usr/lib
           # first, because linuxdeploy runs glibc `ldd` on every ELF under usr/lib and aborts
-          # on static musl `frida-inject`. Then copy `texthook/` + GPL-3.0 notices into the
-          # finished AppDir and pack the final SquashFS AppImage via linuxdeploy-plugin-appimage.
+          # on static musl `frida-inject`. Then copy `texthook/` + `screenai/` + GPL-3.0 notices
+          # into the finished AppDir and pack the final SquashFS AppImage via linuxdeploy-plugin-appimage.
           npx tauri build --bundles appimage
           APPDIR_PATH="$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' | head -n 1)"
           if [ -z "${APPDIR_PATH}" ]; then
@@ -259,9 +259,17 @@ jobs:
             APPDIR_PATH="${EXTRACT_PARENT}/squashfs-root"
           fi
           mkdir -p "${APPDIR_PATH}/usr/lib/Kyaru" "${APPDIR_PATH}/usr/share/licenses/kyaru"
-          rm -rf "${APPDIR_PATH}/usr/lib/Kyaru/texthook"
+          rm -rf "${APPDIR_PATH}/usr/lib/Kyaru/texthook" "${APPDIR_PATH}/usr/lib/Kyaru/screenai"
           cp -a src-tauri/resources/texthook "${APPDIR_PATH}/usr/lib/Kyaru/texthook"
+          if [ -d src-tauri/resources/screenai ]; then
+            cp -a src-tauri/resources/screenai "${APPDIR_PATH}/usr/lib/Kyaru/screenai"
+          fi
           cp LICENSE THIRD_PARTY_NOTICES.md "${APPDIR_PATH}/usr/share/licenses/kyaru/"
+          # Guard: ONNX Runtime and OCR .onnx models must be fetched on demand via model_store, never bundled.
+          if find "${APPDIR_PATH}" \( -name '*onnxruntime*' -o -name '*.onnx' \) | grep -q .; then
+            echo "ERROR: libonnxruntime or .onnx model unexpectedly present in AppDir" >&2
+            exit 1
+          fi
 
           PLUGIN_BIN="${HOME}/.cache/tauri/linuxdeploy-plugin-appimage-x86_64.AppImage"
           if [ ! -x "${PLUGIN_BIN}" ]; then
@@ -789,7 +797,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           npm ci
 
-      - name: Stage built-in LunaHook, Frida, Agent scripts, and kyaru-hook-helper.exe
+      - name: Stage built-in LunaHook, Frida, Agent scripts, kimochi-hookd, kimochi-screenai-worker, and kimochi-oneocr-worker
         shell: pwsh
         env:
           KYARU_TEXTHOOK_CACHE_DIR: ${{ runner.temp }}\texthook-cache
@@ -845,8 +853,17 @@ jobs:
           Copy-Item -Path $exePath -Destination (Join-Path $portableStage 'kyaru.exe') -Force
           Copy-Item -Path 'LICENSE' -Destination (Join-Path $portableStage 'LICENSE') -Force
           Copy-Item -Path 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $portableStage 'THIRD_PARTY_NOTICES.md') -Force
-          if (Test-Path 'src-tauri/resources/texthook') {
-            Copy-Item -Path 'src-tauri/resources/texthook' -Destination (Join-Path $portableStage 'texthook') -Recurse -Force
+          foreach ($resSubdir in @('texthook', 'screenai', 'oneocr')) {
+            $srcSubdir = Join-Path 'src-tauri/resources' $resSubdir
+            if (Test-Path $srcSubdir) {
+              Copy-Item -Path $srcSubdir -Destination (Join-Path $portableStage $resSubdir) -Recurse -Force
+            }
+          }
+          # Guard: ONNX Runtime and OCR .onnx models must be fetched on demand via model_store, never bundled.
+          $forbiddenOnnx = Get-ChildItem -Path $portableStage -Recurse -File | Where-Object { $_.Name -like '*onnxruntime*' -or $_.Extension -eq '.onnx' }
+          if ($forbiddenOnnx) {
+            Write-Error "Unexpected ONNX runtime or model files bundled: $($forbiddenOnnx.FullName -join ', ')"
+            exit 1
           }
 
           $portableOut = "release-artifacts/Kyaru_${appVersion}_x64-portable.zip"

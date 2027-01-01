@@ -114,8 +114,12 @@ export function PlayView({
   }, []);
 
   useEffect(() => {
-    onTitleChange?.("Play");
-  }, [onTitleChange]);
+    if (onTitleChange) {
+      onTitleChange("Play");
+    } else {
+      void services.setWindowTitle("Play");
+    }
+  }, [onTitleChange, services]);
 
   const loadShelf = useCallback(async () => {
     setLoading(true);

@@ -536,9 +536,17 @@ export function createMockServices(): AppServices {
     lastActivity: null,
   };
   const buildMockOcrOverview = (): import("./types").OcrOverviewSnapshot => {
-    const paddleInstalled = mockPlayEngines.get("ocr_paddle")?.installed ?? false;
-    const meikiInstalled = mockPlayEngines.get("ocr_meiki")?.installed ?? false;
-    const vocr6Installed = mockPlayEngines.get("ocr_vocr6")?.installed ?? false;
+    const paddleInstalled =
+      (mockOcrModels.get("ppocr")?.state === "ready") ||
+      (mockPlayEngines.get("ocr_paddle")?.installed ?? false);
+    const meikiInstalled =
+      (mockOcrModels.get("meikiocr")?.state === "ready") ||
+      (mockPlayEngines.get("ocr_meiki")?.installed ?? false);
+    const mangaInstalled = mockOcrModels.get("mangaocr")?.state === "ready";
+    const vocr6Installed =
+      (mockOcrModels.get("vocr")?.state === "ready") ||
+      (mockPlayEngines.get("ocr_vocr6")?.installed ?? false);
+    const screenAiInstalled = mockOcrModels.get("screenai")?.state === "ready";
     return {
       engines: [
         {
@@ -556,7 +564,7 @@ export function createMockServices(): AppServices {
         },
         {
           id: "paddle_ocr",
-          name: "PaddleOCR",
+          name: "PaddleOCR (PP-OCRv6)",
           description:
             "Local PP-OCR Japanese detector & recognizer; also the preferred Auto OCR watcher.",
           bestFor:
@@ -580,6 +588,19 @@ export function createMockServices(): AppServices {
           platformSupported: true,
         },
         {
+          id: "manga_ocr",
+          name: "Manga OCR",
+          description:
+            "Comic Text Detector + Manga OCR for stylized manga speech bubbles.",
+          bestFor:
+            "Vertical manga bubbles, stylized fonts, and furigana-heavy pages.",
+          runsLocally: true,
+          installed: mangaInstalled,
+          downloadSizeLabel: "~540 MB",
+          packageId: null,
+          platformSupported: true,
+        },
+        {
           id: "vocr6",
           name: "VOCR6",
           description:
@@ -593,13 +614,37 @@ export function createMockServices(): AppServices {
           platformSupported: true,
         },
         {
+          id: "screen_ai",
+          name: "Chrome Screen AI",
+          description:
+            "Google Chrome's on-device OCR engine via isolated worker process.",
+          bestFor: "High-accuracy offline horizontal & vertical reading.",
+          runsLocally: true,
+          installed: screenAiInstalled,
+          downloadSizeLabel: "~78 MB",
+          packageId: null,
+          platformSupported: true,
+        },
+        {
           id: "one_ocr",
           name: "OneOCR",
           description: "Windows Snipping Tool local OCR engine.",
-          bestFor: "Windows users who want built-in offline OCR with zero download.",
+          bestFor:
+            "Windows users who want built-in offline OCR with zero download.",
           runsLocally: true,
           installed: false,
           downloadSizeLabel: "Windows Built-in",
+          packageId: null,
+          platformSupported: false,
+        },
+        {
+          id: "live_text",
+          name: "Apple Live Text",
+          description: "macOS Vision framework offline Japanese OCR.",
+          bestFor: "Zero-download offline macOS reading and watching.",
+          runsLocally: true,
+          installed: false,
+          downloadSizeLabel: "macOS Built-in",
           packageId: null,
           platformSupported: false,
         },
@@ -11025,6 +11070,24 @@ export function createMockServices(): AppServices {
       const found = mockOcrModels.get(engine);
       if (!found) {
         throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      if (
+        engine === "ppocr" ||
+        engine === "meikiocr" ||
+        engine === "mangaocr" ||
+        engine === "vocr"
+      ) {
+        const ort = mockOcrModels.get("onnxruntime");
+        if (ort && ort.state !== "ready") {
+          const ortReady: import("./types").OcrModelStatus = {
+            ...ort,
+            state: "ready",
+            source: "downloaded",
+            overallReceived: ort.overallTotal,
+            message: null,
+          };
+          mockOcrModels.set("onnxruntime", ortReady);
+        }
       }
       const next: import("./types").OcrModelStatus = {
         ...found,
