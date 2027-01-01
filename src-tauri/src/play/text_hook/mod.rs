@@ -1510,6 +1510,7 @@ fn read_screen(hook: &Hook, source_id: &str, engine: Option<&str>) -> Result<Vec
 }
 
 /// The lines the local OCR reads in the window now via Phase 2 `CaptureManager` & `OcrObservers`.
+#[cfg(not(target_os = "android"))]
 fn read_lines(hook: &Hook, source_id: &str, engine: Option<&str>) -> Result<Vec<OcrLine>, String> {
     use kimochi_capture::TextObserver;
     let Some(play) = hook.app.try_state::<crate::play::PlayController>() else {
@@ -1547,6 +1548,11 @@ fn read_lines(hook: &Hook, source_id: &str, engine: Option<&str>) -> Result<Vec<
             Err(e) => return Err(e.message),
         }
     }
+    Err(NO_LOCAL_OCR.into())
+}
+
+#[cfg(target_os = "android")]
+fn read_lines(_hook: &Hook, _source_id: &str, _engine: Option<&str>) -> Result<Vec<OcrLine>, String> {
     Err(NO_LOCAL_OCR.into())
 }
 
@@ -1684,12 +1690,18 @@ fn run(hook: &'static Hook, generation: u64, engine: &'static str) {
 /// The process behind a window source: in its id, or for a window shared through the Wayland
 /// portal (which names none) the one KWin or Hyprland linked the stream to. A portal window is
 /// linked once its first frames arrive, so it becomes hookable then.
+#[cfg(not(target_os = "android"))]
 fn window_pid(source_id: &str) -> Option<u32> {
     let id = kimochi_capture::SourceId::parse(source_id).filter(|s| s.is_window())?;
     if let Some(pid) = id.pid() {
         return Some(pid);
     }
 
+    None
+}
+
+#[cfg(target_os = "android")]
+fn window_pid(_source_id: &str) -> Option<u32> {
     None
 }
 

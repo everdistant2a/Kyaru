@@ -631,6 +631,7 @@ impl PlayController {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn capture_whole_frame(&self, source_id: &str) -> Result<kimochi_capture::Frame, DbError> {
         let request = CaptureRequest {
             source_id: source_id.to_string(),

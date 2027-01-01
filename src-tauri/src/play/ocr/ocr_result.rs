@@ -28,12 +28,14 @@ pub fn guarded_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, Stri
 }
 
 /// Shared image handle passed to all OCR engines and `TextObserver`.
+#[cfg(not(target_os = "android"))]
 #[derive(Clone)]
 pub struct OcrImage {
     frame: Arc<kimochi_capture::Frame>,
     captured_at_ms: i64,
 }
 
+#[cfg(not(target_os = "android"))]
 impl OcrImage {
     pub fn from_capture_frame(frame: Arc<kimochi_capture::Frame>, captured_at_ms: i64) -> Self {
         Self {
@@ -96,7 +98,6 @@ impl OcrImage {
             .ok_or_else(|| "could not construct RGB image".to_string())
     }
 
-    #[cfg(not(target_os = "android"))]
     pub fn grey(&self) -> Result<kimochi_vocr::Grey, String> {
         let (w, h) = (self.frame.info.width as usize, self.frame.info.height as usize);
         if w == 0 || h == 0 {
@@ -129,6 +130,54 @@ impl OcrImage {
             }
             encode_rgba_png(&tight, w, h)
         }
+    }
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+pub struct OcrImage {
+    rgba: Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
+    captured_at_ms: i64,
+}
+
+#[cfg(target_os = "android")]
+impl OcrImage {
+    pub fn from_kyaru_frame(frame: &CapturedFrame, _source_id: &str, _crop_pixels: [u32; 4]) -> Self {
+        Self {
+            rgba: Arc::new(frame.rgba.clone()),
+            width: frame.width,
+            height: frame.height,
+            captured_at_ms: frame.captured_at_ms,
+        }
+    }
+
+    pub fn captured_at_ms(&self) -> i64 {
+        self.captured_at_ms
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn rgb(&self) -> Result<image::RgbImage, String> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0 || h == 0 {
+            return Err("empty frame".into());
+        }
+        let mut rgb = Vec::with_capacity(w.saturating_mul(h).saturating_mul(3));
+        for px in self.rgba.chunks_exact(4).take(w.saturating_mul(h)) {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        }
+        image::RgbImage::from_raw(self.width, self.height, rgb)
+            .ok_or_else(|| "could not construct RGB image".to_string())
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        encode_rgba_png(&self.rgba, self.width, self.height)
     }
 }
 

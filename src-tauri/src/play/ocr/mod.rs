@@ -2,19 +2,109 @@
 //! and 1-slot latest-wins `TextObserver` architecture.
 
 pub mod google_lens;
+#[cfg(not(target_os = "android"))]
 pub mod incremental;
 pub mod letterbox;
 pub mod livetext;
+#[cfg(not(target_os = "android"))]
 pub mod manga_ocr;
+#[cfg(not(target_os = "android"))]
 pub mod meiki_ocr;
 pub mod model_store;
 pub mod ocr_resize;
 pub mod ocr_result;
 pub mod oneocr;
+#[cfg(not(target_os = "android"))]
 pub mod pp_ocr;
+#[cfg(not(target_os = "android"))]
 pub mod screen_ai;
+#[cfg(not(target_os = "android"))]
 pub mod text_observer;
+#[cfg(not(target_os = "android"))]
 pub mod vocr;
+
+#[cfg(target_os = "android")]
+pub mod manga_ocr {
+    use super::{OcrContext, OcrImage};
+    use serde_json::Value;
+    #[derive(Default)]
+    pub struct MangaState;
+    impl MangaState {
+        pub fn unload(&self) {}
+    }
+    pub fn recognize(_ctx: &OcrContext, _image: &OcrImage) -> Result<Value, String> {
+        Err("Manga OCR is not available on Android".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod meiki_ocr {
+    use super::{OcrContext, OcrImage};
+    use serde_json::Value;
+    #[derive(Default)]
+    pub struct MeikiState;
+    impl MeikiState {
+        pub fn unload(&self) {}
+    }
+    pub fn recognize(_ctx: &OcrContext, _image: &OcrImage) -> Result<Value, String> {
+        Err("MeikiOCR is not available on Android".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod pp_ocr {
+    use super::{OcrContext, OcrImage};
+    use serde_json::Value;
+    #[derive(Default)]
+    pub struct PpState;
+    impl PpState {
+        pub fn unload(&self) {}
+    }
+    pub fn recognize(_ctx: &OcrContext, _image: &OcrImage) -> Result<Value, String> {
+        Err("PaddleOCR is not available on Android".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod vocr {
+    use super::{OcrContext, OcrImage};
+    use serde_json::Value;
+    #[derive(Default)]
+    pub struct VocrState;
+    impl VocrState {
+        pub fn unload(&self) {}
+    }
+    pub fn recognize(_ctx: &OcrContext, _image: &OcrImage) -> Result<Value, String> {
+        Err("VOCR6 is not available on Android".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod screen_ai {
+    use super::{OcrContext, OcrImage};
+    use serde_json::Value;
+    pub fn is_available(_ctx: &OcrContext) -> bool {
+        false
+    }
+    pub fn unload() {}
+    pub fn recognize(_ctx: &OcrContext, _image: &OcrImage) -> Result<Value, String> {
+        Err("Screen AI is not available on Android".into())
+    }
+}
+
+#[cfg(target_os = "android")]
+pub mod text_observer {
+    use std::sync::Arc;
+    use super::OcrContext;
+    pub struct Observers;
+    impl Observers {
+        pub fn new(_ctx: Arc<OcrContext>) -> Self {
+            Self
+        }
+        pub fn select(&mut self, _name: &str) {}
+        pub fn close_engine(&mut self, _name: &str) {}
+    }
+}
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

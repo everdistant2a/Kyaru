@@ -1655,7 +1655,7 @@ mod windows_dll {
             return Err(format!(
                 "Could not add {} to the DLL search path: {}",
                 runtime_dir.display(),
-                windows::core::Error::from_win32()
+                windows::core::Error::from_thread()
             ));
         }
         let directml = runtime_dir.join("DirectML.dll");
