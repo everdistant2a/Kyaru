@@ -676,6 +676,7 @@ pub fn match_agent_script_for_target(
 #[serde(rename_all = "snake_case")]
 pub enum EnginePackageId {
     LunaHook,
+    Textractor,
     FridaNative,
     FridaWine,
     AgentScripts,
@@ -776,16 +777,19 @@ pub fn locate_hook_helper(app_data_dir: &Path, resource_dirs: &[PathBuf]) -> Opt
 fn manifest_engine_id(id: EnginePackageId) -> Option<&'static str> {
     match id {
         EnginePackageId::LunaHook => Some("luna"),
+        EnginePackageId::Textractor => Some("textractor"),
         EnginePackageId::FridaNative => {
             if cfg!(target_os = "linux") {
-                Some("agent-linux")
+                Some("agent-linux-x64")
             } else if cfg!(target_os = "macos") {
-                Some("agent-macos")
+                Some("agent-macos-arm64")
+            } else if cfg!(target_arch = "aarch64") {
+                Some("agent-arm64")
             } else {
-                Some("agent-win")
+                Some("agent-x64")
             }
         }
-        EnginePackageId::FridaWine => Some("agent-win"),
+        EnginePackageId::FridaWine => Some("agent-wine"),
         EnginePackageId::AgentScripts
         | EnginePackageId::OcrPaddle
         | EnginePackageId::OcrVocr6
@@ -849,6 +853,18 @@ fn package_status(
                     .unwrap_or_else(|| texthook_root.join("luna")),
             )
         }
+        EnginePackageId::Textractor => {
+            let eng = manifest.engines.get("textractor");
+            (
+                "Textractor".to_string(),
+                eng.map(|e| e.license.clone())
+                    .unwrap_or_else(|| "GPL-3.0".to_string()),
+                eng.map(|e| e.version.clone())
+                    .unwrap_or_else(|| "pinned".to_string()),
+                eng.map(|e| store::engine_dir(&texthook_root, "textractor", e))
+                    .unwrap_or_else(|| texthook_root.join("textractor")),
+            )
+        }
         EnginePackageId::AgentScripts => {
             let idx = agent::index::index();
             (
@@ -859,7 +875,7 @@ fn package_status(
             )
         }
         EnginePackageId::FridaNative => {
-            let eid = manifest_engine_id(id).unwrap_or("agent-linux");
+            let eid = manifest_engine_id(id).unwrap_or("agent-linux-x64");
             let eng = manifest.engines.get(eid);
             (
                 "Frida (Native Agent Runtime)".to_string(),
@@ -871,14 +887,14 @@ fn package_status(
             )
         }
         EnginePackageId::FridaWine => {
-            let eng = manifest.engines.get("agent-win");
+            let eng = manifest.engines.get("agent-wine");
             (
                 "Frida (Wine/Proton Agent Runtime)".to_string(),
                 "wxWindows Library Licence 3.1".to_string(),
                 eng.map(|e| e.version.clone())
                     .unwrap_or_else(|| "pinned".to_string()),
-                eng.map(|e| store::engine_dir(&texthook_root, "agent-win", e))
-                    .unwrap_or_else(|| texthook_root.join("agent-win")),
+                eng.map(|e| store::engine_dir(&texthook_root, "agent-wine", e))
+                    .unwrap_or_else(|| texthook_root.join("agent-wine")),
             )
         }
         EnginePackageId::OcrPaddle => (
@@ -897,7 +913,7 @@ fn package_status(
             "MeikiOCR".into(),
             "Apache-2.0".into(),
             "managed".into(),
-            app_data_dir.join("models").join("meiki"),
+            app_data_dir.join("models").join("meikiocr"),
         ),
     };
 
@@ -944,6 +960,7 @@ pub fn get_engines_overview(
     let helper = locate_hook_helper(app_data_dir, resource_dirs);
     let packages = vec![
         package_status(app_data_dir, resource_dirs, EnginePackageId::LunaHook, redact_paths),
+        package_status(app_data_dir, resource_dirs, EnginePackageId::Textractor, redact_paths),
         package_status(app_data_dir, resource_dirs, EnginePackageId::AgentScripts, redact_paths),
         package_status(app_data_dir, resource_dirs, EnginePackageId::FridaNative, redact_paths),
         package_status(app_data_dir, resource_dirs, EnginePackageId::FridaWine, redact_paths),

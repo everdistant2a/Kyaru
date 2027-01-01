@@ -1247,6 +1247,36 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.getPlayOcrOverview();
       }),
+    listPlayOcrModels: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.listPlayOcrModels();
+      }),
+    getPlayOcrModelStatus: (engine) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayOcrModelStatus(engine);
+      }),
+    startPlayOcrModelDownload: (engine) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.startPlayOcrModelDownload(engine);
+      }),
+    pausePlayOcrModelDownload: (engine) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.pausePlayOcrModelDownload(engine);
+      }),
+    cancelPlayOcrModelDownload: (engine) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.cancelPlayOcrModelDownload(engine);
+      }),
+    deletePlayOcrModel: (engine) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.deletePlayOcrModel(engine);
+      }),
     savePlayOcrSettings: (settings) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
@@ -1745,6 +1775,23 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         if (!active) return;
         const fn = s.subscribePlayEngineProgress?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayOcrModelProgress: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayOcrModelProgress?.(cb);
         if (fn) {
           if (active) unsub = fn;
           else fn();

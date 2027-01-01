@@ -398,6 +398,118 @@ export function createMockServices(): AppServices {
         installedAtMs: null,
       },
     ],
+    [
+      "textractor",
+      {
+        id: "textractor",
+        name: "Textractor",
+        license: "GPL-3.0",
+        installed: false,
+        source: "not_installed",
+        bundledAvailable: false,
+        version: null,
+        pinnedVersion: "5.2.0",
+        installDir: "/mock/texthook/textractor",
+        hasRollback: false,
+        fileCount: 0,
+        installedAtMs: null,
+      },
+    ],
+  ]);
+  const mockOcrModels = new Map<
+    import("./types").OcrModelEngineId,
+    import("./types").OcrModelStatus
+  >([
+    [
+      "onnxruntime",
+      {
+        engine: "onnxruntime",
+        name: "ONNX Runtime",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 25_000_000,
+        message: null,
+      },
+    ],
+    [
+      "meikiocr",
+      {
+        engine: "meikiocr",
+        name: "MeikiOCR",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 48_000_000,
+        message: null,
+      },
+    ],
+    [
+      "ppocr",
+      {
+        engine: "ppocr",
+        name: "PaddleOCR",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 32_000_000,
+        message: null,
+      },
+    ],
+    [
+      "mangaocr",
+      {
+        engine: "mangaocr",
+        name: "Manga OCR",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 540_000_000,
+        message: null,
+      },
+    ],
+    [
+      "vocr",
+      {
+        engine: "vocr",
+        name: "VOCR6",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 3_600_000,
+        message: null,
+      },
+    ],
+    [
+      "screenai",
+      {
+        engine: "screenai",
+        name: "Screen AI",
+        state: "absent",
+        source: null,
+        file: null,
+        receivedBytes: null,
+        totalBytes: null,
+        overallReceived: 0,
+        overallTotal: 78_000_000,
+        message: null,
+      },
+    ],
   ]);
   let mockOcrSettings: import("./types").OcrSettings = {
     activeEngine: "google_lens",
@@ -10898,6 +11010,73 @@ export function createMockServices(): AppServices {
     },
     async getPlayOcrOverview() {
       return buildMockOcrOverview();
+    },
+    async listPlayOcrModels() {
+      return [...mockOcrModels.values()].map((m) => ({ ...m }));
+    },
+    async getPlayOcrModelStatus(engine) {
+      const found = mockOcrModels.get(engine);
+      if (!found) {
+        throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      return { ...found };
+    },
+    async startPlayOcrModelDownload(engine) {
+      const found = mockOcrModels.get(engine);
+      if (!found) {
+        throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      const next: import("./types").OcrModelStatus = {
+        ...found,
+        state: "ready",
+        source: "downloaded",
+        overallReceived: found.overallTotal,
+        message: null,
+      };
+      mockOcrModels.set(engine, next);
+      return { ...next };
+    },
+    async pausePlayOcrModelDownload(engine) {
+      const found = mockOcrModels.get(engine);
+      if (!found) {
+        throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      const next: import("./types").OcrModelStatus = {
+        ...found,
+        state: found.state === "ready" ? "ready" : "paused",
+      };
+      mockOcrModels.set(engine, next);
+      return { ...next };
+    },
+    async cancelPlayOcrModelDownload(engine) {
+      const found = mockOcrModels.get(engine);
+      if (!found) {
+        throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      const next: import("./types").OcrModelStatus = {
+        ...found,
+        state: "absent",
+        source: null,
+        overallReceived: 0,
+        message: null,
+      };
+      mockOcrModels.set(engine, next);
+      return { ...next };
+    },
+    async deletePlayOcrModel(engine) {
+      const found = mockOcrModels.get(engine);
+      if (!found) {
+        throw new Error(`Unknown OCR model engine '${engine}'`);
+      }
+      const next: import("./types").OcrModelStatus = {
+        ...found,
+        state: "absent",
+        source: null,
+        overallReceived: 0,
+        message: null,
+      };
+      mockOcrModels.set(engine, next);
+      return { ...next };
     },
     async savePlayOcrSettings(settings) {
       mockOcrSettings = {

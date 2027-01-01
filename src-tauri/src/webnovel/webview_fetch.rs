@@ -403,7 +403,7 @@ mod desktop_impl {
             .inner_size(960.0, 720.0)
             .resizable(true)
             .initialization_script(&init_script)
-            .on_navigation(|nav_url| is_allowed_webview_url(nav_url))
+            .on_navigation(is_allowed_webview_url)
             .build()
             .map_err(|e| format!("Could not open site verification window: {e}"))?;
 

@@ -2,17 +2,20 @@
 //!
 //! Coordinates:
 //! - Device-local game profiles (`profiles.json`) merged with synced `Playing` works
-//! - Active hook sessions (`LunaHook` via `kyaru-hook-helper.exe`, `Agent` via
-//!   `frida-inject`, external `ws://` texthooker, or manual test/clipboard feed)
+//! - Active hook sessions (`LunaHook` via `kimochi-hookd`, `Agent` via
+//!   `frida-inject`, local/online OCR, external `ws://` texthooker, or clipboard feed)
 //! - Thread discovery with noise filtering & 3-line auto-save of `HookSignature`
-//! - Live broadcast of `PlaySessionSnapshot` + `PlayLineEvent`s to Tauri/Web UI
-//! - Automatic `ReadingEventInput` telemetry ingestion into `TelemetryRuntime`
+//! - Unified OCR `model_store` & `text_hook/store` lifecycle management
+//! - Live broadcast of `PlaySessionSnapshot`, `PlayLineEvent`, and model progress events
+//! - Automatic `ReadingEventInput` telemetry ingestion into `TelemetryRuntime` and
+//!   `LineSnapshotRing` + `PcmAudioRing` capture for `mine_play_line`
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,8 +37,9 @@ use super::capture_bridge::{
 };
 use super::ocr::{
     filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
-    resolve_auto_ocr_watcher_label, run_ocr_engine, Observers as OcrObservers, OcrAutoStatus,
-    OcrContext, OcrLine, OcrObservation, OcrOverviewSnapshot, OcrScanResult, OcrSettings,
+    resolve_auto_ocr_watcher_label, run_ocr_engine, Engine as OcrModelEngine,
+    ModelStatus as OcrModelStatus, Observers as OcrObservers, OcrAutoStatus, OcrContext, OcrLine,
+    OcrObservation, OcrOverviewSnapshot, OcrScanResult, OcrSettings,
 };
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
@@ -76,6 +80,8 @@ pub struct HookTargetInfo {
     pub reason: Option<String>,
     pub agent: Option<MatchedAgentScript>,
     pub via: Option<HookVia>,
+    #[serde(default)]
+    pub matched_work_uid: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -497,6 +503,7 @@ struct PlayInner {
     line_tx: broadcast::Sender<PlayLineEvent>,
     overlay_tx: broadcast::Sender<OverlayStateSnapshot>,
     engine_progress_tx: broadcast::Sender<EngineDownloadProgressEvent>,
+    ocr_model_progress_tx: broadcast::Sender<OcrModelStatus>,
     launch_log_tx: broadcast::Sender<super::launcher::GameLaunchLogEvent>,
     runtime_task_tx: broadcast::Sender<super::runtime::tasks::RuntimeTaskEvent>,
 }
@@ -555,8 +562,20 @@ impl PlayController {
         let (line_tx, _) = broadcast::channel(256);
         let (overlay_tx, _) = broadcast::channel(64);
         let (engine_progress_tx, _) = broadcast::channel(128);
+        let (ocr_model_progress_tx, _) = broadcast::channel(128);
         let (launch_log_tx, _) = broadcast::channel(256);
         let (runtime_task_tx, _) = broadcast::channel(256);
+
+        {
+            let ctx_for_cb = Arc::clone(&ocr_ctx);
+            let tx_for_cb = ocr_model_progress_tx.clone();
+            ocr_ctx.model_store.on_change(move |engine, _transition| {
+                let status = ctx_for_cb
+                    .model_store
+                    .status(engine, &ctx_for_cb.resource_dirs);
+                let _ = tx_for_cb.send(status);
+            });
+        }
 
         let launch_logs = super::launcher::LaunchLogManager::new();
         let log_tx_clone = launch_log_tx.clone();
@@ -590,6 +609,7 @@ impl PlayController {
                 line_tx,
                 overlay_tx,
                 engine_progress_tx,
+                ocr_model_progress_tx,
                 launch_log_tx,
                 runtime_task_tx,
             }),
@@ -682,6 +702,10 @@ impl PlayController {
 
     pub fn subscribe_engine_progress(&self) -> broadcast::Receiver<EngineDownloadProgressEvent> {
         self.inner.engine_progress_tx.subscribe()
+    }
+
+    pub fn subscribe_ocr_model_progress(&self) -> broadcast::Receiver<OcrModelStatus> {
+        self.inner.ocr_model_progress_tx.subscribe()
     }
 
     pub fn subscribe_launch_logs(&self) -> broadcast::Receiver<super::launcher::GameLaunchLogEvent> {
@@ -828,6 +852,8 @@ impl PlayController {
             .await
             .or(if pid > 0 { Some(pid) } else { None });
             if let Some(target_pid) = discovered {
+                let matched_source =
+                    self.find_capture_source_for_target(target_pid, &profile.exe_path);
                 let _ = self
                     .start_hook_session(StartPlayHookInput {
                         work_uid: Some(work_uid.to_string()),
@@ -839,7 +865,7 @@ impl PlayController {
                         websocket_url: profile.websocket_url.clone(),
                         codepage: Some(profile.codepage),
                         revision_window_ms: Some(profile.revision_window_ms),
-                        capture_source_id: None,
+                        capture_source_id: matched_source,
                         ocr_region_norm: profile.ocr_region_norm,
                         ocr_binarize: Some(profile.ocr_binarize),
                     })
@@ -1062,10 +1088,135 @@ impl PlayController {
         )
     }
 
+    fn parse_ocr_model_engine(engine_key: &str) -> Result<OcrModelEngine, DbError> {
+        OcrModelEngine::from_key(engine_key.trim().to_ascii_lowercase().as_str()).ok_or_else(|| {
+            DbError::Validation(format!(
+                "Unknown OCR model engine '{engine_key}' (expected onnxruntime, meikiocr, ppocr, mangaocr, vocr, or screenai)"
+            ))
+        })
+    }
+
+    fn ocr_package_to_model_engine(id: EnginePackageId) -> Option<OcrModelEngine> {
+        match id {
+            EnginePackageId::OcrPaddle => Some(OcrModelEngine::PpOcr),
+            EnginePackageId::OcrMeiki => Some(OcrModelEngine::Meiki),
+            EnginePackageId::OcrVocr6 => Some(OcrModelEngine::Vocr),
+            _ => None,
+        }
+    }
+
+    /// Lists lifecycle status for all on-demand OCR models + shared ONNX Runtime
+    /// (`onnxruntime`, `meikiocr`, `ppocr`, `mangaocr`, `vocr`, `screenai`).
+    pub fn list_ocr_models(&self) -> Vec<OcrModelStatus> {
+        OcrModelEngine::ALL
+            .iter()
+            .map(|&engine| {
+                self.inner
+                    .ocr_ctx
+                    .model_store
+                    .status(engine, &self.inner.ocr_ctx.resource_dirs)
+            })
+            .collect()
+    }
+
+    pub fn get_ocr_model_status(&self, engine_key: &str) -> Result<OcrModelStatus, DbError> {
+        let engine = Self::parse_ocr_model_engine(engine_key)?;
+        Ok(self
+            .inner
+            .ocr_ctx
+            .model_store
+            .status(engine, &self.inner.ocr_ctx.resource_dirs))
+    }
+
+    /// Starts (or resumes from `.part`) downloading the requested OCR model or
+    /// `onnxruntime`. Progress transitions broadcast on `subscribe_ocr_model_progress`.
+    pub fn start_ocr_model_download(&self, engine_key: &str) -> Result<OcrModelStatus, DbError> {
+        let engine = Self::parse_ocr_model_engine(engine_key)?;
+        self.inner.ocr_ctx.model_store.start(engine);
+        Ok(self
+            .inner
+            .ocr_ctx
+            .model_store
+            .status(engine, &self.inner.ocr_ctx.resource_dirs))
+    }
+
+    pub fn pause_ocr_model_download(&self, engine_key: &str) -> Result<OcrModelStatus, DbError> {
+        let engine = Self::parse_ocr_model_engine(engine_key)?;
+        self.inner.ocr_ctx.model_store.pause(engine);
+        Ok(self
+            .inner
+            .ocr_ctx
+            .model_store
+            .status(engine, &self.inner.ocr_ctx.resource_dirs))
+    }
+
+    pub fn cancel_ocr_model_download(&self, engine_key: &str) -> Result<OcrModelStatus, DbError> {
+        let engine = Self::parse_ocr_model_engine(engine_key)?;
+        self.inner
+            .ocr_ctx
+            .model_store
+            .cancel(engine)
+            .map_err(DbError::Validation)?;
+        Ok(self
+            .inner
+            .ocr_ctx
+            .model_store
+            .status(engine, &self.inner.ocr_ctx.resource_dirs))
+    }
+
+    pub fn delete_ocr_model(&self, engine_key: &str) -> Result<OcrModelStatus, DbError> {
+        let engine = Self::parse_ocr_model_engine(engine_key)?;
+        self.inner.ocr_ctx.unload_engine(engine);
+        if let Ok(mut obs) = self.inner.ocr_observers.lock() {
+            obs.close_engine(engine.key());
+        }
+        self.inner
+            .ocr_ctx
+            .model_store
+            .delete(engine)
+            .map_err(DbError::Validation)?;
+        Ok(self
+            .inner
+            .ocr_ctx
+            .model_store
+            .status(engine, &self.inner.ocr_ctx.resource_dirs))
+    }
+
     pub async fn install_engine(
         &self,
         id: EnginePackageId,
     ) -> Result<EnginePackageStatus, DbError> {
+        if let Some(model_engine) = Self::ocr_package_to_model_engine(id) {
+            self.inner.ocr_ctx.model_store.start(model_engine);
+            let status = self
+                .inner
+                .ocr_ctx
+                .model_store
+                .status(model_engine, &self.inner.ocr_ctx.resource_dirs);
+            let dir = self.inner.ocr_ctx.model_store.dir(model_engine);
+            let ready = status.state == "ready";
+            return Ok(EnginePackageStatus {
+                id,
+                name: status.name,
+                license: match id {
+                    EnginePackageId::OcrVocr6 => "GPL-3.0".into(),
+                    _ => "Apache-2.0".into(),
+                },
+                installed: ready,
+                source: if ready {
+                    super::text_hook::bridge::PackageInstallSource::UserOverride
+                } else {
+                    super::text_hook::bridge::PackageInstallSource::NotInstalled
+                },
+                bundled_available: false,
+                version: ready.then(|| "managed".to_string()),
+                pinned_version: "managed".into(),
+                install_dir: dir.to_string_lossy().into_owned(),
+                has_rollback: false,
+                file_count: 0,
+                installed_at_ms: None,
+            });
+        }
         let cancel_flag = Arc::new(AtomicBool::new(false));
         {
             let mut guard = self
@@ -1096,6 +1247,27 @@ impl PlayController {
     }
 
     pub fn uninstall_engine(&self, id: EnginePackageId) -> Result<EnginePackageStatus, DbError> {
+        if let Some(model_engine) = Self::ocr_package_to_model_engine(id) {
+            let status = self.delete_ocr_model(model_engine.key())?;
+            let dir = self.inner.ocr_ctx.model_store.dir(model_engine);
+            return Ok(EnginePackageStatus {
+                id,
+                name: status.name,
+                license: match id {
+                    EnginePackageId::OcrVocr6 => "GPL-3.0".into(),
+                    _ => "Apache-2.0".into(),
+                },
+                installed: status.state == "ready",
+                source: super::text_hook::bridge::PackageInstallSource::NotInstalled,
+                bundled_available: false,
+                version: None,
+                pinned_version: "managed".into(),
+                install_dir: dir.to_string_lossy().into_owned(),
+                has_rollback: false,
+                file_count: 0,
+                installed_at_ms: None,
+            });
+        }
         uninstall_package(
             &self.inner.app_data_dir,
             &self.inner.resource_dirs,
@@ -1177,9 +1349,74 @@ impl PlayController {
             .map_err(|e| DbError::Validation(e.to_string()))
     }
 
+    /// Matches a running process / window target against Kyaru's device-local
+    /// `GameLaunchProfile`s (`profiles.json` -> synced `works.uid` with `category = 'Playing'`).
+    pub fn resolve_profile_for_target(
+        &self,
+        pid: Option<u32>,
+        exe_name: Option<&str>,
+        prefix_hint: Option<&str>,
+    ) -> Option<String> {
+        if let Some(p) = pid {
+            if let Some(uid) = self.inner.active_launches.find_work_uid_by_pid(p) {
+                return Some(uid);
+            }
+        }
+        let target_prog = exe_name
+            .map(program_name)
+            .filter(|s| !s.is_empty());
+        let prefix_norm = prefix_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let profiles = self
+            .inner
+            .profiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref prog) = target_prog {
+            for (uid, profile) in profiles.iter() {
+                if !profile.exe_path.is_empty() && program_name(&profile.exe_path) == *prog {
+                    return Some(uid.clone());
+                }
+            }
+        }
+        if let Some(prefix) = prefix_norm {
+            for (uid, profile) in profiles.iter() {
+                if profile.wine_prefix.as_deref() == Some(prefix)
+                    || profile.managed_prefix.as_deref() == Some(prefix)
+                {
+                    return Some(uid.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Finds the best capture window matching a launched game PID or executable name.
+    fn find_capture_source_for_target(&self, pid: u32, exe_path: &str) -> Option<String> {
+        let sources = self.list_capture_sources();
+        if pid > 0 {
+            if let Some(src) = sources.iter().find(|s| s.pid == Some(pid)) {
+                return Some(src.id.clone());
+            }
+        }
+        let target_prog = program_name(exe_path);
+        if !target_prog.is_empty() {
+            if let Some(src) = sources.iter().find(|s| {
+                s.app_name
+                    .as_deref()
+                    .is_some_and(|a| program_name(a) == target_prog)
+            }) {
+                return Some(src.id.clone());
+            }
+        }
+        None
+    }
+
     /// Probes one or more capture windows (`source_ids`) to determine whether each
     /// can be hooked, its resolved game process (including Gamescope / custom hook
-    /// process resolution), and any automatically matched Agent script.
+    /// process resolution), any matched `GameLaunchProfile` work UID, and any
+    /// automatically matched Agent script.
     pub fn probe_hook_targets(&self, source_ids: &[String]) -> BTreeMap<String, HookTargetInfo> {
         let sources = self.list_capture_sources();
         let running = list_running_game_processes();
@@ -1205,6 +1442,7 @@ impl PlayController {
                         reason: Some("Window is no longer available".into()),
                         agent: None,
                         via: None,
+                        matched_work_uid: None,
                     },
                 );
                 continue;
@@ -1240,6 +1478,7 @@ impl PlayController {
             .or_else(|| src.app_name.clone());
         let bits = resolved_proc.and_then(|p| p.bits);
         let is_wine = resolved_proc.is_some_and(|p| p.is_wine);
+        let prefix_hint = resolved_proc.and_then(|p| p.wine_prefix.as_deref());
         let emu_platform = resolved_proc
             .and_then(|p| p.emulator_platform.clone())
             .or_else(|| {
@@ -1248,6 +1487,9 @@ impl PlayController {
                     .and_then(detect_emulator_platform)
                     .map(str::to_string)
             });
+
+        let matched_work_uid =
+            self.resolve_profile_for_target(pid, exe_name.as_deref(), prefix_hint);
 
         let agent = match_agent_script_for_target(
             &self.inner.app_data_dir,
@@ -1281,6 +1523,7 @@ impl PlayController {
             reason,
             agent,
             via,
+            matched_work_uid,
         }
     }
 
@@ -1326,8 +1569,9 @@ impl PlayController {
     }
 
     /// Kimochi-style window-first hook starter: probes `source_id`, automatically
-    /// chooses Agent when a script matches (or on native/emulator targets) else
-    /// LunaHook, and launches the session without requiring manual PID/script setup.
+    /// resolves the matching `GameLaunchProfile` work UID, chooses Agent when a
+    /// script matches else LunaHook, and launches the session without requiring
+    /// manual PID/script setup.
     pub async fn start_hook_from_source(
         &self,
         source_id: String,
@@ -1345,10 +1589,11 @@ impl PlayController {
         };
         let agent_script_path = target.agent.as_ref().map(|a| a.path.clone());
         let matched_agent = target.agent.clone();
+        let resolved_work_uid = work_uid.or_else(|| target.matched_work_uid.clone());
 
         let snap = self
             .start_hook_session(StartPlayHookInput {
-                work_uid,
+                work_uid: resolved_work_uid,
                 engine: Some(chosen_engine),
                 pid: target.pid,
                 bits: target.bits,
@@ -2753,17 +2998,20 @@ impl PlayController {
                     && !entry.has_japanese;
             entry.updated_at_ms = now;
 
-            // Auto-select single Agent/OCR/WebSocket stream if nothing is selected yet.
+            // Auto-select single Agent/OCR/WebSocket/Clipboard stream (or standalone OCR scan)
+            // if nothing is selected yet.
+            let is_ocr_thread = thread_key == "ocr:dialogue";
             if rt.selected_thread_key.is_none()
-                && matches!(
-                    rt.engine,
-                    Some(
-                        HookEngineKind::Agent
-                            | HookEngineKind::Ocr
-                            | HookEngineKind::Websocket
-                            | HookEngineKind::Clipboard
-                    )
-                )
+                && (is_ocr_thread
+                    || matches!(
+                        rt.engine,
+                        Some(
+                            HookEngineKind::Agent
+                                | HookEngineKind::Ocr
+                                | HookEngineKind::Websocket
+                                | HookEngineKind::Clipboard
+                        )
+                    ))
             {
                 rt.selected_thread_key = Some(thread_key.to_string());
             }
@@ -2783,15 +3031,16 @@ impl PlayController {
                 let mut ready = rt.revision_window.push(thread_key, &delta, now as u64);
                 // Immediate flush for non-typewriter / external or single-shot lines when window is idle.
                 if ready.is_none()
-                    && matches!(
-                        rt.engine,
-                        Some(
-                            HookEngineKind::Agent
-                                | HookEngineKind::Ocr
-                                | HookEngineKind::Websocket
-                                | HookEngineKind::Clipboard
-                        )
-                    )
+                    && (is_ocr_thread
+                        || matches!(
+                            rt.engine,
+                            Some(
+                                HookEngineKind::Agent
+                                    | HookEngineKind::Ocr
+                                    | HookEngineKind::Websocket
+                                    | HookEngineKind::Clipboard
+                            )
+                        ))
                 {
                     ready = rt.revision_window.flush();
                 }
@@ -2820,11 +3069,15 @@ impl PlayController {
                         }
                     }
                 }
-                let src = match rt.engine {
-                    Some(HookEngineKind::Agent) => "kyaru:agent",
-                    Some(HookEngineKind::Ocr) => "kyaru:ocr",
-                    Some(HookEngineKind::Websocket) => "kyaru:ws",
-                    _ => "kyaru:hook",
+                let src = if is_ocr_thread {
+                    "kyaru:ocr"
+                } else {
+                    match rt.engine {
+                        Some(HookEngineKind::Agent) => "kyaru:agent",
+                        Some(HookEngineKind::Ocr) => "kyaru:ocr",
+                        Some(HookEngineKind::Websocket) => "kyaru:ws",
+                        _ => "kyaru:hook",
+                    }
                 };
                 (ready, rt.work_uid.clone(), src, save_sig)
             }
@@ -2893,6 +3146,13 @@ impl PlayController {
             source: source.to_string(),
             timestamp_ms,
         };
+        let screenshot_data_url = self.inner.capture.last_preview_png().map(|png| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            )
+        });
+        let has_screenshot = screenshot_data_url.is_some();
         {
             let mut rt_guard = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             let rt = &mut *rt_guard;
@@ -2907,10 +3167,10 @@ impl PlayController {
                 text: text.clone(),
                 source: source.to_string(),
                 timestamp_ms,
-                has_screenshot: false,
+                has_screenshot,
                 has_audio: false,
                 audio_duration_ms: 0,
-                screenshot_data_url: None,
+                screenshot_data_url,
                 audio_wav_base64: None,
             });
             rt.line_ring
@@ -3013,6 +3273,16 @@ impl PlayController {
         };
         let _ = self.inner.overlay_tx.send(snap.clone());
         snap
+    }
+
+    /// Appends interleaved PCM-16 game audio samples into the rolling audio ring buffer.
+    pub fn push_audio_pcm(&self, interleaved: &[i16], timestamp_ms: i64) {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .audio_ring
+            .push_interleaved(interleaved, timestamp_ms);
     }
 
     /// Lists up to `limit` most-recent entries from the 50-entry Line Snapshot Ring.
@@ -3172,6 +3442,20 @@ impl PlayController {
     }
 
     pub async fn shutdown(&self) {
+        if let Ok(mut cancel_guard) = self.inner.ocr_auto_cancel.lock() {
+            if let Some(flag) = cancel_guard.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        if let Ok(mut obs) = self.inner.ocr_observers.lock() {
+            for eng in OcrModelEngine::ALL {
+                obs.close_engine(eng.key());
+            }
+        }
+        self.inner
+            .ocr_ctx
+            .model_store
+            .shutdown(std::time::Duration::from_secs(2));
         let _ = self.stop_hook_session().await;
     }
 }
@@ -3498,5 +3782,242 @@ mod tests {
         assert_eq!(mined.line_id, line.line_id);
         assert_eq!(mined.expression.as_deref(), Some("届く"));
         assert!(mined.telemetry_recorded);
+    }
+
+    #[tokio::test]
+    async fn phase4_dual_ingestion_records_sqlite_telemetry_and_mineable_snapshots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "Muv-Luv Alternative",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+        let work_uid = work.work.uid.clone();
+
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+
+        // Save device-local launch profile and verify target->profile resolution
+        ctrl.save_game_profile(SaveGameProfileInput {
+            work_uid: work_uid.clone(),
+            exe_path: Some("/games/MuvLuv/MuvLuv.exe".into()),
+            working_dir: None,
+            launcher_kind: Some(super::super::profiles::GameLauncherKind::Wine),
+            wine_prefix: Some(Some("/prefixes/muvluv".into())),
+            preferred_engine: Some(HookEngineKind::Websocket),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            ctrl.resolve_profile_for_target(None, Some("MuvLuv.exe"), None)
+                .as_deref(),
+            Some(work_uid.as_str())
+        );
+        assert_eq!(
+            ctrl.resolve_profile_for_target(None, None, Some("/prefixes/muvluv"))
+                .as_deref(),
+            Some(work_uid.as_str())
+        );
+
+        // Unified OCR model store + texthook engine overview expose all expected engines
+        let models = ctrl.list_ocr_models();
+        let model_keys: Vec<&str> = models.iter().map(|m| m.engine).collect();
+        for expected in [
+            "onnxruntime",
+            "meikiocr",
+            "ppocr",
+            "mangaocr",
+            "vocr",
+            "screenai",
+        ] {
+            assert!(
+                model_keys.contains(&expected),
+                "missing OCR model engine '{expected}' in list_ocr_models"
+            );
+        }
+        let overview = ctrl.get_engines_overview(false);
+        assert!(overview
+            .packages
+            .iter()
+            .any(|p| p.id == EnginePackageId::Textractor));
+        assert!(overview
+            .packages
+            .iter()
+            .any(|p| p.id == EnginePackageId::LunaHook));
+
+        // 1) Start texthook session and feed hooked lines
+        let hook_snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: Some(work_uid.clone()),
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+
+        let hook_line_1 = "今日はいい天気だね";
+        let hook_line_2 = "屋上でお弁当を食べよう";
+        for text in [hook_line_1, hook_line_2] {
+            let ev = ctrl
+                .ingest_hook_thread_text(
+                    hook_snap.generation,
+                    "ws:dialogue",
+                    0,
+                    "WS",
+                    "",
+                    0,
+                    0,
+                    text,
+                )
+                .await
+                .unwrap();
+            assert!(ev.is_some());
+        }
+
+        // 2) Switch to OCR mode under the same work_uid, push PCM audio, and feed an OCR observation
+        let _ocr_snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: Some(work_uid.clone()),
+                engine: Some(HookEngineKind::Ocr),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: None,
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: Some("test:window:1".into()),
+                ocr_region_norm: None,
+                ocr_binarize: Some(false),
+            })
+            .await
+            .unwrap();
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        // 1 second of stereo 48kHz PCM-16 ending slightly after now_ms
+        let pcm = vec![1200i16; 48_000 * 2];
+        ctrl.push_audio_pcm(&pcm, now_ms + 500);
+
+        let ocr_line_text = "放課後に部室で待ってるよ";
+        let ocr_ev = ctrl
+            .ingest_ocr_observation(vec![OcrLine {
+                text: ocr_line_text.into(),
+                x: 80.0,
+                y: 620.0,
+                width: 600.0,
+                height: 36.0,
+                confidence: 0.98,
+            }])
+            .await
+            .unwrap()
+            .expect("OCR line emitted");
+        assert_eq!(ocr_ev.source, "kyaru:ocr");
+
+        // Verify SQLite reading_events & sessions rows recorded under work_uid with expected chars
+        let expected_chars =
+            (hook_line_1.chars().count() + hook_line_2.chars().count() + ocr_line_text.chars().count())
+                as i64;
+        let check_uid = work_uid.clone();
+        let (event_count, total_event_chars, texts, session_count, session_chars, session_sources) =
+            db.read(move |conn| {
+                let (cnt, chars): (i64, i64) = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(re.cleaned_char_count), 0)
+                     FROM reading_events re
+                     JOIN works w ON w.id = re.work_id
+                     WHERE w.uid = ?1",
+                    params![check_uid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let mut stmt = conn.prepare(
+                    "SELECT re.raw_text
+                     FROM reading_events re
+                     JOIN works w ON w.id = re.work_id
+                     WHERE w.uid = ?1
+                     ORDER BY re.id ASC",
+                )?;
+                let texts: Vec<String> = stmt
+                    .query_map(params![check_uid], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (s_cnt, s_chars): (i64, i64) = conn.query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(characters_read), 0)
+                     FROM sessions
+                     WHERE work_uid = ?1",
+                    params![check_uid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let mut s_stmt = conn.prepare(
+                    "SELECT DISTINCT source FROM sessions WHERE work_uid = ?1 ORDER BY source",
+                )?;
+                let s_srcs: Vec<String> = s_stmt
+                    .query_map(params![check_uid], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((cnt, chars, texts, s_cnt, s_chars, s_srcs))
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(event_count, 3);
+        assert_eq!(total_event_chars, expected_chars);
+        assert_eq!(
+            texts,
+            vec![
+                hook_line_1.to_string(),
+                hook_line_2.to_string(),
+                ocr_line_text.to_string(),
+            ]
+        );
+        assert!(session_count >= 1);
+        // Deferred next-event attribution credits spans closed by a subsequent line
+        // (hook_line_1 + hook_line_2 = 20 chars) while the latest OCR line remains open.
+        let closed_span_chars =
+            (hook_line_1.chars().count() + hook_line_2.chars().count()) as i64;
+        assert_eq!(session_chars, closed_span_chars);
+        assert!(!session_sources.is_empty());
+
+        // Verify LineSnapshotRing recorded mineable snapshots and audio mining succeeds
+        let snapshots = ctrl.list_line_snapshots(10);
+        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[0].line_id, ocr_ev.line_id);
+        assert!(snapshots[0].has_audio);
+
+        let mined = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(ocr_ev.line_id.clone()),
+                expression: Some("部室".into()),
+                reading: Some("ぶしつ".into()),
+                anki_note_id: None,
+                include_audio: Some(true),
+                include_screenshot: Some(true),
+            })
+            .await
+            .unwrap();
+        assert!(mined.has_audio);
+        assert!(mined.audio_wav_base64.as_deref().is_some_and(|b| !b.is_empty()));
+        assert!(mined.telemetry_recorded);
+
+        ctrl.shutdown().await;
     }
 }

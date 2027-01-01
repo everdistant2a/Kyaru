@@ -34,7 +34,9 @@ const OCR_PACKAGE_IDS = new Set<EnginePackageId>([
 function describePackageRole(id: EnginePackageId): string {
   switch (id) {
     case "luna_hook":
-      return "Textractor/LunaHook DLL injector for Windows VNs under Wine, Proton, and Windows.";
+      return "LunaHook DLL injector for Windows VNs under Wine, Proton, and Windows.";
+    case "textractor":
+      return "Textractor DLL injector fallback for Windows VNs under Wine, Proton, and Windows.";
     case "agent_scripts":
       return "Community Frida hook script repository (0xDC00/scripts) for PC VNs and emulators.";
     case "frida_native":

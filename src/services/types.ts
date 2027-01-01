@@ -1098,6 +1098,12 @@ export interface AppServices {
   autoPickPlayHookThread(lines: OcrLine[]): Promise<ThreadPickResult | null>;
   ingestPlayOcrObservation(lines: OcrLine[]): Promise<PlayLineEvent | null>;
   getPlayOcrOverview(): Promise<OcrOverviewSnapshot>;
+  listPlayOcrModels(): Promise<OcrModelStatus[]>;
+  getPlayOcrModelStatus(engine: OcrModelEngineId): Promise<OcrModelStatus>;
+  startPlayOcrModelDownload(engine: OcrModelEngineId): Promise<OcrModelStatus>;
+  pausePlayOcrModelDownload(engine: OcrModelEngineId): Promise<OcrModelStatus>;
+  cancelPlayOcrModelDownload(engine: OcrModelEngineId): Promise<OcrModelStatus>;
+  deletePlayOcrModel(engine: OcrModelEngineId): Promise<OcrModelStatus>;
   savePlayOcrSettings(settings: OcrSettings): Promise<OcrOverviewSnapshot>;
   setPlaySourceCrop(
     sourceKey: string,
@@ -1132,6 +1138,9 @@ export interface AppServices {
   subscribePlayOverlay?(cb: (snap: OverlayStateSnapshot) => void): () => void;
   subscribePlayEngineProgress?(
     cb: (ev: EngineDownloadProgressEvent) => void,
+  ): () => void;
+  subscribePlayOcrModelProgress?(
+    cb: (status: OcrModelStatus) => void,
   ): () => void;
   subscribePlayLaunchLogs?(
     cb: (ev: GameLaunchLogEvent) => void,
@@ -4011,6 +4020,7 @@ export type GameLauncherKind =
 
 export type EnginePackageId =
   | "luna_hook"
+  | "textractor"
   | "frida_native"
   | "frida_wine"
   | "agent_scripts"
@@ -4108,6 +4118,7 @@ export interface HookTargetInfo {
   reason: string | null;
   agent: MatchedAgentScript | null;
   via: HookVia | null;
+  matchedWorkUid?: string | null;
 }
 
 export interface HookProcessChoice {
@@ -4154,8 +4165,40 @@ export type OcrEngineId =
   | "google_lens"
   | "paddle_ocr"
   | "meiki_ocr"
+  | "manga_ocr"
   | "vocr6"
-  | "one_ocr";
+  | "screen_ai"
+  | "one_ocr"
+  | "live_text";
+
+export type OcrModelEngineId =
+  | "onnxruntime"
+  | "meikiocr"
+  | "ppocr"
+  | "mangaocr"
+  | "vocr"
+  | "screenai";
+
+export type OcrModelState =
+  | "absent"
+  | "downloading"
+  | "paused"
+  | "failed"
+  | "verifying"
+  | "ready";
+
+export interface OcrModelStatus {
+  engine: OcrModelEngineId | string;
+  name: string;
+  state: OcrModelState | string;
+  source: string | null;
+  file: string | null;
+  receivedBytes: number | null;
+  totalBytes: number | null;
+  overallReceived: number;
+  overallTotal: number;
+  message: string | null;
+}
 
 export interface OcrEngineInfo {
   id: OcrEngineId;

@@ -1018,6 +1018,20 @@ pub fn run() {
                     }
                 }
             });
+            let play_ocr_model_events = app.handle().clone();
+            let mut play_ocr_model_rx = play.subscribe_ocr_model_progress();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_ocr_model_rx.recv().await {
+                        Ok(status) => {
+                            let _ = play_ocr_model_events
+                                .emit("kyaru://play-ocr-model-progress", &status);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
             let play_launch_log_events = app.handle().clone();
             let mut play_launch_log_rx = play.subscribe_launch_logs();
             tauri::async_runtime::spawn(async move {
@@ -1336,6 +1350,12 @@ pub fn run() {
             commands::get_play_texthooker_settings_cmd,
             commands::save_play_texthooker_settings_cmd,
             commands::get_play_ocr_overview_cmd,
+            commands::list_play_ocr_models_cmd,
+            commands::get_play_ocr_model_status_cmd,
+            commands::start_play_ocr_model_download_cmd,
+            commands::pause_play_ocr_model_download_cmd,
+            commands::cancel_play_ocr_model_download_cmd,
+            commands::delete_play_ocr_model_cmd,
             commands::save_play_ocr_settings_cmd,
             commands::set_play_source_crop_cmd,
             commands::scan_play_ocr_cmd,

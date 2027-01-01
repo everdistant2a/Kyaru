@@ -3857,6 +3857,53 @@ pub async fn get_play_ocr_overview_cmd(
 }
 
 #[tauri::command]
+pub async fn list_play_ocr_models_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<Vec<crate::play::OcrModelStatus>, DbError> {
+    Ok(play.list_ocr_models())
+}
+
+#[tauri::command]
+pub async fn get_play_ocr_model_status_cmd(
+    play: State<'_, crate::play::PlayController>,
+    engine: String,
+) -> Result<crate::play::OcrModelStatus, DbError> {
+    play.get_ocr_model_status(&engine)
+}
+
+#[tauri::command]
+pub async fn start_play_ocr_model_download_cmd(
+    play: State<'_, crate::play::PlayController>,
+    engine: String,
+) -> Result<crate::play::OcrModelStatus, DbError> {
+    play.start_ocr_model_download(&engine)
+}
+
+#[tauri::command]
+pub async fn pause_play_ocr_model_download_cmd(
+    play: State<'_, crate::play::PlayController>,
+    engine: String,
+) -> Result<crate::play::OcrModelStatus, DbError> {
+    play.pause_ocr_model_download(&engine)
+}
+
+#[tauri::command]
+pub async fn cancel_play_ocr_model_download_cmd(
+    play: State<'_, crate::play::PlayController>,
+    engine: String,
+) -> Result<crate::play::OcrModelStatus, DbError> {
+    play.cancel_ocr_model_download(&engine)
+}
+
+#[tauri::command]
+pub async fn delete_play_ocr_model_cmd(
+    play: State<'_, crate::play::PlayController>,
+    engine: String,
+) -> Result<crate::play::OcrModelStatus, DbError> {
+    play.delete_ocr_model(&engine)
+}
+
+#[tauri::command]
 pub async fn save_play_ocr_settings_cmd(
     play: State<'_, crate::play::PlayController>,
     settings: crate::play::OcrSettings,

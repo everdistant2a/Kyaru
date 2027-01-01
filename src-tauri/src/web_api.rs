@@ -1074,6 +1074,26 @@ pub fn build_router_with_connect(
                 get(get_play_ocr_overview_handler),
             )
             .route(
+                "/api/v1/play/ocr/models",
+                get(list_play_ocr_models_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/models/{engine}",
+                get(get_play_ocr_model_status_handler).delete(delete_play_ocr_model_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/models/{engine}/start",
+                post(start_play_ocr_model_download_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/models/{engine}/pause",
+                post(pause_play_ocr_model_download_handler),
+            )
+            .route(
+                "/api/v1/play/ocr/models/{engine}/cancel",
+                post(cancel_play_ocr_model_download_handler),
+            )
+            .route(
                 "/api/v1/play/ocr/settings",
                 put(save_play_ocr_settings_handler),
             )
@@ -5386,9 +5406,11 @@ struct OcrLinesBody {
 fn parse_engine_package_id(raw: &str) -> Result<crate::play::EnginePackageId, ApiError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "luna_hook" => Ok(crate::play::EnginePackageId::LunaHook),
+        "textractor" => Ok(crate::play::EnginePackageId::Textractor),
         "frida_native" => Ok(crate::play::EnginePackageId::FridaNative),
         "frida_wine" => Ok(crate::play::EnginePackageId::FridaWine),
         "agent_scripts" => Ok(crate::play::EnginePackageId::AgentScripts),
+        "ocr_paddle" => Ok(crate::play::EnginePackageId::OcrPaddle),
         "ocr_vocr6" => Ok(crate::play::EnginePackageId::OcrVocr6),
         "ocr_meiki" => Ok(crate::play::EnginePackageId::OcrMeiki),
         _ => Err(ApiError(DbError::Validation(format!(
@@ -5979,6 +6001,114 @@ async fn get_play_ocr_overview_handler(State(state): State<AppState>) -> Respons
             .into_response();
     }
     (StatusCode::OK, Json(state.play.get_ocr_overview())).into_response()
+}
+
+async fn list_play_ocr_models_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Listing local OCR models is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.list_ocr_models())).into_response()
+}
+
+async fn get_play_ocr_model_status_handler(
+    State(state): State<AppState>,
+    Path(engine): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Inspecting local OCR models is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.get_ocr_model_status(&engine) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn start_play_ocr_model_download_handler(
+    State(state): State<AppState>,
+    Path(engine): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Downloading local OCR models is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.start_ocr_model_download(&engine) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn pause_play_ocr_model_download_handler(
+    State(state): State<AppState>,
+    Path(engine): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Pausing local OCR model downloads is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.pause_ocr_model_download(&engine) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn cancel_play_ocr_model_download_handler(
+    State(state): State<AppState>,
+    Path(engine): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Cancelling local OCR model downloads is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.cancel_ocr_model_download(&engine) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn delete_play_ocr_model_handler(
+    State(state): State<AppState>,
+    Path(engine): Path<String>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Deleting local OCR models is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.delete_ocr_model(&engine) {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
 }
 
 async fn save_play_ocr_settings_handler(
@@ -10618,6 +10748,7 @@ mod tests {
         );
 
         let cases = [
+            // Raw desktop screen capture
             ("GET", "/api/v1/play/capture-sources", ""),
             ("GET", "/api/v1/play/capture/status", ""),
             ("POST", "/api/v1/play/capture/permission", ""),
@@ -10633,6 +10764,41 @@ mod tests {
                 "/api/v1/play/capture/thumb/wayland%3Awindow%3A1%3A2",
                 "",
             ),
+            // Host process listing & hook injection
+            ("GET", "/api/v1/play/processes", ""),
+            ("GET", "/api/v1/play/texthook/processes", ""),
+            (
+                "POST",
+                "/api/v1/play/texthook/targets",
+                r#"{"sourceIds":["wayland:window:1:2"]}"#,
+            ),
+            (
+                "POST",
+                "/api/v1/play/session/start",
+                r#"{"engine":"luna","pid":1234}"#,
+            ),
+            ("POST", "/api/v1/play/session/hcode", r#"{"code":"HB0@1234"}"#),
+            (
+                "POST",
+                "/api/v1/play/texthook/start-from-source",
+                r#"{"sourceId":"wayland:window:1:2"}"#,
+            ),
+            // Local profile paths
+            (
+                "PUT",
+                "/api/v1/play/profiles/work-1",
+                r#"{"workUid":"work-1","exePath":"/games/test.exe"}"#,
+            ),
+            ("DELETE", "/api/v1/play/profiles/work-1", ""),
+            // OCR model & hook engine downloads
+            ("GET", "/api/v1/play/ocr/models", ""),
+            ("GET", "/api/v1/play/ocr/models/meikiocr", ""),
+            ("POST", "/api/v1/play/ocr/models/meikiocr/start", ""),
+            ("POST", "/api/v1/play/ocr/models/meikiocr/pause", ""),
+            ("POST", "/api/v1/play/ocr/models/meikiocr/cancel", ""),
+            ("DELETE", "/api/v1/play/ocr/models/meikiocr", ""),
+            ("POST", "/api/v1/play/engines/textractor/install", ""),
+            ("DELETE", "/api/v1/play/engines/textractor", ""),
         ];
 
         for (method, uri, body) in cases {
@@ -10653,6 +10819,32 @@ mod tests {
                 resp.status(),
                 StatusCode::FORBIDDEN,
                 "expected 403 FORBIDDEN for {method} {uri} when allow_lan = true"
+            );
+        }
+
+        // Authorized Kyaru Connect Remote Play routes remain accessible over LAN
+        for uri in [
+            "/api/v1/play/remote/catalog",
+            "/api/v1/play/remote/status",
+            "/api/v1/play/shelf",
+        ] {
+            let resp = lan_app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(uri)
+                        .header("host", "192.168.1.20:3031")
+                        .header("x-kyaru-api", "1")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "expected 200 OK for remote play route {uri} when allow_lan = true"
             );
         }
     }

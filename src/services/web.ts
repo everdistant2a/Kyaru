@@ -1931,6 +1931,35 @@ export function createWebServices(baseUrl = ""): AppServices {
     getPlayOcrOverview() {
       return requestJson(api("/play/ocr/overview"));
     },
+    listPlayOcrModels() {
+      return requestJson(api("/play/ocr/models"));
+    },
+    getPlayOcrModelStatus(engine) {
+      return requestJson(api(`/play/ocr/models/${encodeURIComponent(engine)}`));
+    },
+    startPlayOcrModelDownload(engine) {
+      return requestJson(
+        api(`/play/ocr/models/${encodeURIComponent(engine)}/start`),
+        { method: "POST" },
+      );
+    },
+    pausePlayOcrModelDownload(engine) {
+      return requestJson(
+        api(`/play/ocr/models/${encodeURIComponent(engine)}/pause`),
+        { method: "POST" },
+      );
+    },
+    cancelPlayOcrModelDownload(engine) {
+      return requestJson(
+        api(`/play/ocr/models/${encodeURIComponent(engine)}/cancel`),
+        { method: "POST" },
+      );
+    },
+    deletePlayOcrModel(engine) {
+      return requestJson(api(`/play/ocr/models/${encodeURIComponent(engine)}`), {
+        method: "DELETE",
+      });
+    },
     savePlayOcrSettings(settings) {
       return requestJson(api("/play/ocr/settings"), {
         method: "PUT",

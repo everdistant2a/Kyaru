@@ -89,6 +89,7 @@ describe("PlayView", () => {
         ),
       ).toBeTruthy();
       expect(within(dialog).getByText("LunaHook")).toBeTruthy();
+      expect(within(dialog).getByText("Textractor")).toBeTruthy();
       expect(
         within(dialog).getByText("Agent Scripts (0xDC00/scripts)"),
       ).toBeTruthy();
@@ -99,7 +100,7 @@ describe("PlayView", () => {
         within(dialog).getByText("Frida (Wine/Proton Agent Runtime)"),
       ).toBeTruthy();
       expect(within(dialog).getByText("kimochi-hookd-x64.exe")).toBeTruthy();
-      expect(within(dialog).getByText("GPL-3.0")).toBeTruthy();
+      expect(within(dialog).getAllByText("GPL-3.0").length).toBe(2);
       expect(within(dialog).getByText("MIT")).toBeTruthy();
       expect(
         within(dialog).getAllByText("wxWindows Library Licence 3.1").length,

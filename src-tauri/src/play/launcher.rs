@@ -185,6 +185,16 @@ impl ActiveLaunchTracker {
             .map(|g| g.keys().cloned().collect())
             .unwrap_or_default()
     }
+
+    pub fn find_work_uid_by_pid(&self, pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        self.active
+            .lock()
+            .ok()
+            .and_then(|g| g.values().find(|rec| rec.pid == pid).map(|r| r.work_uid.clone()))
+    }
 }
 
 pub fn split_args(raw: &str) -> Vec<String> {

@@ -1387,6 +1387,24 @@ export function createDesktopServices(): AppServices {
     getPlayOcrOverview() {
       return invoke("get_play_ocr_overview_cmd");
     },
+    listPlayOcrModels() {
+      return invoke("list_play_ocr_models_cmd");
+    },
+    getPlayOcrModelStatus(engine) {
+      return invoke("get_play_ocr_model_status_cmd", { engine });
+    },
+    startPlayOcrModelDownload(engine) {
+      return invoke("start_play_ocr_model_download_cmd", { engine });
+    },
+    pausePlayOcrModelDownload(engine) {
+      return invoke("pause_play_ocr_model_download_cmd", { engine });
+    },
+    cancelPlayOcrModelDownload(engine) {
+      return invoke("cancel_play_ocr_model_download_cmd", { engine });
+    },
+    deletePlayOcrModel(engine) {
+      return invoke("delete_play_ocr_model_cmd", { engine });
+    },
     savePlayOcrSettings(settings) {
       return invoke("save_play_ocr_settings_cmd", { settings });
     },
@@ -1684,6 +1702,23 @@ export function createDesktopServices(): AppServices {
       let unlisten: (() => void) | null = null;
       void listen<import("./types").EngineDownloadProgressEvent>(
         "kyaru://play-engine-progress",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayOcrModelProgress(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").OcrModelStatus>(
+        "kyaru://play-ocr-model-progress",
         (event) => {
           if (active) cb(event.payload);
         },
