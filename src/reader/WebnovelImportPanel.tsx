@@ -77,6 +77,9 @@ export function WebnovelImportPanel({
         if (activeJobIdRef.current && ev.jobId !== activeJobIdRef.current) {
           return;
         }
+        if (!activeJobIdRef.current && ev.jobId === "check-updates") {
+          return;
+        }
         setProgress(ev);
       })
       .then((fn) => {
@@ -249,7 +252,7 @@ export function WebnovelImportPanel({
       </form>
 
       {/* Site Verification Notice */}
-      {progress?.stage === "awaiting_verification" && downloading && (
+      {progress?.stage === "awaiting_verification" && (downloading || inspecting) && (
         <div
           role="status"
           className="flex items-start gap-2.5 rounded-xl bg-[var(--m3-surface-high)] px-3.5 py-3 text-xs text-[var(--m3-on-surface)]"
@@ -259,7 +262,7 @@ export function WebnovelImportPanel({
             <p className="font-semibold">Site verification required</p>
             <p className="text-[var(--m3-on-surface-variant)]">
               {progress.message ||
-                "Complete the check in the “Kyaru — Site Verification” window to continue downloading."}
+                "Complete the check in the “Kyaru — Site Verification” window to continue."}
             </p>
           </div>
         </div>

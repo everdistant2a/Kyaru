@@ -156,6 +156,7 @@ pub struct WebnovelController {
     epub_cache: EpubCache,
     progress_tx: broadcast::Sender<WebnovelProgressEvent>,
     cancel_flags: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    cached_webview: Arc<Mutex<Option<WebviewFetchSession>>>,
     #[cfg(desktop)]
     app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
 }
@@ -179,8 +180,34 @@ impl WebnovelController {
             epub_cache,
             progress_tx,
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
+            cached_webview: Arc::new(Mutex::new(None)),
             #[cfg(desktop)]
             app_handle: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn take_cached_webview(&self, provider: WebnovelProvider) -> Option<WebviewFetchSession> {
+        let mut guard = self.cached_webview.lock().ok()?;
+        let matches_provider = guard
+            .as_ref()
+            .map(|s| !s.is_closed() && s.provider() == provider)
+            .unwrap_or(false);
+        if matches_provider {
+            guard.take()
+        } else {
+            None
+        }
+    }
+
+    fn store_cached_webview(&self, session: Option<WebviewFetchSession>) {
+        let Some(s) = session else {
+            return;
+        };
+        if s.is_closed() {
+            return;
+        }
+        if let Ok(mut guard) = self.cached_webview.lock() {
+            *guard = Some(s);
         }
     }
 
@@ -295,6 +322,60 @@ impl WebnovelController {
         }
     }
 
+    fn emit_awaiting_verification(&self, job_id: Option<&str>) {
+        if let Some(jid) = job_id {
+            self.emit_progress(WebnovelProgressEvent {
+                job_id: jid.to_string(),
+                stage: "awaiting_verification".to_string(),
+                current: 0,
+                total: 0,
+                chapter_title: None,
+                message: Some(
+                    "Complete the site check in the verification window to continue.".to_string(),
+                ),
+                work_uid: None,
+                unit_uid: None,
+            });
+        }
+    }
+
+    async fn fetch_via_verified_webview(
+        &self,
+        session: &WebviewFetchSession,
+        url: &str,
+        job_id: Option<&str>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<String, DbError> {
+        let html = session
+            .fetch_text(url, cancel)
+            .await
+            .map_err(DbError::Validation)?;
+        if !is_cloudflare_challenge(200, &html) {
+            return Ok(html);
+        }
+
+        // The verified session hit another Cloudflare challenge; ask the user to re-verify
+        // inside the same window instead of feeding interstitial HTML to the parser.
+        session.mark_challenge_detected();
+        self.emit_awaiting_verification(job_id);
+        session
+            .wait_until_ready(cancel)
+            .await
+            .map_err(DbError::Validation)?;
+
+        let retry_html = session
+            .fetch_text(url, cancel)
+            .await
+            .map_err(DbError::Validation)?;
+        if is_cloudflare_challenge(200, &retry_html) {
+            return Err(DbError::Validation(
+                "Cloudflare verification is still blocking this page. Please complete the check in the verification window and try again."
+                    .to_string(),
+            ));
+        }
+        Ok(retry_html)
+    }
+
     /// Fetches an HTML page using direct DNS-pinned HTTP first, falling back seamlessly
     /// to an authenticated desktop WebView session if Cloudflare blocks the request.
     async fn fetch_html_with_fallback(
@@ -311,10 +392,9 @@ impl WebnovelController {
 
         // Reuse an already-verified WebView session if one is active for this job.
         if let Some(session) = webview.as_ref() {
-            return session
-                .fetch_text(url, cancel)
-                .await
-                .map_err(DbError::Validation);
+            return self
+                .fetch_via_verified_webview(session, url, job_id, cancel)
+                .await;
         }
 
         let headers = self.build_request_headers(provider);
@@ -338,10 +418,9 @@ impl WebnovelController {
                             .open_webview_session(provider, url, job_id, cancel)
                             .await
                             .map_err(DbError::Validation)?;
-                        let html = session
-                            .fetch_text(url, cancel)
-                            .await
-                            .map_err(DbError::Validation)?;
+                        let html = self
+                            .fetch_via_verified_webview(&session, url, job_id, cancel)
+                            .await?;
                         *webview = Some(session);
                         return Ok(html);
                     }
@@ -356,10 +435,9 @@ impl WebnovelController {
                             .open_webview_session(provider, url, job_id, cancel)
                             .await
                             .map_err(DbError::Validation)?;
-                        let html = session
-                            .fetch_text(url, cancel)
-                            .await
-                            .map_err(DbError::Validation)?;
+                        let html = self
+                            .fetch_via_verified_webview(&session, url, job_id, cancel)
+                            .await?;
                         *webview = Some(session);
                         return Ok(html);
                     }
@@ -672,9 +750,17 @@ impl WebnovelController {
     pub async fn inspect_url(&self, raw_url: &str) -> Result<WebnovelInspectResult, DbError> {
         let parsed = parse_webnovel_url(raw_url).map_err(DbError::Validation)?;
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut webview: Option<WebviewFetchSession> = None;
+        let mut webview = self.take_cached_webview(parsed.provider);
 
-        let toc = self.fetch_toc(&parsed, &mut webview, None, &cancel).await?;
+        let toc_res = self
+            .fetch_toc(&parsed, &mut webview, Some("inspect"), &cancel)
+            .await;
+        if toc_res.is_ok() {
+            self.store_cached_webview(webview);
+        } else {
+            drop(webview);
+        }
+        let toc = toc_res?;
         let matched = self.find_matching_work(&parsed, &toc.title).await?;
         let (matched_work_uid, matched_work_title, existing_chapter_count, existing_include_notes) =
             match matched {
@@ -745,7 +831,7 @@ impl WebnovelController {
     ) -> Result<WebnovelDownloadResult, DbError> {
         let parsed = parse_webnovel_url(&req.url).map_err(DbError::Validation)?;
         let cache_dir = self.novel_cache_dir(parsed.provider, &parsed.novel_id)?;
-        let mut webview: Option<WebviewFetchSession> = None;
+        let mut webview = self.take_cached_webview(parsed.provider);
 
         self.emit_progress(WebnovelProgressEvent {
             job_id: job_id.to_string(),
@@ -1286,8 +1372,16 @@ impl WebnovelController {
 
         let parsed = parse_webnovel_url(&url).map_err(DbError::Validation)?;
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut webview: Option<WebviewFetchSession> = None;
-        let toc = self.fetch_toc(&parsed, &mut webview, None, &cancel).await?;
+        let mut webview = self.take_cached_webview(parsed.provider);
+        let toc_res = self
+            .fetch_toc(&parsed, &mut webview, Some("check-updates"), &cancel)
+            .await;
+        if toc_res.is_ok() {
+            self.store_cached_webview(webview);
+        } else {
+            drop(webview);
+        }
+        let toc = toc_res?;
         let remote_chapters = toc.chapters.len() as u32;
         let new_chapters_count = remote_chapters.saturating_sub(local_chapters);
         let latest_chapter_title = toc.chapters.last().map(|c| c.title.clone());

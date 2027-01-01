@@ -230,14 +230,32 @@ pub fn is_allowed_webview_host(host: &str) -> bool {
             | "www.syosetu.org"
             | "ncode.syosetu.com"
             | "novel18.syosetu.com"
+            | "cloudflare.com"
             | "challenges.cloudflare.com"
     ) || lower.ends_with(".syosetu.org")
+        || lower.ends_with(".cloudflare.com")
+}
+
+/// Strict URL allowlist for the desktop site-verification WebView navigation hook.
+/// Permits `about:`, `blob:`, and `data:` internal transitions used by Cloudflare Turnstile
+/// widgets while restricting `http`/`https` navigations to `is_allowed_webview_host`.
+pub fn is_allowed_webview_url(url: &Url) -> bool {
+    match url.scheme() {
+        "about" | "blob" | "data" => true,
+        "http" | "https" => url
+            .host_str()
+            .map(is_allowed_webview_host)
+            .unwrap_or(false),
+        _ => false,
+    }
 }
 
 /// Detects Cloudflare Turnstile / JS challenge interstitial pages.
 pub fn is_cloudflare_challenge(status: u16, body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     let has_cf_marker = lower.contains("just a moment...")
+        || body.contains("しばらくお待ちください")
+        || body.contains("しばらくお待ち下さい")
         || lower.contains("cf-browser-verification")
         || lower.contains("/cdn-cgi/challenge-platform")
         || lower.contains("_cf_chl_opt")
@@ -835,12 +853,40 @@ mod tests {
             403,
             "<html><title>Just a moment...</title></html>"
         ));
+        assert!(is_cloudflare_challenge(
+            200,
+            "<html><title>しばらくお待ちください...</title></html>"
+        ));
         assert!(!is_cloudflare_challenge(
             200,
             "<html><div id=\"honbun\">本文</div></html>"
         ));
         assert!(is_allowed_webview_host("syosetu.org"));
         assert!(is_allowed_webview_host("challenges.cloudflare.com"));
+        assert!(is_allowed_webview_host("turnstile.cloudflare.com"));
         assert!(!is_allowed_webview_host("evil.example.com"));
+
+        assert!(is_allowed_webview_url(&Url::parse("about:blank").unwrap()));
+        assert!(is_allowed_webview_url(
+            &Url::parse("blob:https://syosetu.org/1234").unwrap()
+        ));
+        assert!(is_allowed_webview_url(
+            &Url::parse("data:text/html,ok").unwrap()
+        ));
+        assert!(is_allowed_webview_url(
+            &Url::parse("https://syosetu.org/novel/432227/").unwrap()
+        ));
+        assert!(is_allowed_webview_url(
+            &Url::parse("https://challenges.cloudflare.com/turnstile/v0/api.js").unwrap()
+        ));
+        assert!(!is_allowed_webview_url(
+            &Url::parse("https://evil.example.com/").unwrap()
+        ));
+        assert!(!is_allowed_webview_url(
+            &Url::parse("javascript:alert(1)").unwrap()
+        ));
+        assert!(!is_allowed_webview_url(
+            &Url::parse("file:///etc/passwd").unwrap()
+        ));
     }
 }

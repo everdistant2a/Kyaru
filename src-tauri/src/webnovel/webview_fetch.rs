@@ -23,11 +23,12 @@ mod desktop_impl {
     use tower_http::cors::CorsLayer;
     use uuid::Uuid;
 
-    use crate::webnovel::providers::{is_allowed_webview_host, WebnovelProvider};
+    use crate::webnovel::providers::{is_allowed_webview_url, WebnovelProvider};
 
     const BRIDGE_TOKEN_HEADER: &str = "x-kyaru-bridge-token";
     const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(180);
     const SINGLE_FETCH_TIMEOUT: Duration = Duration::from_secs(45);
+    const CSP_BRIDGE_GRACE_PERIOD: Duration = Duration::from_secs(12);
 
     type PendingFetchMap = HashMap<String, oneshot::Sender<Result<String, String>>>;
 
@@ -143,10 +144,12 @@ mod desktop_impl {
         StatusCode::OK
     }
 
-    /// A live, single-use desktop WebView session bound to an ephemeral authenticated
-    /// loopback bridge. Lets the user clear Cloudflare Turnstile once and reuses the
-    /// verified browser session to fetch subsequent pages on the same origin.
+    /// A live desktop WebView session bound to an ephemeral authenticated loopback bridge.
+    /// Lets the user clear Cloudflare Turnstile once and reuses the verified browser session
+    /// across inspect -> download and subsequent chapter fetches on the same origin.
     pub struct WebviewFetchSession {
+        provider: WebnovelProvider,
+        start_url: tauri::Url,
         state: BridgeState,
         window: tauri::WebviewWindow,
         shutdown_tx: Option<oneshot::Sender<()>>,
@@ -154,6 +157,41 @@ mod desktop_impl {
     }
 
     impl WebviewFetchSession {
+        pub fn provider(&self) -> WebnovelProvider {
+            self.provider
+        }
+
+        pub fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::SeqCst)
+        }
+
+        pub fn mark_challenge_detected(&self) {
+            self.state.ready.store(false, Ordering::SeqCst);
+        }
+
+        /// Reads cookies stored in the WebView for the given URL so callers can reuse
+        /// session cookies (including `cf_clearance`) when falling back to direct HTTP.
+        pub fn extract_cookie_header(&self, url: &str) -> Option<String> {
+            let parsed = tauri::Url::parse(url).ok()?;
+            let cookies = self.window.cookies_for_url(parsed).ok()?;
+            if cookies.is_empty() {
+                return None;
+            }
+            let pairs: Vec<String> = cookies
+                .into_iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect();
+            Some(pairs.join("; "))
+        }
+
+        fn has_cf_clearance_cookie(&self) -> bool {
+            self.window
+                .cookies_for_url(self.start_url.clone())
+                .ok()
+                .map(|cookies| cookies.iter().any(|c| c.name() == "cf_clearance"))
+                .unwrap_or(false)
+        }
+
         pub async fn open(
             app_handle: &tauri::AppHandle,
             provider: WebnovelProvider,
@@ -162,10 +200,8 @@ mod desktop_impl {
         ) -> Result<Self, String> {
             let parsed_url = tauri::Url::parse(start_url)
                 .map_err(|e| format!("Invalid verification URL: {e}"))?;
-            let host = parsed_url
-                .host_str()
-                .ok_or_else(|| "Verification URL is missing a host".to_string())?;
-            if !is_allowed_webview_host(host) {
+            if !is_allowed_webview_url(&parsed_url) {
+                let host = parsed_url.host_str().unwrap_or("<none>");
                 return Err(format!("Blocked verification host: {host}"));
             }
 
@@ -215,38 +251,84 @@ mod desktop_impl {
                 let _ = server.await;
             });
 
+            // Only apply the R18 cookie after Cloudflare verification completes and only
+            // when not already set, so we never mutate cookies mid-challenge.
             let r18_cookie_js = match provider.r18_cookie_header() {
-                Some(cookie_kv) => format!(
-                    "try {{ document.cookie = {cookie_kv:?} + '; path=/; max-age=86400; SameSite=Lax'; }} catch (_) {{}}"
-                ),
+                Some(cookie_kv) => {
+                    let cookie_key = cookie_kv.split('=').next().unwrap_or(cookie_kv);
+                    format!(
+                        "try {{ if (!document.cookie.includes({cookie_key:?} + '=')) {{ document.cookie = {cookie_kv:?} + '; path=/; max-age=86400; SameSite=Lax'; }} }} catch (_) {{}}"
+                    )
+                }
                 None => String::new(),
             };
 
             let bridge_base = format!("http://127.0.0.1:{port}");
             let init_script = format!(
                 r#"(function() {{
+  // Guard before touching any window property so Turnstile iframes and foreign origins
+  // are completely untouched during Cloudflare verification.
+  if (window.top !== window.self) return;
+  const ORIGIN = {expected_origin:?};
+  if (window.location.origin !== ORIGIN) return;
   if (window.__kyaruWebnovelBridgeStarted) return;
   window.__kyaruWebnovelBridgeStarted = true;
-  const ORIGIN = {expected_origin:?};
   const BRIDGE = {bridge_base:?};
   const TOKEN = {token:?};
-  if (window.location.origin !== ORIGIN) return;
-  {r18_cookie_js}
+  let r18Applied = false;
+  let loggedBridgeFailure = false;
+
+  function applyDeferredCookies() {{
+    if (r18Applied) return;
+    r18Applied = true;
+    {r18_cookie_js}
+  }}
 
   function isChallengePage() {{
     const t = (document.title || '').toLowerCase();
-    if (t.includes('just a moment') || t.includes('attention required')) return true;
-    if (document.querySelector('#challenge-running, #cf-please-wait, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return true;
+    if (
+      t.includes('just a moment') ||
+      t.includes('attention required') ||
+      (document.title || '').includes('しばらくお待ちください') ||
+      (document.title || '').includes('しばらくお待ち下さい')
+    ) {{
+      return true;
+    }}
+    if (
+      document.querySelector(
+        '#challenge-running, #cf-please-wait, #challenge-form, #challenge-stage, .cf-error-details'
+      )
+    ) {{
+      return true;
+    }}
+    // Only treat Turnstile widgets as active interstitials when the page itself has
+    // very little content; resolved pages may retain hidden Turnstile iframes.
+    if (document.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) {{
+      const textLen = ((document.body && document.body.innerText) || '').trim().length;
+      if (textLen < 800) return true;
+    }}
     return false;
+  }}
+
+  function logBridgeError(err) {{
+    if (!loggedBridgeFailure) {{
+      loggedBridgeFailure = true;
+      try {{
+        console.warn('[kyaru-webnovel-bridge] Local bridge request failed:', err);
+      }} catch (_) {{}}
+    }}
   }}
 
   async function postReady() {{
     try {{
-      await fetch(BRIDGE + '/ready', {{
+      const res = await fetch(BRIDGE + '/ready', {{
         method: 'POST',
         headers: {{ 'x-kyaru-bridge-token': TOKEN }},
       }});
-    }} catch (_) {{}}
+      if (!res.ok) logBridgeError('HTTP ' + res.status);
+    }} catch (err) {{
+      logBridgeError(err);
+    }}
   }}
 
   async function pollLoop() {{
@@ -255,6 +337,7 @@ mod desktop_impl {
         await new Promise((r) => setTimeout(r, 600));
         continue;
       }}
+      applyDeferredCookies();
       await postReady();
       try {{
         const res = await fetch(BRIDGE + '/next', {{
@@ -262,6 +345,7 @@ mod desktop_impl {
           headers: {{ 'x-kyaru-bridge-token': TOKEN }},
         }});
         if (!res.ok) {{
+          logBridgeError('GET /next HTTP ' + res.status);
           await new Promise((r) => setTimeout(r, 500));
           continue;
         }}
@@ -293,7 +377,8 @@ mod desktop_impl {
             body: JSON.stringify({{ id: job.id, ok: false, status: 0, error: String(err) }}),
           }});
         }}
-      }} catch (_) {{
+      }} catch (err) {{
+        logBridgeError(err);
         await new Promise((r) => setTimeout(r, 500));
       }}
     }}
@@ -311,63 +396,84 @@ mod desktop_impl {
             let window = tauri::WebviewWindowBuilder::new(
                 app_handle,
                 &label,
-                tauri::WebviewUrl::External(parsed_url),
+                tauri::WebviewUrl::External(parsed_url.clone()),
             )
             // Hyprland-safe title: starts with "Kyaru", never "Library" or "dialog".
             .title("Kyaru — Site Verification")
             .inner_size(960.0, 720.0)
             .resizable(true)
             .initialization_script(&init_script)
-            .on_navigation(|nav_url| {
-                nav_url
-                    .host_str()
-                    .map(is_allowed_webview_host)
-                    .unwrap_or(false)
-            })
+            .on_navigation(|nav_url| is_allowed_webview_url(nav_url))
             .build()
             .map_err(|e| format!("Could not open site verification window: {e}"))?;
 
             let closed = Arc::new(AtomicBool::new(false));
             let closed_for_event = Arc::clone(&closed);
             window.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
+                ) {
                     closed_for_event.store(true, Ordering::SeqCst);
                 }
             });
 
             let session = Self {
+                provider,
+                start_url: parsed_url,
                 state,
                 window,
                 shutdown_tx: Some(shutdown_tx),
                 closed,
             };
 
-            // Wait for Cloudflare challenge to clear (user interaction if Turnstile appears)
+            session.wait_until_ready(cancel).await?;
+            Ok(session)
+        }
+
+        /// Waits until the WebView reports that Cloudflare verification has cleared.
+        /// If `cf_clearance` is set in the WebView cookie store but `/ready` never arrives
+        /// within the grace period, reports a clear CSP/bridge error instead of stalling
+        /// for the full 180 seconds.
+        pub async fn wait_until_ready(&self, cancel: &Arc<AtomicBool>) -> Result<(), String> {
             let deadline = tokio::time::Instant::now() + VERIFICATION_TIMEOUT;
-            while !session.state.ready.load(Ordering::SeqCst) {
+            let mut clearance_seen_at: Option<tokio::time::Instant> = None;
+
+            while !self.state.ready.load(Ordering::SeqCst) {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("Download cancelled.".to_string());
                 }
-                if session.closed.load(Ordering::SeqCst) {
+                if self.closed.load(Ordering::SeqCst) {
                     return Err(
                         "Site verification window was closed before verification completed."
                             .to_string(),
                     );
                 }
-                if tokio::time::Instant::now() >= deadline {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
                     return Err(
-                        "Timed out waiting for site verification to complete. Please try again."
+                        "Timed out waiting for site verification to complete. On Linux, WebKitGTK may be blocked by Cloudflare Turnstile for this site."
                             .to_string(),
                     );
                 }
+                if self.has_cf_clearance_cookie() {
+                    let seen = *clearance_seen_at.get_or_insert(now);
+                    if now.duration_since(seen) >= CSP_BRIDGE_GRACE_PERIOD {
+                        return Err(
+                            "Cloudflare verification completed in the browser window, but the page blocked Kyaru's local verification bridge (CSP / mixed content). Please try again or import the novel EPUB manually."
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    clearance_seen_at = None;
+                }
                 let _ = tokio::time::timeout(
                     Duration::from_millis(350),
-                    session.state.ready_notify.notified(),
+                    self.state.ready_notify.notified(),
                 )
                 .await;
             }
-
-            Ok(session)
+            Ok(())
         }
 
         pub async fn fetch_text(
@@ -450,6 +556,24 @@ pub struct WebviewFetchSession;
 
 #[cfg(not(desktop))]
 impl WebviewFetchSession {
+    pub fn provider(&self) -> WebnovelProvider {
+        unreachable!("WebviewFetchSession cannot be constructed on non-desktop targets")
+    }
+
+    pub fn is_closed(&self) -> bool {
+        true
+    }
+
+    pub fn mark_challenge_detected(&self) {}
+
+    pub fn extract_cookie_header(&self, _url: &str) -> Option<String> {
+        None
+    }
+
+    pub async fn wait_until_ready(&self, _cancel: &Arc<AtomicBool>) -> Result<(), String> {
+        Err("Interactive browser verification is unavailable on this platform.".to_string())
+    }
+
     pub async fn open(
         _provider: WebnovelProvider,
         _start_url: &str,
