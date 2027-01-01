@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::capture::{CapturedFrame, NormalizedRect};
+use super::capture_bridge::{CapturedFrame, NormalizedRect};
 use super::engine_store::EnginePackageId;
 use super::session::PlayLineEvent;
 

@@ -10604,4 +10604,56 @@ mod tests {
             .unwrap();
         assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn play_capture_endpoints_reject_lan_requests_with_403() {
+        let dir = tempdir().unwrap();
+        let db = DbHandle::open(dir.path().join("kyaru.db")).unwrap();
+        let lan_app = build_router_with_options(
+            db,
+            WebApiOptions {
+                allow_lan: true,
+                scope: ApiScope::Full,
+            },
+        );
+
+        let cases = [
+            ("GET", "/api/v1/play/capture-sources", ""),
+            ("GET", "/api/v1/play/capture/status", ""),
+            ("POST", "/api/v1/play/capture/permission", ""),
+            (
+                "POST",
+                "/api/v1/play/capture/frame",
+                r#"{"sourceId":"wayland:window:1:2"}"#,
+            ),
+            ("GET", "/api/v1/play/capture/preview-meta", ""),
+            ("GET", "/api/v1/play/capture/preview", ""),
+            (
+                "GET",
+                "/api/v1/play/capture/thumb/wayland%3Awindow%3A1%3A2",
+                "",
+            ),
+        ];
+
+        for (method, uri, body) in cases {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "192.168.1.20:3031")
+                .header("x-kyaru-api", "1");
+            if !body.is_empty() {
+                builder = builder.header("content-type", "application/json");
+            }
+            let resp = lan_app
+                .clone()
+                .oneshot(builder.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 FORBIDDEN for {method} {uri} when allow_lan = true"
+            );
+        }
+    }
 }

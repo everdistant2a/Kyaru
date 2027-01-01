@@ -197,9 +197,19 @@ impl ConnectController {
 
     pub fn start_remote_play_session(
         &self,
-        input: StartRemotePlayInput,
+        mut input: StartRemotePlayInput,
         client_device_id: Option<String>,
     ) -> RemotePlaySessionState {
+        if let Some(play) = self.play_controller() {
+            if input.capture_source_id.is_none() {
+                input.capture_source_id = play.active_capture_source_id();
+            }
+            return self.inner.remote_play.start_session_with_capture(
+                input,
+                client_device_id,
+                Some(play.capture_manager()),
+            );
+        }
         self.inner
             .remote_play
             .start_session(input, client_device_id)

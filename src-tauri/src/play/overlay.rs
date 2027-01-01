@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::capture::NormalizedRect;
+use super::capture_bridge::NormalizedRect;
 use super::ocr::OcrLine;
 use super::pick::normalize_for_match;
 

@@ -2,7 +2,7 @@
 
 pub mod agent;
 pub mod audio_ring;
-pub mod capture;
+pub mod capture_bridge;
 pub mod clean;
 pub mod config_io;
 pub mod emulator;
@@ -26,10 +26,11 @@ pub use agent::{AgentScriptEntry, MatchedAgentScript};
 pub use audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
-pub use capture::{
-    CaptureCapabilities, CaptureManager, CapturePermission, CapturePreviewSnapshot, CaptureRect,
-    CaptureRequest, CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
-    NormalizedRect, PixelRect,
+pub use capture_bridge::{
+    CaptureCapabilities, CaptureError, CaptureFrame, CaptureManager, CapturePermission,
+    CapturePlatform, CapturePreviewSnapshot, CaptureRect, CaptureRequest, CaptureSource,
+    CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview, CapturedFrame,
+    LocalTextObserverStatus, NormalizedRect, PixelRect,
 };
 pub use clean::{RepeatHandling, TextCleaningOptions, TextReplacementRule};
 pub use engine_store::{

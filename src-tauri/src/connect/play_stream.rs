@@ -14,6 +14,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::play::capture_bridge::{
+    CaptureError, CaptureFrame, CaptureManager, CaptureRequest, CaptureSource,
+};
 use crate::play::{HookEngineKind, PlayShelfGame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -133,6 +136,8 @@ pub struct StartRemotePlayInput {
     #[serde(default)]
     pub work_title: Option<String>,
     #[serde(default)]
+    pub capture_source_id: Option<String>,
+    #[serde(default)]
     pub quality: Option<RemotePlayQuality>,
     #[serde(default)]
     pub preferred_transport: Option<RemotePlayTransport>,
@@ -222,6 +227,10 @@ pub struct RemotePlaySessionState {
     pub session_id: Option<String>,
     pub work_uid: Option<String>,
     pub work_title: Option<String>,
+    #[serde(default)]
+    pub capture_source_id: Option<String>,
+    #[serde(default)]
+    pub capture_backend: Option<String>,
     pub transport: RemotePlayTransport,
     pub quality: RemotePlayQuality,
     pub width: u32,
@@ -245,6 +254,8 @@ impl Default for RemotePlaySessionState {
             session_id: None,
             work_uid: None,
             work_title: None,
+            capture_source_id: None,
+            capture_backend: None,
             transport: RemotePlayTransport::Webrtc,
             quality,
             width,
@@ -285,6 +296,15 @@ impl RemotePlayHostManager {
         input: StartRemotePlayInput,
         client_device_id: Option<String>,
     ) -> RemotePlaySessionState {
+        self.start_session_with_capture(input, client_device_id, None)
+    }
+
+    pub fn start_session_with_capture(
+        &self,
+        input: StartRemotePlayInput,
+        client_device_id: Option<String>,
+        capture: Option<&CaptureManager>,
+    ) -> RemotePlaySessionState {
         let quality = input.quality.unwrap_or(RemotePlayQuality::Balanced720p60);
         let (width, height, fps, bitrate_kbps) = quality.dimensions_fps_bitrate();
         let transport = input
@@ -293,12 +313,29 @@ impl RemotePlayHostManager {
         let input_policy = input
             .input_policy
             .unwrap_or(RemotePlayInputPolicy::WindowOnly);
+        let (capture_source_id, capture_backend) = match capture {
+            Some(mgr) => {
+                let backend_name = mgr.status().capabilities.backend;
+                let resolved = self.resolve_capture_source(
+                    mgr,
+                    input.capture_source_id.as_deref(),
+                    input.work_title.as_deref(),
+                );
+                let sid = resolved
+                    .map(|s| s.id)
+                    .or(input.capture_source_id);
+                (sid, Some(backend_name))
+            }
+            None => (input.capture_source_id, None),
+        };
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *guard = RemotePlaySessionState {
             active: true,
             session_id: Some(Uuid::new_v4().to_string()),
             work_uid: input.work_uid,
             work_title: input.work_title,
+            capture_source_id,
+            capture_backend,
             transport,
             quality,
             width,
@@ -315,10 +352,69 @@ impl RemotePlayHostManager {
         guard.clone()
     }
 
+    /// Resolves the `kimochi-capture` source to stream for the active Remote Play session.
+    pub fn resolve_capture_source(
+        &self,
+        capture: &CaptureManager,
+        requested_source_id: Option<&str>,
+        work_title: Option<&str>,
+    ) -> Option<CaptureSource> {
+        let sources = capture.enumerate().ok()?;
+        if let Some(req_id) = requested_source_id.filter(|s| !s.trim().is_empty()) {
+            if let Some(exact) = sources.iter().find(|s| s.id == req_id) {
+                return Some(exact.clone());
+            }
+        }
+        if let Some(title) = work_title.filter(|t| !t.trim().is_empty()) {
+            let needle = title.to_lowercase();
+            if let Some(by_title) = sources
+                .iter()
+                .find(|s| s.title.to_lowercase().contains(&needle))
+            {
+                return Some(by_title.clone());
+            }
+        }
+        sources
+            .iter()
+            .find(|s| s.on_screen.unwrap_or(true))
+            .or_else(|| sources.first())
+            .cloned()
+    }
+
+    /// Captures the latest frame for the bound Remote Play session through `kimochi-capture`.
+    pub fn capture_current_frame(
+        &self,
+        capture: &CaptureManager,
+    ) -> Result<CaptureFrame, CaptureError> {
+        let source_id = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.active {
+                return Err(CaptureError::new(
+                    "not_active",
+                    "Remote Play session is not active",
+                ));
+            }
+            guard.capture_source_id.clone()
+        };
+        let Some(source_id) = source_id else {
+            return Err(CaptureError::new(
+                "no_source",
+                "Remote Play session has no bound capture source",
+            ));
+        };
+        capture.capture_frame(&CaptureRequest {
+            source_id,
+            crop: None,
+            binarize: false,
+        })
+    }
+
     pub fn stop_session(&self) -> RemotePlaySessionState {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.active = false;
         guard.session_id = None;
+        guard.capture_source_id = None;
+        guard.capture_backend = None;
         guard.client_device_id = None;
         guard.started_at_ms = None;
         guard.fallback_reason = None;
@@ -342,26 +438,98 @@ impl RemotePlayHostManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::play::capture_bridge::{
+        CaptureBackend, CaptureCapabilities, CapturePermission, CaptureRect, CaptureResult,
+        CaptureSourceKind,
+    };
+
+    struct FakeStreamBackend {
+        source: CaptureSource,
+    }
+
+    impl CaptureBackend for FakeStreamBackend {
+        fn capabilities(&self) -> CaptureCapabilities {
+            CaptureCapabilities {
+                backend: "kimochi-mock".into(),
+                enumeration: true,
+                system_picker_required: false,
+                retained_session: true,
+            }
+        }
+        fn permission(&self) -> CapturePermission {
+            CapturePermission::Granted
+        }
+        fn request_permission(&mut self) -> bool {
+            true
+        }
+        fn enumerate(&mut self) -> CaptureResult<Vec<CaptureSource>> {
+            Ok(vec![self.source.clone()])
+        }
+        fn capture(&mut self, request: &CaptureRequest) -> CaptureResult<CaptureFrame> {
+            let now = std::time::Instant::now();
+            Ok(crate::play::capture_bridge::build_frame(
+                &request.source_id,
+                32,
+                18,
+                vec![200u8; 32 * 18 * 4],
+                request.crop,
+                1.0,
+                self.source.bounds,
+                now,
+                now,
+            ))
+        }
+    }
 
     #[test]
     fn remote_play_manager_starts_falls_back_to_tls_ws_and_counts_input() {
         let mgr = RemotePlayHostManager::new();
         assert!(!mgr.status().active);
 
-        let started = mgr.start_session(
+        let capture = CaptureManager::with_backend(Box::new(FakeStreamBackend {
+            source: CaptureSource {
+                id: "wayland:window:subahibi:4242".into(),
+                kind: CaptureSourceKind::Window,
+                title: "SubaHibi — Full Voice HD".into(),
+                app_name: Some("BGI.exe".into()),
+                pid: Some(4242),
+                bounds: Some(CaptureRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                }),
+                on_screen: Some(true),
+                backend: "kimochi-mock".into(),
+            },
+        }));
+
+        let started = mgr.start_session_with_capture(
             StartRemotePlayInput {
                 work_uid: Some("work-vn-1".into()),
                 work_title: Some("SubaHibi".into()),
+                capture_source_id: None,
                 quality: Some(RemotePlayQuality::High1080p60),
                 preferred_transport: Some(RemotePlayTransport::Webrtc),
                 input_policy: Some(RemotePlayInputPolicy::WindowOnly),
             },
             Some("android-client-1".into()),
+            Some(&capture),
         );
         assert!(started.active);
         assert_eq!(started.transport, RemotePlayTransport::Webrtc);
         assert_eq!(started.width, 1920);
         assert_eq!(started.fps, 60);
+        assert_eq!(
+            started.capture_source_id.as_deref(),
+            Some("wayland:window:subahibi:4242")
+        );
+        assert_eq!(started.capture_backend.as_deref(), Some("kimochi-mock"));
+
+        let frame = mgr
+            .capture_current_frame(&capture)
+            .expect("capture remote play frame");
+        assert_eq!((frame.info.width, frame.info.height), (32, 18));
 
         let fb = mgr.fallback_to_tls_ws("ICE timeout over symmetric NAT");
         assert_eq!(fb.transport, RemotePlayTransport::TlsWsH264);
@@ -375,5 +543,6 @@ mod tests {
 
         let stopped = mgr.stop_session();
         assert!(!stopped.active);
+        assert!(stopped.capture_source_id.is_none());
     }
 }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::error::DbError;
 use crate::fs_utils::rename_with_retry;
 
-use super::capture::NormalizedRect;
+use super::capture_bridge::NormalizedRect;
 
 pub const PLAY_PROFILES_VERSION: u32 = 2;
 

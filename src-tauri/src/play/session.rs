@@ -32,9 +32,9 @@ use super::agent::{
 use super::audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
-use super::capture::{
+use super::capture_bridge::{
     CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource, CaptureSourceInfo,
-    CaptureStatusOverview, NormalizedRect,
+    CaptureStatusOverview, LocalTextObserverStatus, NormalizedRect,
 };
 use super::clean::{
     apply_text_cleaning, contains_japanese, extract_cumulative_delta, is_likely_noise_thread,
@@ -1078,8 +1078,24 @@ impl PlayController {
         list_running_game_processes()
     }
 
+    pub fn capture_manager(&self) -> &CaptureManager {
+        &self.inner.capture
+    }
+
+    pub fn active_capture_source_id(&self) -> Option<String> {
+        self.inner
+            .runtime
+            .lock()
+            .ok()
+            .and_then(|rt| rt.capture_source_id.clone())
+    }
+
     pub fn get_capture_status(&self) -> CaptureStatusOverview {
         self.inner.capture.status()
+    }
+
+    pub fn get_local_text_observer_status(&self) -> LocalTextObserverStatus {
+        self.inner.capture.local_text_observer_status()
     }
 
     pub fn request_capture_permission(&self) -> CaptureStatusOverview {

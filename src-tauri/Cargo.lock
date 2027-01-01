@@ -3392,8 +3392,6 @@ dependencies = [
 name = "kyaru"
 version = "0.1.0"
 dependencies = [
- "ashpd",
- "async-io",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -3423,7 +3421,6 @@ dependencies = [
  "meikiocr",
  "network-interface",
  "ort",
- "pipewire",
  "ppocr",
  "proptest",
  "prost",
@@ -3435,7 +3432,6 @@ dependencies = [
  "rfd",
  "ring",
  "rusqlite",
- "rustix",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
@@ -3459,17 +3455,9 @@ dependencies = [
  "url",
  "uuid 1.29.3",
  "walkdir",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "wayland-scanner",
  "webkit2gtk",
  "webview2-com",
  "windows",
- "windows-capture",
- "windows-core",
- "x11rb",
  "zip 9.9.0",
 ]
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::play::capture::{encode_rgba_png, CapturedFrame};
+use crate::play::capture_bridge::{encode_rgba_png, CapturedFrame};
 
 pub const PANIC_PREFIX: &str = "OCR engine panicked: ";
 
