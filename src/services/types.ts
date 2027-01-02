@@ -1654,6 +1654,7 @@ export interface LookupEventInput {
   contextSentence?: string;
   dwellMs?: number;
   timestampMs?: number;
+  source?: string;
 }
 
 export interface MiningEventInput {

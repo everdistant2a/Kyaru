@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 pub const SCHEMA_V1_SQL: &str = r#"
 -- ============================================================================
@@ -697,6 +697,14 @@ WHEN NOT EXISTS (SELECT 1 FROM settings WHERE key = '__sync_suppress_tombstones'
 END;
 "#;
 
+pub const SCHEMA_V4_MIGRATION_SQL: &str = r#"
+-- ============================================================================
+-- SCHEMA v4: LOOKUP EVENT SOURCE PROVENANCE
+-- ============================================================================
+
+ALTER TABLE lookup_events ADD COLUMN source TEXT NOT NULL DEFAULT '';
+"#;
+
 pub fn inspect_user_version_readonly(path: &Path) -> Result<Option<u32>, DbError> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(None);
@@ -753,17 +761,25 @@ pub fn initialize_or_migrate(conn: &mut Connection) -> Result<(), DbError> {
         tx.execute_batch(SCHEMA_V1_SQL)?;
         tx.execute_batch(SCHEMA_V2_MIGRATION_SQL)?;
         tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
+        tx.execute_batch(SCHEMA_V4_MIGRATION_SQL)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
     } else if version == 1 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V2_MIGRATION_SQL)?;
         tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
+        tx.execute_batch(SCHEMA_V4_MIGRATION_SQL)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
     } else if version == 2 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V3_MIGRATION_SQL)?;
+        tx.execute_batch(SCHEMA_V4_MIGRATION_SQL)?;
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
+    } else if version == 3 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V4_MIGRATION_SQL)?;
         tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -1043,12 +1059,12 @@ mod tests {
             tx.commit().unwrap();
         }
 
-        // Step 2: Migrate v2 -> v3 via initialize_or_migrate.
-        initialize_or_migrate(&mut conn).expect("migrate v2 -> v3");
+        // Step 2: Migrate v2 -> CURRENT_SCHEMA_VERSION via initialize_or_migrate.
+        initialize_or_migrate(&mut conn).expect("migrate v2 -> current");
         let ver: u32 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 3);
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
 
         // Pre-existing tombstone survives rebuild of sync_tombstones.
         let preserved: i64 = conn
@@ -1105,9 +1121,72 @@ mod tests {
         assert!(matches!(
             err,
             DbError::SchemaVersionTooNew {
-                found: 4,
-                supported: 3
-            }
+                found,
+                supported,
+            } if found == CURRENT_SCHEMA_VERSION + 1 && supported == CURRENT_SCHEMA_VERSION
         ));
+    }
+
+    #[test]
+    fn schema_v3_migrates_to_v4_adding_lookup_events_source_without_data_loss() {
+        let mut conn = Connection::open_in_memory().expect("open memory db");
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(SCHEMA_V1_SQL).unwrap();
+            tx.execute_batch(SCHEMA_V2_MIGRATION_SQL).unwrap();
+            tx.execute_batch(SCHEMA_V3_MIGRATION_SQL).unwrap();
+            tx.pragma_update(None, "user_version", 3u32).unwrap();
+            tx.commit().unwrap();
+        }
+
+        conn.execute(
+            "INSERT INTO works (uid, title, variant, category, subcategory, status, tracking_status, language, description, created_at, updated_at, updated_by_device_id)
+             VALUES ('w1', 'Test VN', '', 'Playing', 'Visual Novel', 'Active', 'Ongoing', 'Japanese', '', 1, 1, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (uid, work_id, work_uid, category, anchor_date, date_precision, is_event_backed, updated_at, updated_by_device_id)
+             VALUES ('s1', 1, 'w1', 'Playing', '2026-12-12', 'day', 1, 1, 'dev1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lookup_events (uid, session_uid, work_id, headword, reading, surface, context_sentence, timestamp_ms, logical_date, dwell_ms)
+             VALUES ('lk-v3', 's1', 1, '魔法', 'まほう', '魔法', '魔法を使う', 1000, '2026-12-12', 2500)",
+            [],
+        )
+        .unwrap();
+
+        initialize_or_migrate(&mut conn).expect("migrate v3 -> v4");
+        let ver: u32 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+
+        let existing_source: String = conn
+            .query_row(
+                "SELECT source FROM lookup_events WHERE uid = 'lk-v3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(existing_source, "");
+
+        conn.execute(
+            "INSERT INTO lookup_events (uid, session_uid, work_id, headword, reading, surface, context_sentence, timestamp_ms, logical_date, dwell_ms, source)
+             VALUES ('lk-v4', 's1', 1, '剣', 'けん', '剣', '剣を抜く', 2000, '2026-12-12', 3100, 'kyaru:play_overlay')",
+            [],
+        )
+        .unwrap();
+        let overlay_source: String = conn
+            .query_row(
+                "SELECT source FROM lookup_events WHERE uid = 'lk-v4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(overlay_source, "kyaru:play_overlay");
     }
 }

@@ -230,6 +230,9 @@ impl LineSnapshotRing {
         }
         let frames = pcm.len() / (ring.channels() as usize);
         let duration_ms = ((frames as u64) * 1000 / u64::from(ring.sample_rate())) as u32;
+        if entry.has_audio && duration_ms <= entry.audio_duration_ms {
+            return false;
+        }
         let wav = encode_wav_pcm16(&pcm, ring.sample_rate(), ring.channels());
         entry.has_audio = true;
         entry.audio_duration_ms = duration_ms;

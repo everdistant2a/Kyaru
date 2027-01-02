@@ -137,6 +137,8 @@ pub struct LookupEventInput {
     pub dwell_ms: i64,
     #[serde(default)]
     pub timestamp_ms: Option<i64>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -658,6 +660,13 @@ impl TelemetryRuntime {
                     lk.unit_uid.as_deref(),
                     lk.unit_number_label.as_deref(),
                 )?;
+                let normalized_source = lk
+                    .source
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let session_source = normalized_source.unwrap_or("http:telemetry");
+                let event_source = normalized_source.unwrap_or("");
                 let session = ensure_active_session(
                     &tx,
                     &mut guard,
@@ -666,7 +675,7 @@ impl TelemetryRuntime {
                     &target,
                     &logical_date,
                     ts,
-                    "http:telemetry",
+                    session_source,
                 )?;
 
                 let word_id = upsert_word_tx(
@@ -690,8 +699,8 @@ impl TelemetryRuntime {
                 let inserted = tx.execute(
                     "INSERT OR IGNORE INTO lookup_events (
                         uid, session_uid, work_id, unit_id, reading_event_uid, word_id,
-                        headword, reading, surface, context_sentence, timestamp_ms, logical_date, dwell_ms
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                        headword, reading, surface, context_sentence, timestamp_ms, logical_date, dwell_ms, source
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         uid,
                         session.session_uid,
@@ -706,6 +715,7 @@ impl TelemetryRuntime {
                         ts,
                         logical_date,
                         dwell_ms,
+                        event_source,
                     ],
                 )?;
 
@@ -1401,4 +1411,194 @@ fn build_live_snapshot(
         updated_at_ms: now,
         ..LiveStatsSnapshot::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::library::create_work;
+    use crate::db::models::CreateWorkInput;
+
+    #[tokio::test]
+    async fn ingest_lookup_persists_play_overlay_source_and_dwell_ms_for_dual_time_accounting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let rt = TelemetryRuntime::new(db.clone());
+
+        let work_input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "Fate/stay night",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", work_input)
+            })
+            .await
+            .unwrap();
+        let work_uid = work.work.uid.clone();
+
+        // Verify JSON deserialization with `source: "kyaru:play_overlay"` and backward compat without `source`.
+        let parsed_with_source: LookupEventInput = serde_json::from_value(serde_json::json!({
+            "workUid": work_uid,
+            "headword": "魔術",
+            "reading": "まじゅつ",
+            "contextSentence": "魔術回路を起動する。",
+            "dwellMs": 4500,
+            "source": "kyaru:play_overlay",
+            "timestampMs": 1_770_000_010_000i64,
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed_with_source.source.as_deref(),
+            Some("kyaru:play_overlay")
+        );
+        assert_eq!(parsed_with_source.dwell_ms, 4500);
+
+        let parsed_without_source: LookupEventInput = serde_json::from_value(serde_json::json!({
+            "workUid": work_uid,
+            "headword": "剣",
+            "dwellMs": 1200,
+        }))
+        .unwrap();
+        assert_eq!(parsed_without_source.source, None);
+
+        // Ingest lookup with explicit play_overlay source (starts a session with that source).
+        rt.ingest_lookup(parsed_with_source).await.unwrap();
+
+        let (stored_source, stored_dwell, sess_source, sess_lookup_sec, sess_lookups): (
+            String,
+            i64,
+            String,
+            f64,
+            i64,
+        ) = db
+            .read(|conn| {
+                let row = conn.query_row(
+                    "SELECT le.source, le.dwell_ms, s.source, s.lookup_seconds, s.lookups_count
+                     FROM lookup_events le
+                     JOIN sessions s ON s.uid = le.session_uid
+                     WHERE le.headword = '魔術'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(stored_source, "kyaru:play_overlay");
+        assert_eq!(stored_dwell, 4500);
+        assert_eq!(sess_source, "kyaru:play_overlay");
+        assert!((sess_lookup_sec - 4.5).abs() < 1e-6);
+        assert_eq!(sess_lookups, 1);
+
+        // Verify dual-time accounting when paired with reading events + lookup_open/lookup_close breaks:
+        // line 1 at t=20s, lookup_open at t=22s, lookup (dwell=5000ms) + lookup_close at t=27s, line 2 at t=32s.
+        let t0 = 1_770_000_020_000i64;
+        rt.ingest_reading_events(vec![ReadingEventInput {
+            event_uid: Some("ev-play-1".into()),
+            work_uid: Some(work_uid.clone()),
+            title: None,
+            variant: None,
+            category: Some(MediaCategory::Playing),
+            subcategory: None,
+            unit_uid: None,
+            unit_number_label: None,
+            raw_text: "魔術回路を起動する。".into(),
+            pages_delta: 0,
+            media_position_ms: None,
+            revision: 1,
+            timestamp_ms: Some(t0),
+            source: Some("kyaru:hook".into()),
+            external_line_id: None,
+            anki_note_id: None,
+            dedupe_consecutive: None,
+        }])
+        .await
+        .unwrap();
+
+        rt.ingest_break(BreakEventInput {
+            event_uid: None,
+            work_uid: Some(work_uid.clone()),
+            kind: "lookup_open".into(),
+            timestamp_ms: Some(t0 + 2_000),
+        })
+        .await
+        .unwrap();
+
+        rt.ingest_lookup(LookupEventInput {
+            event_uid: Some("lk-play-2".into()),
+            work_uid: Some(work_uid.clone()),
+            title: None,
+            variant: None,
+            category: None,
+            unit_uid: None,
+            unit_number_label: None,
+            reading_event_uid: Some("ev-play-1".into()),
+            headword: "回路".into(),
+            reading: "かいろ".into(),
+            surface: "回路".into(),
+            context_sentence: "魔術回路を起動する。".into(),
+            dwell_ms: 5_000,
+            timestamp_ms: Some(t0 + 7_000),
+            source: Some("kyaru:play_overlay".into()),
+        })
+        .await
+        .unwrap();
+
+        rt.ingest_break(BreakEventInput {
+            event_uid: None,
+            work_uid: Some(work_uid.clone()),
+            kind: "lookup_close".into(),
+            timestamp_ms: Some(t0 + 7_000),
+        })
+        .await
+        .unwrap();
+
+        rt.ingest_reading_events(vec![ReadingEventInput {
+            event_uid: Some("ev-play-2".into()),
+            work_uid: Some(work_uid.clone()),
+            title: None,
+            variant: None,
+            category: Some(MediaCategory::Playing),
+            subcategory: None,
+            unit_uid: None,
+            unit_number_label: None,
+            raw_text: "次の台詞が表示された。".into(),
+            pages_delta: 0,
+            media_position_ms: None,
+            revision: 1,
+            timestamp_ms: Some(t0 + 12_000),
+            source: Some("kyaru:hook".into()),
+            external_line_id: None,
+            anki_note_id: None,
+            dedupe_consecutive: None,
+        }])
+        .await
+        .unwrap();
+
+        let (active_sec, lookup_sec, lookups_cnt, second_source): (f64, f64, i64, String) = db
+            .read(|conn| {
+                let row = conn.query_row(
+                    "SELECT s.active_reading_seconds, s.lookup_seconds, s.lookups_count, le.source
+                     FROM lookup_events le
+                     JOIN sessions s ON s.uid = le.session_uid
+                     WHERE le.uid = 'lk-play-2'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                Ok(row)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(second_source, "kyaru:play_overlay");
+        assert_eq!(lookups_cnt, 2);
+        // 4.5s standalone lookup + 5.0s break-bounded lookup (no double-counting with dwell_ms) = 9.5s.
+        assert!((lookup_sec - 9.5).abs() < 1e-6);
+        // Span [t0, t0+12s] = 12s raw minus 5s lookup overlap = 7.0s active reading.
+        assert!((active_sec - 7.0).abs() < 1e-6);
+    }
 }

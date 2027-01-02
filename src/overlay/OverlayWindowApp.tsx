@@ -1,12 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
 } from "react";
-import { BookOpen, PauseCircle, PlayCircle, X } from "lucide-react";
-import { DictionaryPopup } from "../dictionary/DictionaryPopup";
+import { PauseCircle, PlayCircle } from "lucide-react";
 import { segmentJapaneseForOverlay } from "../play/hookAlign";
 import {
   computeLetterboxViewport,
@@ -42,6 +41,15 @@ import {
   type OverlayInputSnapshot,
 } from "./inputController";
 import { OcrTextLayer, type OcrHitTestResult } from "./OcrTextLayer";
+import {
+  clampOverlayDictionaryOpacity,
+  createOverlayPopupId,
+  focusOverlayPopupLevel,
+  OverlayDictionaryStack,
+  popTopOverlayPopup,
+  pushOverlayPopup,
+  type OverlayPopupEntry,
+} from "./OverlayDictionaryStack";
 import { VocabMarksLayer, type VocabMarkTerm } from "./VocabMarksLayer";
 import "./overlay-text.css";
 import "./hook-card.css";
@@ -49,11 +57,6 @@ import "./hook-card.css";
 export interface OverlayWindowAppProps {
   services: AppServices;
   workUid?: string | null;
-}
-
-interface PendingLookupSelection {
-  query: string;
-  sentence: string;
 }
 
 interface PreparedHookLayout {
@@ -89,9 +92,186 @@ function matchesLookupModifierKey(key: string, lookupKey: LookupKey): boolean {
   }
 }
 
-function clampDictOpacity(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return 0.96;
-  return Math.min(1, Math.max(0.1, value));
+function toValidPixelRect(
+  rect:
+    | { left: number; top: number; width: number; height: number }
+    | null
+    | undefined,
+  rootEl: HTMLElement | null,
+): OverlayPixelRect | null {
+  if (!rect) return null;
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  let offsetX = 0;
+  let offsetY = 0;
+  if (rootEl) {
+    const rootRect = rootEl.getBoundingClientRect();
+    if (
+      rootRect.width > 0 &&
+      rootRect.height > 0 &&
+      Number.isFinite(rootRect.left) &&
+      Number.isFinite(rootRect.top)
+    ) {
+      offsetX = rootRect.left;
+      offsetY = rootRect.top;
+    }
+  }
+  return {
+    x: rect.left - offsetX,
+    y: rect.top - offsetY,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+function captureRangePixelRect(
+  range: Range | null | undefined,
+  rootEl: HTMLElement | null,
+): OverlayPixelRect | null {
+  if (!range || typeof range.getBoundingClientRect !== "function") {
+    return null;
+  }
+  try {
+    return toValidPixelRect(range.getBoundingClientRect(), rootEl);
+  } catch {
+    return null;
+  }
+}
+
+function collectElementsUnionPixelRect(
+  elements: Iterable<Element>,
+  rootEl: HTMLElement | null,
+): OverlayPixelRect | null {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const el of elements) {
+    const rect = toValidPixelRect(el.getBoundingClientRect(), rootEl);
+    if (!rect) continue;
+    minX = Math.min(minX, rect.x);
+    minY = Math.min(minY, rect.y);
+    maxX = Math.max(maxX, rect.x + rect.width);
+    maxY = Math.max(maxY, rect.y + rect.height);
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+    return null;
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY),
+  };
+}
+
+function parseInlineStylePixelRect(
+  el: Element | null | undefined,
+): OverlayPixelRect | null {
+  if (!(el instanceof HTMLElement)) return null;
+  const left = Number.parseFloat(el.style.left);
+  const top = Number.parseFloat(el.style.top);
+  const width = Number.parseFloat(el.style.width);
+  const height = Number.parseFloat(el.style.height);
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return { x: left, y: top, width, height };
+}
+
+function findOverlayTargetElement(
+  rootEl: HTMLElement | null,
+  targetId: string,
+): Element | null {
+  if (!rootEl || !targetId) return null;
+  const candidates = rootEl.querySelectorAll("[data-overlay-target-id]");
+  for (const candidate of candidates) {
+    if (candidate.getAttribute("data-overlay-target-id") === targetId) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function resolveLookupAnchorRect(options: {
+  rangeRect: OverlayPixelRect | null;
+  preTargetRect?: OverlayPixelRect | null;
+  stageEl: HTMLElement | null;
+  matchSelector: string;
+  targetId: string;
+  rootEl: HTMLElement | null;
+  fallbackRect?: OverlayPixelRect | null;
+}): OverlayPixelRect {
+  const {
+    rangeRect,
+    preTargetRect,
+    stageEl,
+    matchSelector,
+    targetId,
+    rootEl,
+    fallbackRect,
+  } = options;
+
+  if (stageEl) {
+    const matchSpanRect = collectElementsUnionPixelRect(
+      stageEl.querySelectorAll(matchSelector),
+      rootEl,
+    );
+    if (matchSpanRect) return matchSpanRect;
+  }
+
+  if (rangeRect) return rangeRect;
+
+  const targetEl = findOverlayTargetElement(rootEl, targetId);
+  if (targetEl) {
+    const targetRect = toValidPixelRect(
+      targetEl.getBoundingClientRect(),
+      rootEl,
+    );
+    if (targetRect) return targetRect;
+  }
+
+  if (preTargetRect) return preTargetRect;
+
+  if (targetEl) {
+    const inlineRect = parseInlineStylePixelRect(targetEl);
+    if (inlineRect) return inlineRect;
+  }
+
+  if (
+    fallbackRect &&
+    Number.isFinite(fallbackRect.x) &&
+    Number.isFinite(fallbackRect.y) &&
+    Number.isFinite(fallbackRect.width) &&
+    Number.isFinite(fallbackRect.height) &&
+    fallbackRect.width > 0 &&
+    fallbackRect.height > 0
+  ) {
+    return { ...fallbackRect };
+  }
+
+  const { width: vpW, height: vpH } = resolveOverlayViewportSize(rootEl);
+  return {
+    x: Math.max(0, Math.round(vpW / 2 - 40)),
+    y: Math.max(0, Math.round(vpH / 2 - 16)),
+    width: 80,
+    height: 32,
+  };
 }
 
 function resolveOverlayViewportSize(
@@ -313,7 +493,8 @@ export function OverlayWindowApp({
   workUid = null,
 }: OverlayWindowAppProps) {
   const [overlay, setOverlay] = useState<OverlayStateSnapshot | null>(null);
-  const [lookup, setLookup] = useState<PendingLookupSelection | null>(null);
+  const [popupStack, setPopupStack] = useState<OverlayPopupEntry[]>([]);
+  const [, setViewportResizeTick] = useState(0);
   const [inputSnap, setInputSnap] = useState<OverlayInputSnapshot>({
     lookupKeyHeld: false,
     hoverLookupEnabled: false,
@@ -328,8 +509,8 @@ export function OverlayWindowApp({
 
   const overlayRef = useRef<OverlayStateSnapshot | null>(null);
   overlayRef.current = overlay;
-  const lookupRef = useRef<PendingLookupSelection | null>(null);
-  lookupRef.current = lookup;
+  const popupStackRef = useRef<OverlayPopupEntry[]>([]);
+  popupStackRef.current = popupStack;
   const servicesRef = useRef<AppServices>(services);
   servicesRef.current = services;
   const lookupKeyHeldRef = useRef<boolean>(false);
@@ -374,11 +555,19 @@ export function OverlayWindowApp({
         }
       },
       onCloseHoverLookup: () => {
+        if (popupStackRef.current.length > 1) return;
+        if (
+          popupStackRef.current.length === 1 &&
+          popupStackRef.current[0].openedByHover === false
+        ) {
+          return;
+        }
         lookupSeqRef.current += 1;
         ocrLayerRef.current?.clearMatch();
         ocrLayerRef.current?.setPopupOpen(false);
         hookCardLayerRef.current?.clearMatch();
-        setLookup(null);
+        popupStackRef.current = [];
+        setPopupStack([]);
       },
       onChange: (snap) => {
         setInputSnap(snap);
@@ -413,7 +602,7 @@ export function OverlayWindowApp({
 
     const cardOutside =
       hookCardLayerRef.current?.isOutsideGameBounds() ?? false;
-    const popupOpen = lookupRef.current !== null;
+    const popupOpen = popupStackRef.current.length > 0;
     const effectiveClickThrough = resolveEffectiveClickThrough(snap.config);
     const allowClickThrough = resolveOverlayAllowClickThrough(snap.config, {
       popupOpen,
@@ -690,8 +879,19 @@ export function OverlayWindowApp({
   }, [inputSnap.hoveredTargetId]);
 
   useEffect(() => {
-    ocrLayerRef.current?.setPopupOpen(lookup !== null);
-  }, [lookup]);
+    ocrLayerRef.current?.setPopupOpen(popupStack.length > 0);
+  }, [popupStack.length]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewportResizeTick((n) => n + 1);
+      syncHitRegionsRef.current();
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
 
   const lookupKey: LookupKey = overlay?.config.lookupKey ?? "shift";
 
@@ -775,21 +975,112 @@ export function OverlayWindowApp({
     });
   }, [services]);
 
-  const handleLookup = useCallback(
-    async (query: string, sentence: string, byHover = false) => {
+  const clearPopupSideEffects = useCallback(() => {
+    lookupSeqRef.current += 1;
+    ocrLayerRef.current?.clearMatch();
+    ocrLayerRef.current?.setPopupOpen(false);
+    hookCardLayerRef.current?.clearMatch();
+    controllerRef.current?.setPopupState(false, false);
+  }, []);
+
+  const handleCloseAllPopups = useCallback(() => {
+    popupStackRef.current = [];
+    setPopupStack([]);
+    clearPopupSideEffects();
+  }, [clearPopupSideEffects]);
+
+  const handlePopTopPopup = useCallback(() => {
+    const next = popTopOverlayPopup(popupStackRef.current);
+    popupStackRef.current = next;
+    setPopupStack(next);
+    if (next.length === 0) {
+      clearPopupSideEffects();
+    }
+  }, [clearPopupSideEffects]);
+
+  const handleFocusPopupLevel = useCallback(
+    (index: number) => {
+      const next = focusOverlayPopupLevel(popupStackRef.current, index);
+      popupStackRef.current = next;
+      setPopupStack(next);
+      if (next.length === 0) {
+        clearPopupSideEffects();
+      } else {
+        // Clicking inside an earlier popup pins the stack so hover-leave won't dismiss it.
+        controllerRef.current?.setPopupState(true, false);
+      }
+    },
+    [clearPopupSideEffects],
+  );
+
+  const handlePushChildPopup = useCallback(
+    (parentIndex: number, child: Omit<OverlayPopupEntry, "id">) => {
+      const next = pushOverlayPopup(popupStackRef.current, parentIndex, child);
+      popupStackRef.current = next;
+      setPopupStack(next);
+      // Nested child popups (or click-opened children) must not prematurely hover-close.
+      if (next.length > 1 || !child.openedByHover) {
+        controllerRef.current?.setPopupState(true, false);
+      }
+    },
+    [],
+  );
+
+  const handlePointerOverPopupChange = useCallback((over: boolean) => {
+    controllerRef.current?.setPointerOverPopup(over);
+  }, []);
+
+  const updateRootAnchorRect = useCallback(
+    (rootId: string, anchorRect: OverlayPixelRect) => {
+      const cur = popupStackRef.current;
+      if (cur.length === 0 || cur[0].id !== rootId) return;
+      const prev = cur[0].anchorRect;
+      if (
+        prev.x === anchorRect.x &&
+        prev.y === anchorRect.y &&
+        prev.width === anchorRect.width &&
+        prev.height === anchorRect.height
+      ) {
+        return;
+      }
+      const next = [{ ...cur[0], anchorRect }, ...cur.slice(1)];
+      popupStackRef.current = next;
+      setPopupStack(next);
+    },
+    [],
+  );
+
+  const handleRootLookup = useCallback(
+    async (
+      query: string,
+      sentence: string,
+      anchorRect: OverlayPixelRect,
+      byHover = false,
+    ): Promise<string | null> => {
       const cleaned = query.trim();
-      if (!cleaned) return;
+      if (!cleaned) return null;
+      const rootId = createOverlayPopupId();
+      const next = pushOverlayPopup(popupStackRef.current, -1, {
+        id: rootId,
+        query: cleaned,
+        sentence,
+        anchorRect,
+        lineId: overlayRef.current?.currentLineId ?? null,
+        openedByHover: byHover,
+      });
       ocrLayerRef.current?.setPopupOpen(true);
-      setLookup({ query: cleaned, sentence });
+      popupStackRef.current = next;
+      setPopupStack(next);
       controllerRef.current?.setPopupState(true, byHover);
       if (overlayRef.current?.config.autoPauseOnLookup) {
         try {
-          const next = await services.setPlayLookupPause(true);
-          setOverlay(next);
+          const updated = await services.setPlayLookupPause(true);
+          setOverlay(updated);
         } catch {
           // Ignore pause failures over non-desktop edges
         }
       }
+      return rootId;
     },
     [services],
   );
@@ -802,6 +1093,12 @@ export function OverlayWindowApp({
       lookupSeqRef.current += 1;
       const seq = lookupSeqRef.current;
 
+      const rangeRect = captureRangePixelRect(hit.range, rootRef.current);
+      const preTargetEl = findOverlayTargetElement(rootRef.current, hit.targetId);
+      const preTargetRect = preTargetEl
+        ? toValidPixelRect(preTargetEl.getBoundingClientRect(), rootRef.current)
+        : null;
+
       const firstToken = segmentJapaneseForOverlay(cleaned)[0]?.text ?? "";
       const initialLen = Math.max(
         1,
@@ -811,7 +1108,22 @@ export function OverlayWindowApp({
       ocrLayerRef.current?.setPopupOpen(true);
       hookCardLayerRef.current?.applyMatch(hit.charOffset, initialLen);
 
-      await handleLookup(cleaned, hit.sentence, byHover);
+      const anchorRect = resolveLookupAnchorRect({
+        rangeRect,
+        preTargetRect,
+        stageEl: hookCardStageRef.current,
+        matchSelector: ".hook-card-match",
+        targetId: hit.targetId,
+        rootEl: rootRef.current,
+        fallbackRect: hookCardLayerRef.current?.getCardPixelRect() ?? null,
+      });
+
+      const rootId = await handleRootLookup(
+        cleaned,
+        hit.sentence,
+        anchorRect,
+        byHover,
+      );
 
       if (typeof services.lookupDictionaryTerms === "function") {
         void services
@@ -823,12 +1135,21 @@ export function OverlayWindowApp({
                 hit.charOffset,
                 res.matchedLength,
               );
+              if (rootId && hookCardStageRef.current) {
+                const refinedRect = collectElementsUnionPixelRect(
+                  hookCardStageRef.current.querySelectorAll(".hook-card-match"),
+                  rootRef.current,
+                );
+                if (refinedRect) {
+                  updateRootAnchorRect(rootId, refinedRect);
+                }
+              }
             }
           })
           .catch(() => {});
       }
     },
-    [handleLookup, services],
+    [handleRootLookup, services, updateRootAnchorRect],
   );
 
   const handleOcrHitLookup = useCallback(
@@ -839,6 +1160,12 @@ export function OverlayWindowApp({
       lookupSeqRef.current += 1;
       const seq = lookupSeqRef.current;
 
+      const rangeRect = captureRangePixelRect(hit.range, rootRef.current);
+      const preTargetEl = findOverlayTargetElement(rootRef.current, hit.targetId);
+      const preTargetRect = preTargetEl
+        ? toValidPixelRect(preTargetEl.getBoundingClientRect(), rootRef.current)
+        : null;
+
       const firstToken = segmentJapaneseForOverlay(cleaned)[0]?.text ?? "";
       const initialLen = Math.max(
         1,
@@ -848,8 +1175,22 @@ export function OverlayWindowApp({
       ocrLayerRef.current?.setPopupOpen(true);
       ocrLayerRef.current?.applyMatch(hit.boxIndex, hit.charOffset, initialLen);
 
+      const anchorRect = resolveLookupAnchorRect({
+        rangeRect,
+        preTargetRect,
+        stageEl: ocrStageRef.current,
+        matchSelector: ".kyaru-ocr-match",
+        targetId: hit.targetId,
+        rootEl: rootRef.current,
+      });
+
       const contextSentence = overlayRef.current?.currentText || hit.sentence;
-      await handleLookup(cleaned, contextSentence, byHover);
+      const rootId = await handleRootLookup(
+        cleaned,
+        contextSentence,
+        anchorRect,
+        byHover,
+      );
 
       if (typeof services.lookupDictionaryTerms === "function") {
         void services
@@ -862,12 +1203,21 @@ export function OverlayWindowApp({
                 hit.charOffset,
                 res.matchedLength,
               );
+              if (rootId && ocrStageRef.current) {
+                const refinedRect = collectElementsUnionPixelRect(
+                  ocrStageRef.current.querySelectorAll(".kyaru-ocr-match"),
+                  rootRef.current,
+                );
+                if (refinedRect) {
+                  updateRootAnchorRect(rootId, refinedRect);
+                }
+              }
             }
           })
           .catch(() => {});
       }
     },
-    [handleLookup, services],
+    [handleRootLookup, services, updateRootAnchorRect],
   );
 
   useEffect(() => {
@@ -877,15 +1227,6 @@ export function OverlayWindowApp({
   useEffect(() => {
     handleOcrHitLookupRef.current = handleOcrHitLookup;
   }, [handleOcrHitLookup]);
-
-  const closeLookup = useCallback(() => {
-    lookupSeqRef.current += 1;
-    ocrLayerRef.current?.clearMatch();
-    ocrLayerRef.current?.setPopupOpen(false);
-    hookCardLayerRef.current?.clearMatch();
-    setLookup(null);
-    controllerRef.current?.setPopupState(false, false);
-  }, []);
 
   const handleDismissHint = useCallback(async () => {
     try {
@@ -908,6 +1249,7 @@ export function OverlayWindowApp({
   }, [services]);
 
   const isVisible = Boolean(overlay && overlay.visible);
+  const hasOpenPopups = popupStack.length > 0;
   const showCardMode = overlay?.config.showCard ?? "always";
   const shiftGateSupported = overlay?.platform.shiftGateSupported !== false;
   const currentText = overlay?.currentText.trim() ?? "";
@@ -935,12 +1277,13 @@ export function OverlayWindowApp({
         )
       : false;
 
-  // Report active interactive hit regions to the native OS click-through mask.
-  useEffect(() => {
+  // Report active interactive hit regions to the native OS click-through mask
+  // synchronously after DOM commit so every open popup rect is registered immediately.
+  useLayoutEffect(() => {
     syncHitRegions();
   }, [
     overlay,
-    lookup,
+    popupStack,
     isCardVisible,
     hintVisible,
     inputSnap.lookupKeyHeld,
@@ -948,7 +1291,11 @@ export function OverlayWindowApp({
     syncHitRegions,
   ]);
 
-  const dictionaryOpacity = clampDictOpacity(overlay?.config.dictionaryOpacity);
+  const dictionaryOpacity = clampOverlayDictionaryOpacity(
+    overlay?.config.dictionaryOpacity,
+  );
+  const { width: viewportWidth, height: viewportHeight } =
+    resolveOverlayViewportSize(rootRef.current);
 
   return (
     <main
@@ -967,15 +1314,18 @@ export function OverlayWindowApp({
           : undefined
       }
       onClick={(e) => {
-        if (!lookup) return;
+        if (popupStackRef.current.length === 0) return;
         const target = e.target as HTMLElement | null;
         if (target?.closest("[data-overlay-popup='true']")) return;
-        if (target?.closest("[data-overlay-target-id]")) return;
+        if (target?.closest("[data-overlay-target-id]")) {
+          const outcome = controllerRef.current?.resolveClick("text");
+          if (outcome !== "dismiss_popup") return;
+        }
         e.stopPropagation();
-        closeLookup();
+        handleCloseAllPopups();
       }}
       className={`relative h-screen w-screen overflow-hidden bg-transparent select-none ${
-        isVisible && lookup ? "pointer-events-auto" : "pointer-events-none"
+        isVisible && hasOpenPopups ? "pointer-events-auto" : "pointer-events-none"
       }`}
     >
       {/* Imperative plain-DOM OCR stage (z-index: 10); kept stably mounted across all React re-renders */}
@@ -1006,7 +1356,10 @@ export function OverlayWindowApp({
           <button
             type="button"
             data-overlay-hit="pause-pill"
-            onClick={() => void handleResumePause()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleResumePause();
+            }}
             className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg cursor-pointer"
           >
             <PauseCircle className="h-3.5 w-3.5" />
@@ -1026,51 +1379,26 @@ export function OverlayWindowApp({
         </div>
       )}
 
-      {isVisible && lookup && (
-        <div
-          role="region"
-          aria-label="Overlay Dictionary Lookup"
-          data-overlay-popup="true"
-          data-overlay-hit="popup"
-          style={
-            {
-              "--kyaru-dict-opacity": String(dictionaryOpacity),
-              opacity: dictionaryOpacity,
-            } as CSSProperties
-          }
-          onMouseEnter={() => controllerRef.current?.setPointerOverPopup(true)}
-          onMouseLeave={() => controllerRef.current?.setPointerOverPopup(false)}
-          onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto fixed bottom-6 right-6 z-40 w-[min(420px,calc(100vw-2rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3 shadow-2xl"
-        >
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-            <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-[var(--m3-on-surface)]">
-              <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--m3-primary)]" />
-              <span lang="ja" className="truncate">
-                {lookup.query}
-              </span>
-            </span>
-            <button
-              type="button"
-              aria-label="Close dictionary lookup"
-              onClick={closeLookup}
-              className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <DictionaryPopup
-            services={services}
-            inline
-            recordTelemetry
-            context={{
-              query: lookup.query,
-              sentence: lookup.sentence,
-              workUid: effectiveWorkUid ?? undefined,
-            }}
-            onClose={closeLookup}
-          />
-        </div>
+      {isVisible && hasOpenPopups && (
+        <OverlayDictionaryStack
+          services={services}
+          entries={popupStack}
+          workUid={effectiveWorkUid}
+          currentLineId={overlay?.currentLineId ?? null}
+          dictionaryOpacity={dictionaryOpacity}
+          lookupKey={lookupKey}
+          lookupKeyHeld={inputSnap.lookupKeyHeld}
+          hoverLookup={inputSnap.hoverLookupEnabled}
+          hoverDelayMs={overlay?.config.hoverDelayMs}
+          viewportWidth={viewportWidth}
+          viewportHeight={viewportHeight}
+          onPushChild={handlePushChildPopup}
+          onFocusLevel={handleFocusPopupLevel}
+          onPopTop={handlePopTopPopup}
+          onCloseAll={handleCloseAllPopups}
+          onPointerOverPopupChange={handlePointerOverPopupChange}
+          onLayoutChange={syncHitRegions}
+        />
       )}
     </main>
   );

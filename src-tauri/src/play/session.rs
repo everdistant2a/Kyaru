@@ -4325,33 +4325,69 @@ impl PlayController {
         &self,
         input: MinePlayLineInput,
     ) -> Result<MinePlayLineResult, DbError> {
-        let entry = {
-            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let found = if let Some(ref id) = input.line_id {
-                rt.line_ring.get(id).cloned()
+        let include_audio = input.include_audio.unwrap_or(true);
+        let include_screenshot = input.include_screenshot.unwrap_or(true);
+        let requested_id = input
+            .line_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (entry, is_latest, active_work_uid) = {
+            let mut rt_guard = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let rt = &mut *rt_guard;
+            let latest_id = rt.line_ring.latest().map(|e| e.line_id.clone());
+            let target_id = if let Some(id) = requested_id {
+                rt.line_ring.get(id).map(|e| e.line_id.clone())
             } else {
-                rt.line_ring.latest().cloned()
+                latest_id.clone()
             };
-            found.ok_or_else(|| {
+            let Some(target_id) = target_id else {
+                return Err(DbError::NotFound(
+                    "No dialogue line available in snapshot ring to mine".into(),
+                ));
+            };
+            if include_audio {
+                rt.line_ring
+                    .attach_audio_from_ring(&target_id, &rt.audio_ring, 400, 1200);
+            }
+            let entry = rt.line_ring.get(&target_id).cloned().ok_or_else(|| {
                 DbError::NotFound("No dialogue line available in snapshot ring to mine".into())
-            })?
+            })?;
+            let is_latest = latest_id.as_deref() == Some(entry.line_id.as_str());
+            let active_work_uid = rt.work_uid.clone();
+            (entry, is_latest, active_work_uid)
         };
 
         let now = chrono::Utc::now().timestamp_millis();
-        let include_audio = input.include_audio.unwrap_or(true);
-        let include_screenshot = input.include_screenshot.unwrap_or(true);
         let audio_wav_base64 = if include_audio {
             entry.audio_wav_base64.clone()
         } else {
             None
         };
         let screenshot_data_url = if include_screenshot {
-            entry.screenshot_data_url.clone()
+            entry.screenshot_data_url.clone().or_else(|| {
+                if !is_latest {
+                    return None;
+                }
+                self.inner.capture.last_preview_png().map(|png| {
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(png)
+                    )
+                })
+            })
         } else {
             None
         };
-        let has_audio = audio_wav_base64.is_some() || entry.has_audio;
-        let has_screenshot = screenshot_data_url.is_some() || entry.has_screenshot;
+        let has_audio = include_audio && (audio_wav_base64.is_some() || entry.has_audio);
+        let audio_duration_ms = if has_audio {
+            entry.audio_duration_ms
+        } else {
+            0
+        };
+        let has_screenshot =
+            include_screenshot && (screenshot_data_url.is_some() || entry.has_screenshot);
 
         let expression = input
             .expression
@@ -4366,8 +4402,9 @@ impl PlayController {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
+        let effective_work_uid = entry.work_uid.clone().or(active_work_uid);
         let mut telemetry_recorded = false;
-        if let Some(work_uid) = entry.work_uid.clone() {
+        if let Some(work_uid) = effective_work_uid.clone() {
             let headword = expression
                 .clone()
                 .unwrap_or_else(|| entry.text.chars().take(24).collect());
@@ -4400,12 +4437,12 @@ impl PlayController {
 
         Ok(MinePlayLineResult {
             line_id: entry.line_id,
-            work_uid: entry.work_uid,
+            work_uid: effective_work_uid,
             sentence: entry.text,
             expression,
             reading,
             has_audio,
-            audio_duration_ms: entry.audio_duration_ms,
+            audio_duration_ms,
             has_screenshot,
             audio_wav_base64,
             screenshot_data_url,
@@ -6022,6 +6059,105 @@ mod tests {
             find("犬").is_none(),
             "single-lookup word should not be marked as lookup_leech"
         );
+
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mine_play_line_refreshes_post_line_audio_and_respects_include_flags() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "Tsukihime",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+        let work_uid = work.work.uid.clone();
+
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+
+        // Emit a dialogue line BEFORE voice audio finishes arriving in the PCM ring.
+        let line_ts = 50_000i64;
+        let line = ctrl
+            .emit_finalized_line(
+                Some(work_uid.clone()),
+                "t-main".into(),
+                "魔眼が見える。".into(),
+                "kyaru:hook",
+                line_ts,
+            )
+            .await;
+
+        // Voice audio arrives after the line appeared (covering 49_500..51_500ms at 48kHz stereo).
+        let samples = vec![600i16; 48_000 * 2 * 2];
+        ctrl.push_audio_pcm(&samples, 51_500);
+
+        let mined = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(line.line_id.clone()),
+                expression: Some("魔眼".into()),
+                reading: Some("まがん".into()),
+                anki_note_id: None,
+                include_audio: Some(true),
+                include_screenshot: Some(true),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(mined.line_id, line.line_id);
+        assert_eq!(mined.work_uid.as_deref(), Some(work_uid.as_str()));
+        assert_eq!(mined.sentence, "魔眼が見える。");
+        assert_eq!(mined.expression.as_deref(), Some("魔眼"));
+        assert_eq!(mined.reading.as_deref(), Some("まがん"));
+        assert!(mined.has_audio);
+        assert!(mined.audio_duration_ms >= 1500);
+        assert!(mined.audio_wav_base64.as_deref().is_some_and(|b| !b.is_empty()));
+        assert!(mined.telemetry_recorded);
+
+        // Verify mining_events row recorded headword and has_audio = 1.
+        let (headword, has_audio): (String, i64) = db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT headword, has_audio FROM mining_events ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(headword, "魔眼");
+        assert_eq!(has_audio, 1);
+
+        // Respect include_audio = false and include_screenshot = false.
+        let muted = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(line.line_id.clone()),
+                expression: Some("魔眼".into()),
+                reading: Some("まがん".into()),
+                anki_note_id: None,
+                include_audio: Some(false),
+                include_screenshot: Some(false),
+            })
+            .await
+            .unwrap();
+        assert!(!muted.has_audio);
+        assert_eq!(muted.audio_duration_ms, 0);
+        assert!(muted.audio_wav_base64.is_none());
+        assert!(!muted.has_screenshot);
+        assert!(muted.screenshot_data_url.is_none());
 
         ctrl.shutdown().await;
     }

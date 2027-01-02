@@ -51,9 +51,20 @@ function mockElementRect(
   } as DOMRect);
 }
 
+const DEFAULT_INNER_WIDTH = window.innerWidth;
+const DEFAULT_INNER_HEIGHT = window.innerHeight;
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  Object.defineProperty(window, "innerWidth", {
+    value: DEFAULT_INNER_WIDTH,
+    configurable: true,
+  });
+  Object.defineProperty(window, "innerHeight", {
+    value: DEFAULT_INNER_HEIGHT,
+    configurable: true,
+  });
 });
 
 describe("OverlayWindowApp", () => {
@@ -818,5 +829,421 @@ describe("OverlayWindowApp", () => {
     for (const box of boxes) {
       expect(box.getAttribute("data-hook-enhanced")).toBeNull();
     }
+  });
+
+  it("registers root and nested child popup rects in setPlayOverlayHitRegions with allowClickThrough=false, then removes them and restores click-through on close", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    const hitRegionsSpy = vi.spyOn(services, "setPlayOverlayHitRegions");
+
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-hit-1",
+      currentText: "図書館で勉強する",
+      config: {
+        ...base.config,
+        mode: "floating_card",
+        showCard: "always",
+        clickThrough: true,
+        hoverLookup: false,
+        dictionaryOpacity: 0.9,
+      },
+    });
+
+    vi.spyOn(services, "lookupDictionaryTerms").mockImplementation(async (req) => {
+      if (req.text.startsWith("書物")) {
+        return {
+          query: req.text,
+          matchedLength: 2,
+          entries: [
+            {
+              headword: "書物",
+              reading: "しょもつ",
+              tags: [],
+              deinflectionTrace: [],
+              pitchAccents: [],
+              frequencies: [],
+              definitions: [
+                { dictionary: "JMdict", tags: ["n"], glosses: ["books; writings"] },
+              ],
+            },
+          ],
+        };
+      }
+      return {
+        query: req.text,
+        matchedLength: 3,
+        entries: [
+          {
+            headword: "図書館",
+            reading: "としょかん",
+            tags: [],
+            deinflectionTrace: [],
+            pitchAccents: [],
+            frequencies: [],
+            definitions: [
+              {
+                dictionary: "JMdict",
+                tags: ["n"],
+                glosses: ["書物を集めて閲覧させる施設"],
+              },
+            ],
+          },
+        ],
+      };
+    });
+
+    // Give mounted `[data-overlay-hit="popup"]` nodes non-zero DOM rects so collectElementPixelRect captures them.
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.getAttribute("data-overlay-hit") === "popup") {
+          const depth = Number(this.getAttribute("data-overlay-popup-depth") ?? "0");
+          const left = Number.parseFloat(this.style.left) || 100 + depth * 60;
+          const top = Number.parseFloat(this.style.top) || 100 + depth * 40;
+          const width = Number.parseFloat(this.style.width) || 400;
+          const height = 240;
+          return {
+            x: left,
+            y: top,
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+            width,
+            height,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return origGetRect.call(this);
+      },
+    );
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const row = main.querySelector(".hook-card-row") as HTMLElement;
+    fireEvent.keyDown(window, { key: "Shift" });
+    fireEvent.click(row);
+
+    const rootGloss = await screen.findByText("書物を集めて閲覧させる施設");
+    const rootPopup = main.querySelector(
+      '[data-overlay-popup-depth="0"]',
+    ) as HTMLElement;
+    expect(rootPopup).toBeTruthy();
+
+    await waitFor(() => {
+      const last = hitRegionsSpy.mock.calls[hitRegionsSpy.mock.calls.length - 1];
+      expect(last[1]).toBe(false);
+      expect(
+        last[0].some(
+          (r) =>
+            r.width === Number.parseFloat(rootPopup.style.width) &&
+            r.height === 240,
+        ),
+      ).toBe(true);
+    });
+
+    // Shift+click Japanese gloss inside root popup -> opens depth-1 child popup.
+    fireEvent.click(rootGloss, { shiftKey: true, clientX: 220, clientY: 200 });
+    await screen.findByText("books; writings");
+
+    const popups = Array.from(
+      main.querySelectorAll<HTMLElement>('[data-overlay-hit="popup"]'),
+    );
+    expect(popups).toHaveLength(2);
+
+    await waitFor(() => {
+      const last = hitRegionsSpy.mock.calls[hitRegionsSpy.mock.calls.length - 1];
+      expect(last[1]).toBe(false);
+      const popupRects = last[0].filter((r) => r.height === 240);
+      expect(popupRects).toHaveLength(2);
+    });
+
+    // Close all popups via root close button -> popup rects removed and click-through restored.
+    fireEvent.keyUp(window, { key: "Shift" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close dictionary lookup" }),
+    );
+
+    await waitFor(() => {
+      expect(main.querySelectorAll('[data-overlay-hit="popup"]')).toHaveLength(0);
+      const last = hitRegionsSpy.mock.calls[hitRegionsSpy.mock.calls.length - 1];
+      expect(last[1]).toBe(true);
+      expect(last[0].filter((r) => r.height === 240)).toHaveLength(0);
+    });
+  });
+
+  it("swallows outside clicks to close open popups without leaking to the game", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    const hitRegionsSpy = vi.spyOn(services, "setPlayOverlayHitRegions");
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-outside-click",
+      currentText: "空が青い",
+      config: {
+        ...base.config,
+        mode: "floating_card",
+        showCard: "always",
+        clickThrough: true,
+      },
+    });
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "空が青い",
+      matchedLength: 1,
+      entries: [
+        {
+          headword: "空",
+          reading: "そら",
+          tags: [],
+          deinflectionTrace: [],
+          pitchAccents: [],
+          frequencies: [],
+          definitions: [{ dictionary: "JMdict", tags: ["n"], glosses: ["sky"] }],
+        },
+      ],
+    });
+
+    const outerClickSpy = vi.fn();
+    render(
+      <div onClick={outerClickSpy}>
+        <OverlayWindowApp services={services} />
+      </div>,
+    );
+
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const row = main.querySelector(".hook-card-row") as HTMLElement;
+    fireEvent.keyDown(window, { key: "Shift" });
+    fireEvent.click(row);
+    fireEvent.keyUp(window, { key: "Shift" });
+
+    await screen.findByText("sky");
+    expect(main.className).toContain("pointer-events-auto");
+    expect(main.querySelector(".hook-card-match")).toBeTruthy();
+
+    // Clicking outside the popup on <main> closes it without bubbling to outer container.
+    fireEvent.click(main);
+
+    await waitFor(() => {
+      expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(0);
+      expect(main.querySelector(".hook-card-match")).toBeNull();
+      expect(main.className).toContain("pointer-events-none");
+    });
+    expect(outerClickSpy).not.toHaveBeenCalled();
+
+    const last = hitRegionsSpy.mock.calls[hitRegionsSpy.mock.calls.length - 1];
+    expect(last[1]).toBe(true);
+  });
+
+  it("unwinds nested popups one level per Esc and clears highlights when empty; clicking an earlier popup truncates children above it", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-nested",
+      currentText: "図書館へ行く",
+      config: {
+        ...base.config,
+        mode: "floating_card",
+        showCard: "always",
+        clickThrough: true,
+      },
+    });
+
+    vi.spyOn(services, "lookupDictionaryTerms").mockImplementation(async (req) => {
+      if (req.text.startsWith("文書")) {
+        return {
+          query: req.text,
+          matchedLength: 2,
+          entries: [
+            {
+              headword: "文書",
+              reading: "ぶんしょ",
+              tags: [],
+              deinflectionTrace: [],
+              pitchAccents: [],
+              frequencies: [],
+              definitions: [
+                { dictionary: "JMdict", tags: ["n"], glosses: ["document"] },
+              ],
+            },
+          ],
+        };
+      }
+      if (req.text.startsWith("書物")) {
+        return {
+          query: req.text,
+          matchedLength: 2,
+          entries: [
+            {
+              headword: "書物",
+              reading: "しょもつ",
+              tags: [],
+              deinflectionTrace: [],
+              pitchAccents: [],
+              frequencies: [],
+              definitions: [
+                { dictionary: "JMdict", tags: ["n"], glosses: ["文書を綴じた本"] },
+              ],
+            },
+          ],
+        };
+      }
+      return {
+        query: req.text,
+        matchedLength: 3,
+        entries: [
+          {
+            headword: "図書館",
+            reading: "としょかん",
+            tags: [],
+            deinflectionTrace: [],
+            pitchAccents: [],
+            frequencies: [],
+            definitions: [
+              { dictionary: "JMdict", tags: ["n"], glosses: ["書物を集めた場所"] },
+            ],
+          },
+        ],
+      };
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const row = main.querySelector(".hook-card-row") as HTMLElement;
+    fireEvent.keyDown(window, { key: "Shift" });
+    fireEvent.click(row);
+
+    const gloss0 = await screen.findByText("書物を集めた場所");
+    fireEvent.click(gloss0, { shiftKey: true, clientX: 200, clientY: 200 });
+
+    const gloss1 = await screen.findByText("文書を綴じた本");
+    fireEvent.click(gloss1, { shiftKey: true, clientX: 240, clientY: 240 });
+
+    await screen.findByText("document");
+    expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(3);
+    expect(main.querySelector(".hook-card-match")?.textContent).toBe("図書館");
+
+    // 1st Esc unwinds depth 2 -> 2 popups remain, highlight preserved.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(2);
+    });
+    expect(main.querySelector(".hook-card-match")?.textContent).toBe("図書館");
+
+    // Re-open depth 2, then click inside depth-0 popup to close all child popups above it.
+    fireEvent.click(await screen.findByText("文書を綴じた本"), {
+      shiftKey: true,
+      clientX: 240,
+      clientY: 240,
+    });
+    await screen.findByText("document");
+    expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(3);
+
+    fireEvent.keyUp(window, { key: "Shift" });
+    const rootPopup = main.querySelector(
+      '[data-overlay-popup-depth="0"]',
+    ) as HTMLElement;
+    fireEvent.click(rootPopup);
+    await waitFor(() => {
+      expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(1);
+    });
+    expect(main.querySelector(".hook-card-match")?.textContent).toBe("図書館");
+
+    // Final Esc closes root popup and clears Hook Card highlight.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(main.querySelectorAll('[data-overlay-popup="true"]')).toHaveLength(0);
+      expect(main.querySelector(".hook-card-match")).toBeNull();
+    });
+  });
+
+  it("anchors popup beside the looked-up word's anchorRect without obscuring it and applies dictionaryOpacity from overlay.config", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      ocrOtherText: true,
+      currentLineId: "line-anchor",
+      currentText: "下端の台詞",
+      ocrFrameWidth: 1280,
+      ocrFrameHeight: 720,
+      ocrLines: [
+        { text: "上部の看板", x: 180, y: 70, width: 140, height: 32, confidence: 0.99 },
+      ],
+      config: {
+        ...base.config,
+        mode: "floating_card",
+        showCard: "always",
+        autoAlign: false,
+        clickThrough: false,
+        dictionaryOpacity: 0.68,
+      },
+    });
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "下端",
+      matchedLength: 2,
+      entries: [],
+    });
+
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 720, configurable: true });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    // Mock word rect near bottom edge of viewport -> popup should flip ABOVE anchorRect.
+    const row = main.querySelector(".hook-card-row") as HTMLElement;
+    mockElementRect(row, { left: 260, top: 610, width: 96, height: 30 });
+    fireEvent.click(row);
+
+    const hookPopup = await screen.findByRole("region", {
+      name: "Overlay Dictionary Lookup",
+    });
+    expect(hookPopup.getAttribute("data-overlay-popup-placement")).toBe("above");
+    expect(Number.parseFloat(hookPopup.style.left)).toBe(260);
+    expect(
+      Number.parseFloat(hookPopup.style.top) +
+        Number.parseFloat(hookPopup.style.maxHeight),
+    ).toBeLessThanOrEqual(610);
+    expect(hookPopup.style.opacity).toBe("0.68");
+    expect(hookPopup.style.getPropertyValue("--kyaru-dict-opacity")).toBe("0.68");
+
+    // Now click OCR box near top edge (y=70, height=32) -> popup should anchor BELOW anchorRect.
+    const ocrBox = main.querySelector(".kyaru-ocr-box") as HTMLElement;
+    mockElementRect(ocrBox, { left: 180, top: 70, width: 140, height: 32 });
+    fireEvent.click(ocrBox, { clientX: 200, clientY: 85 });
+
+    await waitFor(() => {
+      const ocrPopup = screen.getByRole("region", {
+        name: "Overlay Dictionary Lookup",
+      });
+      expect(ocrPopup.getAttribute("data-overlay-popup-placement")).toBe("below");
+      expect(Number.parseFloat(ocrPopup.style.left)).toBe(180);
+      expect(Number.parseFloat(ocrPopup.style.top)).toBeGreaterThanOrEqual(102);
+    });
   });
 });

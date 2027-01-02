@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -13,6 +19,7 @@ import type {
   DictionaryEntry,
   DictionaryLookupResponse,
   DictionaryMineResult,
+  LookupKey,
 } from "../services/types";
 import { useHachidoriRuntime } from "./embeddedRuntime";
 
@@ -27,6 +34,8 @@ export interface DictionaryPopupContext {
   workUid?: string;
   unitUid?: string;
   sourceTitle?: string;
+  /** Optional telemetry source identifier forwarded to `ingestLookupEvent` (e.g. `"kyaru:play_overlay"`). */
+  source?: string;
   mediaKind?: "novel" | "manga" | "video";
   screenshotDataUrl?: string;
   screenshotFilename?: string;
@@ -40,6 +49,44 @@ export interface DictionaryPopupContext {
   anchor?: DictionaryPopupAnchor;
 }
 
+export interface DictionaryMineActionMeta {
+  glossary: string;
+  pitchAccent: string | null;
+}
+
+export type DictionaryMineAction = (
+  entry: DictionaryEntry,
+  idx: number,
+  meta: DictionaryMineActionMeta,
+) => Promise<DictionaryMineResult | void>;
+
+export interface NestedLookupAnchorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface NestedLookupRequest {
+  query: string;
+  sentence: string;
+  anchorRect: NestedLookupAnchorRect;
+  byHover: boolean;
+}
+
+export interface ExtractedJapaneseQuery {
+  query: string;
+  sentence: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface ExtractedJapaneseLookup {
+  query: string;
+  sentence: string;
+  anchorRect: NestedLookupAnchorRect;
+}
+
 export interface DictionaryPopupProps {
   services: AppServices;
   context: DictionaryPopupContext;
@@ -48,6 +95,297 @@ export interface DictionaryPopupProps {
   recordTelemetry?: boolean;
   /** When true, renders embedded inside a parent lookup card instead of a fixed floating dialog. */
   inline?: boolean;
+  /** Optional custom mining handler (e.g. Play overlay `minePlayLine`). Replaces `services.mineDictionaryEntry`. */
+  mineAction?: DictionaryMineAction;
+  /** Optional label for the Mine button. Defaults to `"Mine to Anki"`. */
+  mineButtonLabel?: string;
+  /** Optional callback triggered when hovering or clicking Japanese text inside definition glosses. */
+  onNestedLookup?: (req: NestedLookupRequest) => void;
+  /** Modifier or mouse key that triggers nested lookups inside definitions. Defaults to `"shift"`. */
+  nestedLookupKey?: LookupKey;
+  /** Native/external lookup-key held state (OR-ed with DOM modifier keys). */
+  nestedLookupKeyHeld?: boolean;
+  /** When true, hovering Japanese text inside definitions triggers nested lookup after `nestedHoverDelayMs` even without holding the lookup key. */
+  nestedHoverLookup?: boolean;
+  /** Debounce delay in ms for nested hover lookups. Defaults to 180. */
+  nestedHoverDelayMs?: number;
+  /** Optional callback invoked when a dictionary lookup completes. */
+  onLookupResult?: (result: DictionaryLookupResponse) => void;
+}
+
+const JAPANESE_LOOKUP_CHAR_RE =
+  /[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\u3006\uff66-\uff9f]/;
+
+const SENTENCE_DELIMITER_RE = /[。！？!?\n]/;
+
+function extractGlossSentenceAround(fullText: string, offset: number): string {
+  let start = offset;
+  while (start > 0 && !SENTENCE_DELIMITER_RE.test(fullText[start - 1])) {
+    start -= 1;
+  }
+  let end = offset;
+  while (end < fullText.length && !SENTENCE_DELIMITER_RE.test(fullText[end])) {
+    end += 1;
+  }
+  if (end < fullText.length && /[。！？!?]/.test(fullText[end])) {
+    end += 1;
+  }
+  return fullText.slice(start, end).replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Pure helper that extracts a contiguous Japanese lookup query starting at `offset`
+ * inside `text`, together with its surrounding sentence.
+ */
+export function extractJapaneseQueryFromOffset(
+  text: string,
+  offset: number,
+  maxChars = 16,
+): ExtractedJapaneseQuery | null {
+  if (!text || offset < 0 || offset > text.length) return null;
+
+  let start = Math.min(offset, text.length - 1);
+  if (!JAPANESE_LOOKUP_CHAR_RE.test(text[start])) {
+    if (
+      offset === text.length &&
+      start > 0 &&
+      JAPANESE_LOOKUP_CHAR_RE.test(text[start - 1])
+    ) {
+      start -= 1;
+    } else {
+      return null;
+    }
+  }
+
+  const cap = Math.max(1, Math.min(64, maxChars || 16));
+  let end = start;
+  while (
+    end < text.length &&
+    end - start < cap &&
+    JAPANESE_LOOKUP_CHAR_RE.test(text[end])
+  ) {
+    end += 1;
+  }
+
+  const query = text.slice(start, end).trim();
+  if (!query) return null;
+
+  const sentence =
+    extractGlossSentenceAround(text, start) ||
+    text.replace(/\s+/g, " ").trim();
+
+  return {
+    query,
+    sentence,
+    startOffset: start,
+    endOffset: end,
+  };
+}
+
+export function isNestedLookupModifierActive(
+  event: {
+    shiftKey?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    button?: number;
+    buttons?: number;
+  },
+  lookupKey: LookupKey = "shift",
+  lookupKeyHeld = false,
+): boolean {
+  if (lookupKeyHeld || event.shiftKey) return true;
+  switch (lookupKey) {
+    case "shift":
+      return Boolean(event.shiftKey);
+    case "ctrl":
+      return Boolean(event.ctrlKey);
+    case "alt":
+      return Boolean(event.altKey);
+    case "meta":
+      return Boolean(event.metaKey);
+    case "mouse_middle":
+      return ((event.buttons ?? 0) & 4) !== 0 || event.button === 1;
+    case "mouse_back":
+      return ((event.buttons ?? 0) & 8) !== 0 || event.button === 3;
+    case "mouse_forward":
+      return ((event.buttons ?? 0) & 16) !== 0 || event.button === 4;
+  }
+}
+
+function domRectToAnchorRect(
+  rect: DOMRect | DOMRectReadOnly | null | undefined,
+): NestedLookupAnchorRect | null {
+  if (!rect) return null;
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height)
+  ) {
+    return null;
+  }
+  if (rect.width <= 0 && rect.height <= 0) return null;
+  return {
+    x: rect.left,
+    y: rect.top,
+    width: Math.max(1, rect.width),
+    height: Math.max(1, rect.height),
+  };
+}
+
+function measureTextRangeRect(
+  doc: Document,
+  textNode: Node,
+  startOffset: number,
+  endOffset: number,
+): NestedLookupAnchorRect | null {
+  if (typeof doc.createRange !== "function") return null;
+  try {
+    const range = doc.createRange();
+    range.setStart(textNode, startOffset);
+    range.setEnd(textNode, endOffset);
+    return domRectToAnchorRect(range.getBoundingClientRect());
+  } catch {
+    return null;
+  }
+}
+
+function resolveTextNodeAtCaret(
+  node: Node | null,
+  offset: number,
+): { textNode: Text; offset: number } | null {
+  if (!node) return null;
+  if (node.nodeType === Node.TEXT_NODE) {
+    return { textNode: node as Text, offset };
+  }
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const child =
+      node.childNodes[offset] ??
+      node.childNodes[Math.max(0, offset - 1)] ??
+      node.firstChild;
+    if (child && child.nodeType === Node.TEXT_NODE) {
+      return { textNode: child as Text, offset: 0 };
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a Japanese lookup query, surrounding sentence, and bounding `anchorRect`
+ * at `(clientX, clientY)` inside a definition gloss element.
+ * Uses `caretPositionFromPoint` / `caretRangeFromPoint` when available, with a
+ * clean DOM node fallback for environments (like jsdom) where caret APIs are absent.
+ */
+export function extractJapaneseLookupAtPoint(
+  clientX: number,
+  clientY: number,
+  target: EventTarget | null,
+  rootEl?: HTMLElement | null,
+  maxChars = 16,
+): ExtractedJapaneseLookup | null {
+  const doc =
+    rootEl?.ownerDocument ??
+    (target instanceof Node ? target.ownerDocument : null) ??
+    (typeof document !== "undefined" ? document : null);
+  if (!doc) return null;
+
+  const docWithCaret = doc as Document & {
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+
+  let caretNode: Node | null = null;
+  let caretOffset = 0;
+  let caretRange: Range | null = null;
+  let caretApiHit = false;
+
+  if (typeof docWithCaret.caretPositionFromPoint === "function") {
+    const pos = docWithCaret.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      caretApiHit = true;
+      caretNode = pos.offsetNode;
+      caretOffset = pos.offset;
+    }
+  }
+  if (!caretApiHit && typeof docWithCaret.caretRangeFromPoint === "function") {
+    const range = docWithCaret.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      caretApiHit = true;
+      caretRange = range;
+      caretNode = range.startContainer;
+      caretOffset = range.startOffset;
+    }
+  }
+
+  if (caretApiHit && caretNode) {
+    const resolved = resolveTextNodeAtCaret(caretNode, caretOffset);
+    if (!resolved) return null;
+    if (rootEl && !rootEl.contains(resolved.textNode)) return null;
+
+    const raw = resolved.textNode.textContent ?? "";
+    const match = extractJapaneseQueryFromOffset(raw, resolved.offset, maxChars);
+    if (!match) return null;
+
+    const anchorRect =
+      measureTextRangeRect(
+        doc,
+        resolved.textNode,
+        match.startOffset,
+        match.endOffset,
+      ) ??
+      domRectToAnchorRect(caretRange?.getBoundingClientRect?.()) ??
+      domRectToAnchorRect(resolved.textNode.parentElement?.getBoundingClientRect()) ??
+      domRectToAnchorRect(rootEl?.getBoundingClientRect()) ?? {
+        x: clientX,
+        y: clientY,
+        width: 16,
+        height: 18,
+      };
+
+    return {
+      query: match.query,
+      sentence: match.sentence,
+      anchorRect,
+    };
+  }
+
+  // Fallback when caretPositionFromPoint / caretRangeFromPoint are absent or returned null
+  const fallbackNode: Node | null =
+    target instanceof Node && (!rootEl || rootEl.contains(target))
+      ? target
+      : (rootEl ?? null);
+  if (!fallbackNode) return null;
+
+  const raw = fallbackNode.textContent ?? "";
+  const firstJaIdx = raw.search(JAPANESE_LOOKUP_CHAR_RE);
+  if (firstJaIdx < 0) return null;
+
+  const match = extractJapaneseQueryFromOffset(raw, firstJaIdx, maxChars);
+  if (!match) return null;
+
+  const fallbackEl =
+    fallbackNode.nodeType === Node.ELEMENT_NODE
+      ? (fallbackNode as Element)
+      : fallbackNode.parentElement;
+
+  const anchorRect =
+    domRectToAnchorRect(fallbackEl?.getBoundingClientRect()) ??
+    domRectToAnchorRect(rootEl?.getBoundingClientRect()) ?? {
+      x: clientX,
+      y: clientY,
+      width: 16,
+      height: 18,
+    };
+
+  return {
+    query: match.query,
+    sentence: match.sentence,
+    anchorRect,
+  };
 }
 
 function formatPitchBadge(positions: number[]): string {
@@ -69,6 +407,14 @@ export function DictionaryPopup({
   onClose,
   recordTelemetry = true,
   inline = false,
+  mineAction,
+  mineButtonLabel = "Mine to Anki",
+  onNestedLookup,
+  nestedLookupKey = "shift",
+  nestedLookupKeyHeld = false,
+  nestedHoverLookup = false,
+  nestedHoverDelayMs = 180,
+  onLookupResult,
 }: DictionaryPopupProps) {
   const embedded = useHachidoriRuntime();
   const useEmbedded = Boolean(embedded?.isEmbeddedMode);
@@ -87,6 +433,104 @@ export function DictionaryPopup({
   const openedAtRef = useRef<number>(Date.now());
   const topEntryRef = useRef<DictionaryEntry | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
+  const onLookupResultRef = useRef(onLookupResult);
+  onLookupResultRef.current = onLookupResult;
+  const onNestedLookupRef = useRef(onNestedLookup);
+  onNestedLookupRef.current = onNestedLookup;
+
+  const hoverTimerRef = useRef<number | null>(null);
+  const pendingHoverKeyRef = useRef<string | null>(null);
+  const lastTriggeredHoverKeyRef = useRef<string | null>(null);
+  const lastGlossPointerRef = useRef<{
+    clientX: number;
+    clientY: number;
+    target: EventTarget | null;
+    glossEl: HTMLElement;
+  } | null>(null);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    pendingHoverKeyRef.current = null;
+  }, []);
+
+  const scheduleNestedHoverLookup = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      target: EventTarget | null,
+      glossEl: HTMLElement,
+    ) => {
+      if (!onNestedLookupRef.current) return;
+      const extracted = extractJapaneseLookupAtPoint(
+        clientX,
+        clientY,
+        target,
+        glossEl,
+        embeddedScanLength ?? 16,
+      );
+      if (!extracted) {
+        clearHoverTimer();
+        lastTriggeredHoverKeyRef.current = null;
+        return;
+      }
+
+      const hoverKey = `${extracted.query}\0${extracted.sentence}`;
+      if (
+        hoverKey === lastTriggeredHoverKeyRef.current ||
+        hoverKey === pendingHoverKeyRef.current
+      ) {
+        return;
+      }
+
+      clearHoverTimer();
+      pendingHoverKeyRef.current = hoverKey;
+      const delayMs = Math.max(0, nestedHoverDelayMs);
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        pendingHoverKeyRef.current = null;
+        lastTriggeredHoverKeyRef.current = hoverKey;
+        onNestedLookupRef.current?.({
+          query: extracted.query,
+          sentence: extracted.sentence,
+          anchorRect: extracted.anchorRect,
+          byHover: true,
+        });
+      }, delayMs);
+    },
+    [clearHoverTimer, embeddedScanLength, nestedHoverDelayMs],
+  );
+
+  useEffect(() => {
+    if (!onNestedLookup) {
+      clearHoverTimer();
+      lastTriggeredHoverKeyRef.current = null;
+      lastGlossPointerRef.current = null;
+      return;
+    }
+    if (nestedLookupKeyHeld && lastGlossPointerRef.current) {
+      const p = lastGlossPointerRef.current;
+      scheduleNestedHoverLookup(p.clientX, p.clientY, p.target, p.glossEl);
+    } else if (!nestedLookupKeyHeld && !nestedHoverLookup) {
+      clearHoverTimer();
+    }
+  }, [
+    clearHoverTimer,
+    nestedHoverLookup,
+    nestedLookupKeyHeld,
+    onNestedLookup,
+    scheduleNestedHoverLookup,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      clearHoverTimer();
+      lastTriggeredHoverKeyRef.current = null;
+      lastGlossPointerRef.current = null;
+    };
+  }, [clearHoverTimer, context.query]);
 
   // Fetch lookup from Embedded Hachidori (hoshidicts Wasm) or Hachidori Relay / Yomitan API
   useEffect(() => {
@@ -123,6 +567,7 @@ export function DictionaryPopup({
               reading: top?.reading || undefined,
               contextSentence: context.sentence || undefined,
               dwellMs,
+              ...(context.source !== undefined ? { source: context.source } : {}),
             })
             .catch(() => {});
         }
@@ -241,6 +686,7 @@ export function DictionaryPopup({
         if (!cancelled) {
           setResult(res);
           topEntryRef.current = res.entries[0] ?? null;
+          onLookupResultRef.current?.(res);
         }
       })
       .catch((err) => {
@@ -259,6 +705,7 @@ export function DictionaryPopup({
     context.sentence,
     context.workUid,
     context.unitUid,
+    context.source,
     recordTelemetry,
     useEmbedded,
     embeddedInstalled,
@@ -295,6 +742,23 @@ export function DictionaryPopup({
       const pitchStr = entry.pitchAccents
         .map((p) => `${p.dictionary}: ${formatPitchBadge(p.positions)}`)
         .join(" / ");
+      const glossary = entryGlossaryPlainText(entry);
+      const pitchAccent = pitchStr || null;
+
+      if (mineAction) {
+        const res = await mineAction(entry, idx, { glossary, pitchAccent });
+        const mined: DictionaryMineResult = res ?? {
+          ankiNoteId: 0,
+          deckName: "",
+          modelName: "",
+          headword: entry.headword,
+          hasAudio: false,
+          hasScreenshot: false,
+        };
+        setMinedMap((prev) => ({ ...prev, [idx]: mined }));
+        return;
+      }
+
       let screenshotDataUrl = context.screenshotDataUrl || null;
       if (!screenshotDataUrl && context.captureScreenshot) {
         try {
@@ -306,9 +770,9 @@ export function DictionaryPopup({
       const mined = await services.mineDictionaryEntry({
         headword: entry.headword,
         reading: entry.reading || null,
-        glossary: entryGlossaryPlainText(entry),
+        glossary,
         sentence: context.sentence || null,
-        pitchAccent: pitchStr || null,
+        pitchAccent,
         workUid: context.workUid || null,
         unitUid: context.unitUid || null,
         sourceTitle: context.sourceTitle || null,
@@ -327,6 +791,63 @@ export function DictionaryPopup({
     } finally {
       setMiningIdx(null);
     }
+  };
+
+  const handleGlossClick = (e: ReactMouseEvent<HTMLLIElement>) => {
+    if (!onNestedLookupRef.current) return;
+    if (
+      !isNestedLookupModifierActive(e, nestedLookupKey, nestedLookupKeyHeld)
+    ) {
+      return;
+    }
+    const extracted = extractJapaneseLookupAtPoint(
+      e.clientX,
+      e.clientY,
+      e.target,
+      e.currentTarget,
+      embeddedScanLength ?? 16,
+    );
+    if (!extracted) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearHoverTimer();
+    lastTriggeredHoverKeyRef.current = `${extracted.query}\0${extracted.sentence}`;
+    onNestedLookupRef.current({
+      query: extracted.query,
+      sentence: extracted.sentence,
+      anchorRect: extracted.anchorRect,
+      byHover: false,
+    });
+  };
+
+  const handleGlossMouseMove = (e: ReactMouseEvent<HTMLLIElement>) => {
+    if (!onNestedLookupRef.current) return;
+    lastGlossPointerRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      target: e.target,
+      glossEl: e.currentTarget,
+    };
+    const hoverAllowed =
+      nestedHoverLookup ||
+      isNestedLookupModifierActive(e, nestedLookupKey, nestedLookupKeyHeld);
+    if (!hoverAllowed) {
+      clearHoverTimer();
+      lastTriggeredHoverKeyRef.current = null;
+      return;
+    }
+    scheduleNestedHoverLookup(
+      e.clientX,
+      e.clientY,
+      e.target,
+      e.currentTarget,
+    );
+  };
+
+  const handleGlossMouseLeave = () => {
+    lastGlossPointerRef.current = null;
+    clearHoverTimer();
+    lastTriggeredHoverKeyRef.current = null;
   };
 
   const handleCopy = (entry: DictionaryEntry, idx: number) => {
@@ -500,7 +1021,7 @@ export function DictionaryPopup({
                         ) : (
                           <Plus className="h-3 w-3" />
                         )}
-                        Mine to Anki
+                        {mineButtonLabel}
                       </button>
                     )}
                   </div>
@@ -524,7 +1045,19 @@ export function DictionaryPopup({
                       </div>
                       <ol className="list-decimal space-y-0.5 pl-4 text-[11px] leading-relaxed text-[var(--m3-on-surface)]">
                         {def.glosses.slice(0, 6).map((g, gIdx) => (
-                          <li key={gIdx}>{g}</li>
+                          <li
+                            key={gIdx}
+                            data-dict-gloss="true"
+                            onClick={onNestedLookup ? handleGlossClick : undefined}
+                            onMouseMove={
+                              onNestedLookup ? handleGlossMouseMove : undefined
+                            }
+                            onMouseLeave={
+                              onNestedLookup ? handleGlossMouseLeave : undefined
+                            }
+                          >
+                            {g}
+                          </li>
                         ))}
                       </ol>
                     </div>

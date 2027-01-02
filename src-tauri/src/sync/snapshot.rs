@@ -604,6 +604,8 @@ pub struct LookupEventSnapshot {
     pub logical_date: String,
     pub dwell_ms: i64,
     pub mined_event_uid: Option<String>,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1355,7 +1357,8 @@ pub fn load_local_events_conn(conn: &Connection) -> Result<EventChunkPayload, Sy
             .prepare(
                 "SELECT le.uid, le.session_uid, w.uid, u.uid, le.reading_event_uid,
                         le.headword, le.reading, le.surface, le.context_sentence,
-                        le.timestamp_ms, le.logical_date, le.dwell_ms, le.mined_event_uid
+                        le.timestamp_ms, le.logical_date, le.dwell_ms, le.mined_event_uid,
+                        le.source
                  FROM lookup_events le
                  JOIN works w ON w.id = le.work_id
                  LEFT JOIN units u ON u.id = le.unit_id
@@ -1378,6 +1381,7 @@ pub fn load_local_events_conn(conn: &Connection) -> Result<EventChunkPayload, Sy
                     logical_date: r.get(10)?,
                     dwell_ms: r.get(11)?,
                     mined_event_uid: r.get(12)?,
+                    source: r.get(13)?,
                 })
             })
             .map_err(crate::db::DbError::Sqlite)?;
@@ -1443,12 +1447,13 @@ fn reading_event_fingerprint(ev: &ReadingEventSnapshot) -> String {
 
 fn lookup_event_fingerprint(ev: &LookupEventSnapshot) -> String {
     format!(
-        "le:{}:{}:{}:{}:{}",
+        "le:{}:{}:{}:{}:{}:{}",
         ev.uid,
         ev.work_uid,
         ev.unit_uid.as_deref().unwrap_or(""),
         ev.mined_event_uid.as_deref().unwrap_or(""),
-        ev.dwell_ms
+        ev.dwell_ms,
+        ev.source
     )
 }
 
@@ -2465,15 +2470,16 @@ pub fn materialize_snapshot_to_db_conn_with_options(
             "INSERT INTO lookup_events (
                 uid, session_uid, work_id, unit_id, reading_event_uid, word_id,
                 headword, reading, surface, context_sentence, timestamp_ms, logical_date,
-                dwell_ms, mined_event_uid
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                dwell_ms, mined_event_uid, source
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(uid) DO UPDATE SET
                session_uid = excluded.session_uid,
                work_id = excluded.work_id,
                unit_id = excluded.unit_id,
                reading_event_uid = COALESCE(excluded.reading_event_uid, lookup_events.reading_event_uid),
                dwell_ms = excluded.dwell_ms,
-               mined_event_uid = COALESCE(excluded.mined_event_uid, lookup_events.mined_event_uid)",
+               mined_event_uid = COALESCE(excluded.mined_event_uid, lookup_events.mined_event_uid),
+               source = CASE WHEN excluded.source != '' THEN excluded.source ELSE lookup_events.source END",
             params![
                 lk.uid,
                 lk.session_uid,
@@ -2488,7 +2494,8 @@ pub fn materialize_snapshot_to_db_conn_with_options(
                 lk.timestamp_ms,
                 lk.logical_date,
                 lk.dwell_ms,
-                lk.mined_event_uid
+                lk.mined_event_uid,
+                lk.source
             ],
         )
         .map_err(crate::db::DbError::Sqlite)?;

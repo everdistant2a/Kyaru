@@ -233,6 +233,8 @@ export class OverlayInputController {
     if (!open) {
       this.pointerOverPopup = false;
       this.clearCloseTimer();
+    } else if (!this.popupOpenedByHover) {
+      this.clearCloseTimer();
     }
     this.emitChange();
   }

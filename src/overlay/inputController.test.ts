@@ -213,4 +213,45 @@ describe("OverlayInputController", () => {
     expect(onChange.mock.calls[0][0].lookupKeyHeld).toBe(false);
     expect(onChange.mock.calls[0][0].hoveredTargetId).toBeNull();
   });
+
+  it("cancels pending hover-close when a hover-opened popup is promoted to pinned (nested popup / click)", () => {
+    const fake = makeFakeTimers();
+    const onOpen = vi.fn();
+    const onClose = vi.fn();
+    const controller = new OverlayInputController(
+      { onOpenHoverLookup: onOpen, onCloseHoverLookup: onClose },
+      fake.timers,
+    );
+    controller.configure(
+      {
+        clickThrough: true,
+        cardLook: "theme",
+        hoverLookup: true,
+        hoverDelayMs: 150,
+      },
+      { shiftGateSupported: true },
+    );
+
+    controller.handlePointerTarget("hook-card-row-0");
+    fake.flushAll();
+    expect(onOpen).toHaveBeenCalledWith("hook-card-row-0");
+    expect(controller.getSnapshot().popupOpenedByHover).toBe(true);
+
+    // Leave text -> schedules hover close timer.
+    controller.handlePointerTarget(null);
+    expect(fake.pendingCount()).toBe(1);
+
+    // Nested child popup or click promotes popup to pinned -> cancels close timer.
+    controller.setPopupState(true, false);
+    expect(fake.pendingCount()).toBe(0);
+    expect(controller.getSnapshot().popupOpen).toBe(true);
+    expect(controller.getSnapshot().popupOpenedByHover).toBe(false);
+
+    // Leaving popup later must not trigger hover-close.
+    controller.setPointerOverPopup(true);
+    controller.setPointerOverPopup(false);
+    fake.flushAll();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().popupOpen).toBe(true);
+  });
 });
