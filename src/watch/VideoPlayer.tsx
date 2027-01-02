@@ -593,6 +593,7 @@ export function VideoPlayer({
     sendKeypress,
     triggerScriptBinding,
     captureFrame,
+    retryLoad,
     html5Handlers,
   } = engine;
 
@@ -3482,9 +3483,24 @@ export function VideoPlayer({
                 Resolving video stream...
               </div>
             ) : streamError ? (
-              <div className="flex max-w-md items-start gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/15 p-4 text-xs text-rose-200 backdrop-blur-sm">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{streamError}</span>
+              <div className="flex max-w-lg flex-col gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/15 p-4 text-xs text-rose-200 backdrop-blur-sm">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="leading-relaxed">{streamError}</span>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      retryLoad();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-3 py-1 text-[11px] font-medium text-rose-100 transition hover:bg-rose-500/35 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                </div>
               </div>
             ) : (
               <>

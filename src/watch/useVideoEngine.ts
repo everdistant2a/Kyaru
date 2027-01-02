@@ -102,6 +102,7 @@ export interface VideoEngineApi {
   sendKeypress: (key: string) => void;
   triggerScriptBinding: (name: string) => void;
   captureFrame: () => Promise<string | null>;
+  retryLoad: () => void;
   html5Handlers: {
     onLoadedMetadata: (v: HTMLVideoElement) => void;
     onPlay: () => void;
@@ -183,6 +184,8 @@ export function useVideoEngine({
   const youtubeVideoIdRef = useRef<string | null>(null);
   youtubeVideoIdRef.current = youtubeVideoId;
   const ytForceRefreshAttemptedRef = useRef(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const forceRefreshOnBootRef = useRef(false);
   const [demuxerCacheTime, setDemuxerCacheTime] = useState(0);
   const [html5SeekableEnd, setHtml5SeekableEnd] = useState(0);
   const [connectVideoQuality, setConnectVideoQuality] =
@@ -284,7 +287,11 @@ export function useVideoEngine({
     let active = true;
     let unsubNative: (() => void) | null = null;
     let mountedNative = false;
+    let nativeInitialLoadInFlight = false;
+    let deferredNativeError: string | null = null;
 
+    const forceRefreshThisBoot = forceRefreshOnBootRef.current;
+    forceRefreshOnBootRef.current = false;
     const unitInitialPlayback = initialPlaybackRef.current;
 
     setLoading(true);
@@ -329,44 +336,61 @@ export function useVideoEngine({
     lastNativeVideoEnabledRef.current = null;
     eofFiredRef.current = false;
     prevNativeEofRef.current = false;
-    ytForceRefreshAttemptedRef.current = false;
+    ytForceRefreshAttemptedRef.current = forceRefreshThisBoot;
+
+    const triggerYoutubeNativeForceRefresh = () => {
+      ytForceRefreshAttemptedRef.current = true;
+      setError(null);
+      setLoading(true);
+      void services
+        .nativeVideoLoad(unitUid, activeQualityHeightRef.current, true)
+        .then((reloaded) => {
+          if (!active) return;
+          setIsTorrentStream(reloaded.isTorrentStream);
+          const reloadedIsLive = resolveEffectiveIsLive(
+            reloaded.isLive,
+            reloaded.liveStatus,
+          );
+          isLiveRef.current = reloadedIsLive;
+          setIsLive(reloadedIsLive);
+          setLiveStatus(reloaded.liveStatus ?? null);
+          if (reloaded.youtubeVideoId) {
+            youtubeVideoIdRef.current = reloaded.youtubeVideoId;
+            setYoutubeVideoId(reloaded.youtubeVideoId);
+          }
+          setAvailableQualities(reloaded.availableQualities ?? []);
+          setActiveQualityHeight(reloaded.activeQuality ?? null);
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setLoading(false);
+          setError(err instanceof Error ? err.message : String(err));
+        });
+    };
 
     const applyNativeState = (st: NativeVideoState) => {
       if (!active) return;
       if (st.unitUid && st.unitUid !== unitUid) return;
       if (st.error) {
+        if (!st.loaded && nativeInitialLoadInFlight) {
+          // Hold fast MPV_EVENT_END_FILE errors until nativeVideoLoad returns
+          // youtubeVideoId so the automatic force-refresh retry can still fire.
+          deferredNativeError = st.error;
+          return;
+        }
         if (
           !st.loaded &&
           youtubeVideoIdRef.current &&
           !ytForceRefreshAttemptedRef.current
         ) {
-          ytForceRefreshAttemptedRef.current = true;
-          setError(null);
-          setLoading(true);
-          void services
-            .nativeVideoLoad(unitUid, activeQualityHeightRef.current, true)
-            .then((reloaded) => {
-              if (!active) return;
-              setIsTorrentStream(reloaded.isTorrentStream);
-              isLiveRef.current = Boolean(reloaded.isLive);
-              setIsLive(Boolean(reloaded.isLive));
-              setLiveStatus(reloaded.liveStatus ?? null);
-              if (reloaded.youtubeVideoId) {
-                youtubeVideoIdRef.current = reloaded.youtubeVideoId;
-                setYoutubeVideoId(reloaded.youtubeVideoId);
-              }
-              setAvailableQualities(reloaded.availableQualities ?? []);
-              setActiveQualityHeight(reloaded.activeQuality ?? null);
-              setLoading(false);
-            })
-            .catch((err) => {
-              if (!active) return;
-              setLoading(false);
-              setError(err instanceof Error ? err.message : String(err));
-            });
+          triggerYoutubeNativeForceRefresh();
           return;
         }
         setError(st.error);
+      } else if (st.loaded) {
+        deferredNativeError = null;
+        setError(null);
       }
       setIsTorrentStream(st.isTorrentStream);
       const nextEof = Boolean(st.eofReached);
@@ -586,7 +610,12 @@ export function useVideoEngine({
           }
           document.documentElement.setAttribute("data-native-video-active", "true");
           setBackend("libmpv");
-          const loaded = await services.nativeVideoLoad(unitUid);
+          nativeInitialLoadInFlight = true;
+          deferredNativeError = null;
+          const loaded = forceRefreshThisBoot
+            ? await services.nativeVideoLoad(unitUid, null, true)
+            : await services.nativeVideoLoad(unitUid);
+          nativeInitialLoadInFlight = false;
           if (!active) return;
           setIsTorrentStream(loaded.isTorrentStream);
           const loadedIsLive = resolveEffectiveIsLive(
@@ -600,9 +629,21 @@ export function useVideoEngine({
           setYoutubeVideoId(loaded.youtubeVideoId ?? null);
           setAvailableQualities(loaded.availableQualities ?? []);
           setActiveQualityHeight(loaded.activeQuality ?? null);
-          applyNativeState(loaded.state);
+          const pendingError = deferredNativeError;
+          deferredNativeError = null;
+          if (pendingError) {
+            if (loaded.youtubeVideoId && !ytForceRefreshAttemptedRef.current) {
+              triggerYoutubeNativeForceRefresh();
+            } else {
+              setError(pendingError);
+            }
+          } else {
+            applyNativeState(loaded.state);
+          }
           return;
         } catch {
+          nativeInitialLoadInFlight = false;
+          deferredNativeError = null;
           // Graceful runtime fallback to HTML5 <video> if native mount/load fails
           if (mountedNative) {
             const p = Promise.resolve(services.nativeVideoUnmount()).catch(() => {});
@@ -619,7 +660,15 @@ export function useVideoEngine({
       // HTML5 fallback path
       setBackend("html5");
       try {
-        const resolved = await services.resolveUnitVideoStream(unitUid);
+        const resolved = forceRefreshThisBoot
+          ? await services.resolveUnitVideoStream(
+              unitUid,
+              undefined,
+              undefined,
+              undefined,
+              true,
+            )
+          : await services.resolveUnitVideoStream(unitUid);
         if (!active) return;
         setStreamUrl(resolved.streamUrl || null);
         setIsConnectHostStream(
@@ -660,7 +709,7 @@ export function useVideoEngine({
         pendingNativeUnmount = pendingNativeUnmount.then(() => p);
       }
     };
-  }, [isConnectUnit, services, stageRef, unitUid]);
+  }, [isConnectUnit, reloadNonce, services, stageRef, unitUid]);
 
   // 2. Sync native underlay geometry on resize / fullscreen / DPI scale change
   useEffect(() => {
@@ -1183,6 +1232,13 @@ export function useVideoEngine({
     [duration, playbackRate, services, unitUid],
   );
 
+  const retryLoad = useCallback(() => {
+    forceRefreshOnBootRef.current = true;
+    setError(null);
+    setLoading(true);
+    setReloadNonce((n) => n + 1);
+  }, []);
+
   return {
     backend,
     capabilities,
@@ -1239,6 +1295,7 @@ export function useVideoEngine({
     sendKeypress,
     triggerScriptBinding,
     captureFrame,
+    retryLoad,
     html5Handlers,
   };
 }

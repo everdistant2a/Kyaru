@@ -55,6 +55,8 @@ pub const MPV_EVENT_QUEUE_OVERFLOW: mpv_event_id = 24;
 pub const MPV_ERROR_SUCCESS: c_int = 0;
 pub const MPV_ERROR_GENERIC: c_int = -20;
 pub const MPV_END_FILE_REASON_ERROR: c_int = 4;
+pub const MPV_LOG_LEVEL_ERROR: c_int = 20;
+pub const MPV_LOG_LEVEL_WARN: c_int = 30;
 
 // `mpv_render_param_type`
 pub type mpv_render_param_type = c_int;
@@ -127,6 +129,14 @@ pub struct mpv_event_property {
     pub name: *const c_char,
     pub format: mpv_format,
     pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_log_message {
+    pub prefix: *const c_char,
+    pub level: *const c_char,
+    pub text: *const c_char,
+    pub log_level: c_int,
 }
 
 #[repr(C)]
@@ -249,6 +259,8 @@ pub struct LibMpv {
         name: *const c_char,
         format: mpv_format,
     ) -> c_int,
+    pub request_log_messages:
+        unsafe extern "C" fn(ctx: *mut mpv_handle, min_level: *const c_char) -> c_int,
     pub wait_event: unsafe extern "C" fn(ctx: *mut mpv_handle, timeout: c_double) -> *mut mpv_event,
     pub wakeup: unsafe extern "C" fn(ctx: *mut mpv_handle),
 
@@ -426,6 +438,7 @@ impl LibMpv {
             command_node: sym!(b"mpv_command_node\0"),
             free_node_contents: sym!(b"mpv_free_node_contents\0"),
             observe_property: sym!(b"mpv_observe_property\0"),
+            request_log_messages: sym!(b"mpv_request_log_messages\0"),
             wait_event: sym!(b"mpv_wait_event\0"),
             wakeup: sym!(b"mpv_wakeup\0"),
             render_context_create: sym!(b"mpv_render_context_create\0"),

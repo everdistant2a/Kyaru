@@ -1556,4 +1556,146 @@ describe("VideoPlayer Watch Tier 1 study controls", () => {
     });
     expect(nativeVideoCommand).toHaveBeenCalledWith({ type: "seek", seconds: 42 });
   });
+
+  it("recovers when libmpv emits a fast loading failed error before nativeVideoLoad resolves and supports manual Retry", async () => {
+    const { services, emit } = makeLibmpvHarness();
+
+    let resolveInitialLoad!: (
+      val: Awaited<ReturnType<typeof services.nativeVideoLoad>>,
+    ) => void;
+    const initialLoadPromise = new Promise<
+      Awaited<ReturnType<typeof services.nativeVideoLoad>>
+    >((resolve) => {
+      resolveInitialLoad = resolve;
+    });
+
+    let loadCallCount = 0;
+    const nativeVideoLoad = vi
+      .spyOn(services, "nativeVideoLoad")
+      .mockImplementation(async (unitUid, maxHeight) => {
+        loadCallCount += 1;
+        if (loadCallCount === 1) {
+          return initialLoadPromise;
+        }
+        return {
+          unitUid,
+          sourceUri: "https://cdn.example/yt-refreshed.mp4",
+          isTorrentStream: false,
+          isLive: false,
+          liveStatus: "not_live",
+          youtubeVideoId: "dQw4w9WgXcQ",
+          availableQualities: [1080, 360],
+          activeQuality: maxHeight ?? 1080,
+          state: {
+            unitUid,
+            sourceUri: "https://cdn.example/yt-refreshed.mp4",
+            isTorrentStream: false,
+            mounted: true,
+            loaded: false,
+            timePos: 0,
+            duration: 0,
+            paused: false,
+            eofReached: false,
+            pausedForCache: false,
+            bufferingPercent: 0,
+            speed: 1,
+            volume: 100,
+            muted: false,
+            audioTrackId: null,
+            subtitleTrackId: null,
+            liveSubText: null,
+            tracks: [],
+            error: null,
+          },
+        };
+      });
+
+    render(
+      <VideoPlayer
+        services={services}
+        workUid="work-yt-race"
+        workTitle="YouTube Race Test"
+        workCategory="Watching"
+        workSubcategory="YouTube"
+        unit={{
+          ...SAMPLE_UNIT,
+          uid: "unit-yt-race",
+          mediaAssetUri: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        }}
+        onSavePlayback={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(nativeVideoLoad).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate mpv emitting END_FILE error BEFORE nativeVideoLoad IPC returns youtubeVideoId.
+    act(() => {
+      emit({
+        unitUid: "unit-yt-race",
+        loaded: false,
+        error: "loading failed: HTTP error 403 Forbidden",
+      });
+    });
+
+    // Now resolve the initial IPC response with youtubeVideoId -> should auto-retry with forceRefresh=true.
+    act(() => {
+      resolveInitialLoad({
+        unitUid: "unit-yt-race",
+        sourceUri: "https://cdn.example/yt-stale.mp4",
+        isTorrentStream: false,
+        isLive: false,
+        liveStatus: "not_live",
+        youtubeVideoId: "dQw4w9WgXcQ",
+        availableQualities: [1080, 360],
+        activeQuality: 1080,
+        state: {
+          unitUid: "unit-yt-race",
+          sourceUri: "https://cdn.example/yt-stale.mp4",
+          isTorrentStream: false,
+          mounted: true,
+          loaded: false,
+          timePos: 0,
+          duration: 0,
+          paused: false,
+          eofReached: false,
+          pausedForCache: false,
+          bufferingPercent: 0,
+          speed: 1,
+          volume: 100,
+          muted: false,
+          audioTrackId: null,
+          subtitleTrackId: null,
+          liveSubText: null,
+          tracks: [],
+          error: null,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(nativeVideoLoad).toHaveBeenCalledTimes(2);
+      expect(nativeVideoLoad).toHaveBeenLastCalledWith("unit-yt-race", null, true);
+    });
+
+    // If the auto-retry also errors, show the detailed message + Retry button, and clicking Retry reloads with forceRefresh=true.
+    act(() => {
+      emit({
+        unitUid: "unit-yt-race",
+        loaded: false,
+        error: "loading failed: HTTP error 403 Forbidden",
+      });
+    });
+
+    expect(await screen.findByText(/HTTP error 403 Forbidden/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(nativeVideoLoad).toHaveBeenCalledTimes(3);
+      expect(nativeVideoLoad).toHaveBeenLastCalledWith("unit-yt-race", null, true);
+    });
+  });
 });

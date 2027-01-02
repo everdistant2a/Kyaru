@@ -3265,6 +3265,7 @@ pub struct ResolvedYoutubeStream {
     pub audio_url: Option<String>,
     pub user_agent: Option<String>,
     pub http_headers: HashMap<String, String>,
+    pub cookies: Option<String>,
     pub is_live: bool,
     pub live_status: Option<String>,
     pub video_id: Option<String>,
@@ -3274,6 +3275,7 @@ pub struct ResolvedYoutubeStream {
 
 #[derive(Debug, Clone)]
 struct YoutubeFormatEntry {
+    format_id: Option<String>,
     url: String,
     height: Option<u32>,
     vcodec: Option<String>,
@@ -3283,6 +3285,7 @@ struct YoutubeFormatEntry {
     tbr: f64,
     abr: f64,
     http_headers: HashMap<String, String>,
+    cookies: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -3291,19 +3294,35 @@ struct YoutubeFormatCatalog {
     is_live: bool,
     live_status: Option<String>,
     formats: Vec<YoutubeFormatEntry>,
+    requested_format_ids: HashSet<String>,
     fallback_url: Option<String>,
     fallback_headers: HashMap<String, String>,
+    fallback_cookies: Option<String>,
+    warnings: Vec<String>,
     fetched_at: std::time::Instant,
 }
 
 const YOUTUBE_CATALOG_CACHE_TTL_SECS: u64 = 10 * 60;
 const YOUTUBE_LIVE_CATALOG_CACHE_TTL_SECS: u64 = 60;
 const DEFAULT_AUTO_YOUTUBE_MAX_HEIGHT: u32 = 1080;
+const MAX_YOUTUBE_PROBE_CANDIDATES: usize = 6;
+const YOUTUBE_PROBE_TIMEOUT_SECS: u64 = 5;
 
 fn youtube_catalog_cache() -> &'static std::sync::Mutex<HashMap<String, YoutubeFormatCatalog>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, YoutubeFormatCatalog>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn youtube_probe_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(YOUTUBE_PROBE_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(YOUTUBE_PROBE_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 fn catalog_cache_ttl_secs(entry: &YoutubeFormatCatalog) -> u64 {
@@ -3318,11 +3337,27 @@ fn is_valid_codec(codec: Option<&str>) -> bool {
     matches!(codec.map(str::trim), Some(c) if !c.is_empty() && !c.eq_ignore_ascii_case("none"))
 }
 
-fn is_playable_protocol(protocol: Option<&str>) -> bool {
+fn is_hls_protocol(protocol: Option<&str>) -> bool {
     let Some(p) = protocol.map(str::trim) else {
-        return true;
+        return false;
     };
-    !p.eq_ignore_ascii_case("mhtml")
+    let lower = p.to_ascii_lowercase();
+    lower == "m3u8" || lower == "m3u8_native" || lower.starts_with("m3u8")
+}
+
+fn is_direct_http_protocol(protocol: Option<&str>) -> bool {
+    match protocol.map(str::trim) {
+        None | Some("") => true,
+        Some(p) => p.eq_ignore_ascii_case("https") || p.eq_ignore_ascii_case("http"),
+    }
+}
+
+/// Only allow protocols that `libmpv` / HTML5 `<video>` can open directly from a
+/// single URL (`http`, `https`, `m3u8`, `m3u8_native`). Rejects `mhtml`
+/// storyboards, `http_dash_segments` fragment manifests (which require EDL
+/// assembly), and YouTube `sabr` entries that FFmpeg cannot decode directly.
+fn is_playable_protocol(protocol: Option<&str>) -> bool {
+    is_direct_http_protocol(protocol) || is_hls_protocol(protocol)
 }
 
 /// Prefer hardware-decodable codecs (H.264 `avc1` / VP9 `vp09`/`vp9`) over
@@ -3356,6 +3391,21 @@ fn extract_http_headers(obj: &serde_json::Value) -> HashMap<String, String> {
     out
 }
 
+fn extract_cookies_field(obj: &serde_json::Value) -> Option<String> {
+    obj.get("cookies")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn header_user_agent(headers: &HashMap<String, String>) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+        .map(|(_, v)| v.as_str())
+}
+
 fn split_user_agent_and_headers(
     raw: &HashMap<String, String>,
 ) -> (Option<String>, HashMap<String, String>) {
@@ -3369,6 +3419,51 @@ fn split_user_agent_and_headers(
         }
     }
     (user_agent, rest)
+}
+
+fn parse_ytdlp_warnings(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.starts_with("warning:") || lower.starts_with("error:")
+        })
+        .map(ToString::to_string)
+        .take(12)
+        .collect()
+}
+
+fn summarize_ytdlp_warnings(warnings: &[String]) -> Option<String> {
+    let joined = warnings.join("\n").to_ascii_lowercase();
+    if joined.is_empty() {
+        return None;
+    }
+    let mut hints: Vec<&str> = Vec::new();
+    if joined.contains("no supported javascript runtime")
+        || joined.contains("n challenge solving failed")
+        || joined.contains("signature solving failed")
+        || joined.contains("js challenge")
+    {
+        hints.push(
+            "yt-dlp could not solve YouTube's JavaScript challenge — install deno (or node) and update yt-dlp",
+        );
+    }
+    if joined.contains("sabr") {
+        hints.push("YouTube forced SABR streaming for some clients — update yt-dlp to the latest release");
+    }
+    if joined.contains("sign in to confirm")
+        || joined.contains("cookies")
+        || joined.contains("not a bot")
+    {
+        hints.push(
+            "YouTube requested account verification — configure or refresh YouTube cookies in Import Video",
+        );
+    }
+    if !hints.is_empty() {
+        return Some(hints.join("; "));
+    }
+    warnings.last().cloned()
 }
 
 fn parse_youtube_format_catalog(
@@ -3399,10 +3494,43 @@ fn parse_youtube_format_catalog(
         .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
         .map(ToString::to_string);
     let fallback_headers = extract_http_headers(json);
+    let fallback_cookies = extract_cookies_field(json);
+
+    let mut requested_format_ids = HashSet::new();
+    for key in ["requested_formats", "requested_downloads"] {
+        if let Some(arr) = json.get(key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(fid) = item
+                    .get("format_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    requested_format_ids.insert(fid.to_string());
+                }
+            }
+        }
+    }
+    if let Some(fid) = json
+        .get("format_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for part in fid.split('+') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                requested_format_ids.insert(trimmed.to_string());
+            }
+        }
+    }
 
     let mut formats = Vec::new();
     if let Some(arr) = json.get("formats").and_then(|v| v.as_array()) {
         for f in arr {
+            if f.get("has_drm").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
             let Some(url) = f
                 .get("url")
                 .and_then(|v| v.as_str())
@@ -3418,6 +3546,21 @@ fn parse_youtube_format_catalog(
             if !is_playable_protocol(protocol.as_deref()) {
                 continue;
             }
+            // Non-HLS fragmented entries require DASH segment/EDL assembly and
+            // fail with `loading failed` if handed directly as a raw URL to libmpv.
+            if !is_hls_protocol(protocol.as_deref())
+                && f.get("fragments")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty())
+            {
+                continue;
+            }
+            let format_id = f
+                .get("format_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             let height = f
                 .get("height")
                 .and_then(|v| v.as_u64())
@@ -3449,7 +3592,9 @@ fn parse_youtube_format_catalog(
             if http_headers.is_empty() && !fallback_headers.is_empty() {
                 http_headers = fallback_headers.clone();
             }
+            let cookies = extract_cookies_field(f).or_else(|| fallback_cookies.clone());
             formats.push(YoutubeFormatEntry {
+                format_id,
                 url: url.to_string(),
                 height,
                 vcodec,
@@ -3459,6 +3604,7 @@ fn parse_youtube_format_catalog(
                 tbr,
                 abr,
                 http_headers,
+                cookies,
             });
         }
     }
@@ -3468,29 +3614,81 @@ fn parse_youtube_format_catalog(
         is_live,
         live_status,
         formats,
+        requested_format_ids,
         fallback_url,
         fallback_headers,
+        fallback_cookies,
+        warnings: Vec::new(),
         fetched_at: std::time::Instant::now(),
     }
 }
 
-fn select_youtube_format(
+fn pick_best_audio_for_video<'a>(
+    audio_formats: &[&'a YoutubeFormatEntry],
+    preferred_ua: Option<&str>,
+    requested_ids: &HashSet<String>,
+) -> Option<&'a YoutubeFormatEntry> {
+    audio_formats.iter().copied().max_by(|a, b| {
+        let a_direct = is_direct_http_protocol(a.protocol.as_deref());
+        let b_direct = is_direct_http_protocol(b.protocol.as_deref());
+        let a_ua_match = preferred_ua
+            .is_some_and(|ua| header_user_agent(&a.http_headers) == Some(ua));
+        let b_ua_match = preferred_ua
+            .is_some_and(|ua| header_user_agent(&b.http_headers) == Some(ua));
+        let a_req = a
+            .format_id
+            .as_deref()
+            .is_some_and(|id| requested_ids.contains(id));
+        let b_req = b
+            .format_id
+            .as_deref()
+            .is_some_and(|id| requested_ids.contains(id));
+        a_direct
+            .cmp(&b_direct)
+            .then_with(|| a_ua_match.cmp(&b_ua_match))
+            .then_with(|| a_req.cmp(&b_req))
+            .then_with(|| a.abr.total_cmp(&b.abr))
+            .then_with(|| a.tbr.total_cmp(&b.tbr))
+    })
+}
+
+fn build_resolved_stream(
+    catalog: &YoutubeFormatCatalog,
+    video: &YoutubeFormatEntry,
+    audio: Option<&YoutubeFormatEntry>,
+    available_qualities: &[u32],
+    active_quality: Option<u32>,
+) -> ResolvedYoutubeStream {
+    let (user_agent, http_headers) = split_user_agent_and_headers(&video.http_headers);
+    let cookies = video
+        .cookies
+        .clone()
+        .or_else(|| audio.and_then(|a| a.cookies.clone()))
+        .or_else(|| catalog.fallback_cookies.clone());
+    ResolvedYoutubeStream {
+        stream_url: video.url.clone(),
+        audio_url: audio.map(|a| a.url.clone()),
+        user_agent,
+        http_headers,
+        cookies,
+        is_live: catalog.is_live,
+        live_status: catalog.live_status.clone(),
+        video_id: catalog.video_id.clone(),
+        available_qualities: available_qualities.to_vec(),
+        active_quality,
+    }
+}
+
+fn select_youtube_format_candidates(
     catalog: &YoutubeFormatCatalog,
     max_height: Option<u32>,
     allow_split_audio: bool,
-) -> Option<ResolvedYoutubeStream> {
-    let best_audio = catalog
+) -> Vec<ResolvedYoutubeStream> {
+    let audio_formats: Vec<&YoutubeFormatEntry> = catalog
         .formats
         .iter()
         .filter(|f| !is_valid_codec(f.vcodec.as_deref()) && is_valid_codec(f.acodec.as_deref()))
-        .max_by(|a, b| {
-            let a_direct = a.protocol.as_deref() == Some("https");
-            let b_direct = b.protocol.as_deref() == Some("https");
-            a_direct
-                .cmp(&b_direct)
-                .then_with(|| a.abr.total_cmp(&b.abr))
-                .then_with(|| a.tbr.total_cmp(&b.tbr))
-        });
+        .collect();
 
     let mut muxed: Vec<&YoutubeFormatEntry> = catalog
         .formats
@@ -3501,7 +3699,7 @@ fn select_youtube_format(
     // For active livestreams, prefer single-connection muxed HLS streams when
     // available so libmpv doesn't have to keep two live DASH connections in sync.
     let can_use_split =
-        allow_split_audio && best_audio.is_some() && !(catalog.is_live && !muxed.is_empty());
+        allow_split_audio && !audio_formats.is_empty() && !(catalog.is_live && !muxed.is_empty());
 
     let mut video_only: Vec<&YoutubeFormatEntry> = if can_use_split {
         catalog
@@ -3513,13 +3711,18 @@ fn select_youtube_format(
         Vec::new()
     };
 
-    // Prefer direct HTTPS (for VODs), hardware-friendly codecs (H.264/VP9 over AV1),
-    // mp4 container, and higher bitrate within the same height.
+    // Prefer direct HTTPS (for VODs), yt-dlp's own requested_formats hint,
+    // hardware-friendly codecs (H.264/VP9 over AV1), mp4 container, and higher
+    // bitrate within the same height.
     let format_rank = |f: &&YoutubeFormatEntry| {
         let is_mp4 = f.ext.as_deref() == Some("mp4");
-        let is_direct = matches!(f.protocol.as_deref(), Some("https") | Some("http"));
+        let is_direct = is_direct_http_protocol(f.protocol.as_deref());
+        let is_requested = f
+            .format_id
+            .as_deref()
+            .is_some_and(|id| catalog.requested_format_ids.contains(id));
         let codec_tier = video_codec_tier(f.vcodec.as_deref());
-        (is_direct, codec_tier, is_mp4, (f.tbr * 100.0) as i64)
+        (is_direct, is_requested, codec_tier, is_mp4, (f.tbr * 100.0) as i64)
     };
     muxed.sort_by_key(|f| format_rank(f));
     video_only.sort_by_key(|f| format_rank(f));
@@ -3553,70 +3756,321 @@ fn select_youtube_format(
         available_qualities.first().copied()
     };
 
+    let mut candidates: Vec<ResolvedYoutubeStream> = Vec::new();
+    let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
+    let mut push_candidate = |stream: ResolvedYoutubeStream| {
+        if candidates.len() >= MAX_YOUTUBE_PROBE_CANDIDATES {
+            return;
+        }
+        let key = (stream.stream_url.clone(), stream.audio_url.clone());
+        if seen.insert(key) {
+            candidates.push(stream);
+        }
+    };
+
     if let Some(h) = target_height {
-        if let Some(m) = muxed.iter().rev().find(|f| f.height == Some(h)) {
-            let (user_agent, http_headers) = split_user_agent_and_headers(&m.http_headers);
-            return Some(ResolvedYoutubeStream {
-                stream_url: m.url.clone(),
-                audio_url: None,
-                user_agent,
-                http_headers,
-                is_live: catalog.is_live,
-                live_status: catalog.live_status.clone(),
-                video_id: catalog.video_id.clone(),
-                available_qualities,
-                active_quality: Some(h),
-            });
-        }
-        if let (Some(v), Some(a)) = (
-            video_only.iter().rev().find(|f| f.height == Some(h)),
-            best_audio,
-        ) {
-            let (user_agent, http_headers) = split_user_agent_and_headers(&v.http_headers);
-            return Some(ResolvedYoutubeStream {
-                stream_url: v.url.clone(),
-                audio_url: Some(a.url.clone()),
-                user_agent,
-                http_headers,
-                is_live: catalog.is_live,
-                live_status: catalog.live_status.clone(),
-                video_id: catalog.video_id.clone(),
-                available_qualities,
-                active_quality: Some(h),
-            });
+        if catalog.is_live {
+            // Active livestream: prefer muxed (typically HLS) at target height first.
+            for m in muxed.iter().rev().filter(|f| f.height == Some(h)) {
+                push_candidate(build_resolved_stream(
+                    catalog,
+                    m,
+                    None,
+                    &available_qualities,
+                    Some(h),
+                ));
+            }
+            for v in video_only.iter().rev().filter(|f| f.height == Some(h)) {
+                if let Some(a) = pick_best_audio_for_video(
+                    &audio_formats,
+                    header_user_agent(&v.http_headers),
+                    &catalog.requested_format_ids,
+                ) {
+                    push_candidate(build_resolved_stream(
+                        catalog,
+                        v,
+                        Some(a),
+                        &available_qualities,
+                        Some(h),
+                    ));
+                }
+            }
+        } else {
+            // VOD: prefer direct HTTPS (muxed first, then split DASH) BEFORE HLS
+            // (`m3u8_native`), because YouTube's `web_safari` HLS muxed streams
+            // frequently return HTTP 403 Forbidden in FFmpeg/libmpv while direct
+            // HTTPS DASH streams succeed.
+            for m in muxed
+                .iter()
+                .rev()
+                .filter(|f| f.height == Some(h) && is_direct_http_protocol(f.protocol.as_deref()))
+            {
+                push_candidate(build_resolved_stream(
+                    catalog,
+                    m,
+                    None,
+                    &available_qualities,
+                    Some(h),
+                ));
+            }
+            for v in video_only
+                .iter()
+                .rev()
+                .filter(|f| f.height == Some(h) && is_direct_http_protocol(f.protocol.as_deref()))
+            {
+                if let Some(a) = pick_best_audio_for_video(
+                    &audio_formats,
+                    header_user_agent(&v.http_headers),
+                    &catalog.requested_format_ids,
+                ) {
+                    push_candidate(build_resolved_stream(
+                        catalog,
+                        v,
+                        Some(a),
+                        &available_qualities,
+                        Some(h),
+                    ));
+                }
+            }
+            // HLS fallback at target height if no direct HTTPS format succeeded.
+            for m in muxed
+                .iter()
+                .rev()
+                .filter(|f| f.height == Some(h) && !is_direct_http_protocol(f.protocol.as_deref()))
+            {
+                push_candidate(build_resolved_stream(
+                    catalog,
+                    m,
+                    None,
+                    &available_qualities,
+                    Some(h),
+                ));
+            }
+            for v in video_only
+                .iter()
+                .rev()
+                .filter(|f| f.height == Some(h) && !is_direct_http_protocol(f.protocol.as_deref()))
+            {
+                if let Some(a) = pick_best_audio_for_video(
+                    &audio_formats,
+                    header_user_agent(&v.http_headers),
+                    &catalog.requested_format_ids,
+                ) {
+                    push_candidate(build_resolved_stream(
+                        catalog,
+                        v,
+                        Some(a),
+                        &available_qualities,
+                        Some(h),
+                    ));
+                }
+            }
         }
     }
 
-    if let Some(m) = muxed.last() {
-        let (user_agent, http_headers) = split_user_agent_and_headers(&m.http_headers);
-        return Some(ResolvedYoutubeStream {
-            stream_url: m.url.clone(),
-            audio_url: None,
-            user_agent,
-            http_headers,
-            is_live: catalog.is_live,
-            live_status: catalog.live_status.clone(),
-            video_id: catalog.video_id.clone(),
-            available_qualities,
-            active_quality: m.height,
-        });
+    // Lower-height direct progressive fallback (e.g. format 18 360p/720p muxed MP4)
+    // is the most reliable fallback when high-resolution DASH/HLS streams return 403.
+    for m in muxed
+        .iter()
+        .rev()
+        .filter(|f| is_direct_http_protocol(f.protocol.as_deref()))
+    {
+        push_candidate(build_resolved_stream(
+            catalog,
+            m,
+            None,
+            &available_qualities,
+            m.height,
+        ));
     }
 
-    let (user_agent, http_headers) = split_user_agent_and_headers(&catalog.fallback_headers);
-    catalog
-        .fallback_url
-        .as_ref()
-        .map(|url| ResolvedYoutubeStream {
+    // Any remaining muxed formats (e.g. lower-height HLS).
+    for m in muxed.iter().rev() {
+        push_candidate(build_resolved_stream(
+            catalog,
+            m,
+            None,
+            &available_qualities,
+            m.height,
+        ));
+    }
+
+    // Lower-height split video+audio fallback if muxed streams were unavailable or rejected.
+    if allow_split_audio {
+        for v in video_only.iter().rev() {
+            if let Some(a) = pick_best_audio_for_video(
+                &audio_formats,
+                header_user_agent(&v.http_headers),
+                &catalog.requested_format_ids,
+            ) {
+                push_candidate(build_resolved_stream(
+                    catalog,
+                    v,
+                    Some(a),
+                    &available_qualities,
+                    v.height,
+                ));
+            }
+        }
+    }
+
+    if let Some(url) = catalog.fallback_url.as_ref() {
+        let (user_agent, http_headers) = split_user_agent_and_headers(&catalog.fallback_headers);
+        push_candidate(ResolvedYoutubeStream {
             stream_url: url.clone(),
             audio_url: None,
             user_agent,
             http_headers,
+            cookies: catalog.fallback_cookies.clone(),
             is_live: catalog.is_live,
             live_status: catalog.live_status.clone(),
             video_id: catalog.video_id.clone(),
             available_qualities,
             active_quality: None,
-        })
+        });
+    }
+
+    candidates
+}
+
+#[cfg(test)]
+fn select_youtube_format(
+    catalog: &YoutubeFormatCatalog,
+    max_height: Option<u32>,
+    allow_split_audio: bool,
+) -> Option<ResolvedYoutubeStream> {
+    select_youtube_format_candidates(catalog, max_height, allow_split_audio)
+        .into_iter()
+        .next()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeOutcome {
+    Playable,
+    Rejected(u16),
+    Inconclusive,
+}
+
+async fn probe_single_stream_url(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: Option<&str>,
+    referer: Option<&str>,
+    cookies: Option<&str>,
+) -> ProbeOutcome {
+    let mut req = client.get(url).header(reqwest::header::RANGE, "bytes=0-1");
+    if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::USER_AGENT, ua);
+    }
+    if let Some(r) = referer.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::REFERER, r);
+    }
+    if let Some(cookie_val) = cookies.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::COOKIE, cookie_val);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            // Drop response immediately without reading the full body.
+            drop(resp);
+            if (200..300).contains(&status) || status == 416 {
+                ProbeOutcome::Playable
+            } else if matches!(status, 400 | 401 | 403 | 404 | 410) {
+                ProbeOutcome::Rejected(status)
+            } else {
+                ProbeOutcome::Inconclusive
+            }
+        }
+        Err(_) => ProbeOutcome::Inconclusive,
+    }
+}
+
+#[derive(Debug)]
+enum CandidatePick {
+    Selected(Box<ResolvedYoutubeStream>),
+    AllRejected { last_status: u16 },
+    Empty,
+}
+
+async fn pick_playable_youtube_candidate(
+    client: &reqwest::Client,
+    candidates: &[ResolvedYoutubeStream],
+    referer: Option<&str>,
+) -> CandidatePick {
+    if candidates.is_empty() {
+        return CandidatePick::Empty;
+    }
+    let mut last_rejected_status: Option<u16> = None;
+    for candidate in candidates {
+        let cookie_header = candidate.cookies.as_deref().or_else(|| {
+            candidate
+                .http_headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                .map(|(_, v)| v.as_str())
+        });
+        let video_probe = probe_single_stream_url(
+            client,
+            &candidate.stream_url,
+            candidate.user_agent.as_deref(),
+            referer,
+            cookie_header,
+        )
+        .await;
+        match video_probe {
+            ProbeOutcome::Rejected(status) => {
+                eprintln!(
+                    "[kyaru:youtube] stream candidate ({:?}p) rejected with HTTP {status}; trying fallback",
+                    candidate.active_quality
+                );
+                last_rejected_status = Some(status);
+                continue;
+            }
+            ProbeOutcome::Playable | ProbeOutcome::Inconclusive => {}
+        }
+        if let Some(aurl) = candidate.audio_url.as_deref() {
+            let audio_probe = probe_single_stream_url(
+                client,
+                aurl,
+                candidate.user_agent.as_deref(),
+                referer,
+                cookie_header,
+            )
+            .await;
+            if let ProbeOutcome::Rejected(status) = audio_probe {
+                eprintln!(
+                    "[kyaru:youtube] split audio candidate ({:?}p) rejected with HTTP {status}; trying fallback",
+                    candidate.active_quality
+                );
+                last_rejected_status = Some(status);
+                continue;
+            }
+        }
+        return CandidatePick::Selected(Box::new(candidate.clone()));
+    }
+    match last_rejected_status {
+        Some(status) => CandidatePick::AllRejected {
+            last_status: status,
+        },
+        None => CandidatePick::Empty,
+    }
+}
+
+fn format_youtube_rejected_error(status: u16, warnings: &[String]) -> DbError {
+    let base = if status == 403 {
+        "YouTube rejected the video stream (HTTP 403 Forbidden)".to_string()
+    } else {
+        format!("YouTube stream URL failed with HTTP {status}")
+    };
+    if let Some(hint) = summarize_ytdlp_warnings(warnings) {
+        DbError::Validation(format!("{base}. {hint}."))
+    } else if status == 403 {
+        DbError::Validation(format!(
+            "{base}. Try updating yt-dlp, ensuring a JS runtime (deno/node) is installed, or configuring/clearing YouTube cookies in Import Video."
+        ))
+    } else {
+        DbError::Validation(base)
+    }
 }
 
 pub fn invalidate_youtube_catalog_cache(raw_url: Option<&str>) {
@@ -3637,12 +4091,12 @@ async fn fetch_youtube_format_catalog(
     url: &str,
     fallback_vid: Option<String>,
     force_refresh: bool,
-) -> Result<YoutubeFormatCatalog, DbError> {
+) -> Result<(YoutubeFormatCatalog, bool), DbError> {
     if !force_refresh {
         if let Ok(cache) = youtube_catalog_cache().lock() {
             if let Some(entry) = cache.get(url) {
                 if entry.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(entry) {
-                    return Ok(entry.clone());
+                    return Ok((entry.clone(), true));
                 }
             }
         }
@@ -3654,7 +4108,6 @@ async fn fetch_youtube_format_catalog(
         vec![
             "-J".to_string(),
             "--no-playlist".to_string(),
-            "--no-warnings".to_string(),
             "--".to_string(),
             url.to_string(),
         ],
@@ -3662,8 +4115,8 @@ async fn fetch_youtube_format_catalog(
     )
     .await?;
 
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(DbError::Validation(format!(
             "yt-dlp failed to inspect stream formats: {}",
             stderr.lines().last().unwrap_or("unknown error")
@@ -3673,12 +4126,18 @@ async fn fetch_youtube_format_catalog(
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
         DbError::Validation(format!("Failed to parse yt-dlp JSON output: {e}"))
     })?;
-    let catalog = parse_youtube_format_catalog(&json, fallback_vid);
+    let mut catalog = parse_youtube_format_catalog(&json, fallback_vid);
+    catalog.warnings = parse_ytdlp_warnings(&stderr);
+    if !catalog.warnings.is_empty() {
+        for w in &catalog.warnings {
+            eprintln!("[kyaru:yt-dlp] {w}");
+        }
+    }
     if let Ok(mut cache) = youtube_catalog_cache().lock() {
         cache.retain(|_, v| v.fetched_at.elapsed().as_secs() < catalog_cache_ttl_secs(v));
         cache.insert(url.to_string(), catalog.clone());
     }
-    Ok(catalog)
+    Ok((catalog, false))
 }
 
 pub async fn resolve_youtube_stream_info(
@@ -3697,20 +4156,53 @@ pub async fn resolve_youtube_stream_info_with_options(
 ) -> Result<ResolvedYoutubeStream, DbError> {
     let url = validate_video_url(raw_url)?;
     let fallback_vid = crate::youtube_chat::extract_youtube_video_id(&url);
+    let referer = fallback_vid
+        .as_deref()
+        .map(|id| format!("https://www.youtube.com/watch?v={id}"));
+    let probe_client = youtube_probe_client();
 
-    if let Ok(catalog) =
-        fetch_youtube_format_catalog(&url, fallback_vid.clone(), force_refresh).await
-    {
-        if let Some(selected) = select_youtube_format(&catalog, max_height, allow_split_audio) {
-            return Ok(selected);
+    let mut last_catalog_rejection: Option<(u16, Vec<String>)> = None;
+    let mut refresh = force_refresh;
+    for attempt in 0..2 {
+        match fetch_youtube_format_catalog(&url, fallback_vid.clone(), refresh).await {
+            Ok((catalog, from_cache)) => {
+                let candidates =
+                    select_youtube_format_candidates(&catalog, max_height, allow_split_audio);
+                let eff_referer = catalog
+                    .video_id
+                    .as_deref()
+                    .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+                    .or_else(|| referer.clone());
+                match pick_playable_youtube_candidate(
+                    probe_client,
+                    &candidates,
+                    eff_referer.as_deref(),
+                )
+                .await
+                {
+                    CandidatePick::Selected(stream) => return Ok(*stream),
+                    CandidatePick::AllRejected { last_status } => {
+                        if from_cache && attempt == 0 {
+                            // Cached URLs expired or were rejected; force a fresh yt-dlp resolve once.
+                            invalidate_youtube_catalog_cache(Some(&url));
+                            refresh = true;
+                            continue;
+                        }
+                        last_catalog_rejection = Some((last_status, catalog.warnings));
+                        break;
+                    }
+                    CandidatePick::Empty => break,
+                }
+            }
+            Err(_) => break,
         }
     }
 
     let format_selector = match max_height {
         Some(h) => format!(
-            "best[height<={h}][ext=mp4][acodec!=none][vcodec!=none]/best[height<={h}][acodec!=none][vcodec!=none]/best[height<={h}]/best"
+            "best[height<={h}][protocol^=http][ext=mp4][acodec!=none][vcodec!=none]/best[height<={h}][protocol^=http][acodec!=none][vcodec!=none]/best[height<={h}][acodec!=none][vcodec!=none]/best[height<={h}]/best"
         ),
-        None => "best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best"
+        None => "best[protocol^=http][ext=mp4][acodec!=none][vcodec!=none]/best[protocol^=http][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best"
             .to_string(),
     };
     let output = run_ytdlp(
@@ -3720,7 +4212,6 @@ pub async fn resolve_youtube_stream_info_with_options(
             "--print".to_string(),
             "%(is_live)s\t%(live_status)s\t%(id)s\t%(urls)s".to_string(),
             "--no-playlist".to_string(),
-            "--no-warnings".to_string(),
             "--".to_string(),
             url.clone(),
         ],
@@ -3728,11 +4219,17 @@ pub async fn resolve_youtube_stream_info_with_options(
     )
     .await?;
 
+    let fallback_stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let mut fallback_warnings = parse_ytdlp_warnings(&fallback_stderr);
+
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if let Some((status, mut warnings)) = last_catalog_rejection {
+            warnings.extend(fallback_warnings);
+            return Err(format_youtube_rejected_error(status, &warnings));
+        }
         return Err(DbError::Validation(format!(
             "yt-dlp failed to resolve stream URL: {}",
-            stderr.lines().last().unwrap_or("unknown error")
+            fallback_stderr.lines().last().unwrap_or("unknown error")
         )));
     }
 
@@ -3758,20 +4255,49 @@ pub async fn resolve_youtube_stream_info_with_options(
                 let is_live = compute_youtube_is_live(raw_is_live, live_status.as_deref());
                 let video_id = (!raw_id.is_empty() && raw_id != "NA")
                     .then(|| raw_id.to_string())
-                    .or(fallback_vid);
-                return Ok(ResolvedYoutubeStream {
-                    stream_url,
-                    audio_url: None,
-                    user_agent: None,
-                    http_headers: HashMap::new(),
-                    is_live,
-                    live_status,
-                    video_id,
-                    available_qualities: Vec::new(),
-                    active_quality: max_height,
-                });
+                    .or_else(|| fallback_vid.clone());
+                let eff_referer = video_id
+                    .as_deref()
+                    .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+                    .or_else(|| referer.clone());
+                match probe_single_stream_url(
+                    probe_client,
+                    &stream_url,
+                    None,
+                    eff_referer.as_deref(),
+                    None,
+                )
+                .await
+                {
+                    ProbeOutcome::Rejected(status) => {
+                        if let Some((_, mut warnings)) = last_catalog_rejection {
+                            warnings.extend(fallback_warnings);
+                            return Err(format_youtube_rejected_error(status, &warnings));
+                        }
+                        return Err(format_youtube_rejected_error(status, &fallback_warnings));
+                    }
+                    ProbeOutcome::Playable | ProbeOutcome::Inconclusive => {
+                        return Ok(ResolvedYoutubeStream {
+                            stream_url,
+                            audio_url: None,
+                            user_agent: None,
+                            http_headers: HashMap::new(),
+                            cookies: None,
+                            is_live,
+                            live_status,
+                            video_id,
+                            available_qualities: Vec::new(),
+                            active_quality: max_height,
+                        });
+                    }
+                }
             }
         }
+    }
+
+    if let Some((status, mut warnings)) = last_catalog_rejection {
+        warnings.append(&mut fallback_warnings);
+        return Err(format_youtube_rejected_error(status, &warnings));
     }
 
     // Fallback to plain URL scan if `--print` format varied
@@ -3781,6 +4307,7 @@ pub async fn resolve_youtube_stream_info_with_options(
         audio_url: None,
         user_agent: None,
         http_headers: HashMap::new(),
+        cookies: None,
         is_live: false,
         live_status: None,
         video_id: fallback_vid,
@@ -5341,5 +5868,218 @@ mod tests {
             cookies_file_path: dir.path().join("missing.txt").to_string_lossy().into_owned(),
         });
         assert!(missing_file.is_err());
+    }
+
+    #[test]
+    fn youtube_format_selection_filters_unplayable_prefers_direct_https_over_vod_hls_and_matches_client_audio()
+    {
+        let json = serde_json::json!({
+            "id": "abc123XYZ00",
+            "is_live": false,
+            "cookies": "VISITOR_INFO1_LIVE=xyz; Domain=.youtube.com; Path=/",
+            "formats": [
+                {
+                    "format_id": "drm-1080",
+                    "url": "https://rr1.googlevideo.com/drm",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "mp4a.40.2",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "has_drm": true,
+                    "tbr": 9000.0
+                },
+                {
+                    "format_id": "dash-seg-1080",
+                    "url": "https://manifest.googlevideo.com/dash-seg",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "http_dash_segments",
+                    "tbr": 8000.0
+                },
+                {
+                    "format_id": "sabr-1080",
+                    "url": "https://rr1.googlevideo.com/sabr",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "sabr",
+                    "tbr": 7000.0
+                },
+                {
+                    "format_id": "frag-1080",
+                    "url": "https://rr1.googlevideo.com/frag",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "fragments": [{ "url": "https://rr1.googlevideo.com/seg1" }],
+                    "tbr": 6500.0
+                },
+                {
+                    "format_id": "96",
+                    "url": "https://manifest.googlevideo.com/web_safari_1080.m3u8",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "mp4a.40.2",
+                    "ext": "mp4",
+                    "protocol": "m3u8_native",
+                    "tbr": 5000.0,
+                    "http_headers": { "User-Agent": "Mozilla/5.0 Safari" }
+                },
+                {
+                    "format_id": "137",
+                    "url": "https://rr1.googlevideo.com/1080-direct",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "tbr": 3200.0,
+                    "http_headers": { "User-Agent": "AndroidVR/1.0" }
+                },
+                {
+                    "format_id": "251-other",
+                    "url": "https://rr1.googlevideo.com/audio-other-client",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "ext": "webm",
+                    "protocol": "https",
+                    "abr": 160.0,
+                    "http_headers": { "User-Agent": "OtherClient/2.0" }
+                },
+                {
+                    "format_id": "140-vr",
+                    "url": "https://rr1.googlevideo.com/audio-vr",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "abr": 128.0,
+                    "http_headers": { "User-Agent": "AndroidVR/1.0" }
+                },
+                {
+                    "format_id": "18",
+                    "url": "https://rr1.googlevideo.com/360-muxed",
+                    "height": 360,
+                    "vcodec": "avc1.42001E",
+                    "acodec": "mp4a.40.2",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "tbr": 500.0,
+                    "http_headers": { "User-Agent": "AndroidVR/1.0" }
+                }
+            ]
+        });
+
+        let catalog = parse_youtube_format_catalog(&json, None);
+        // DRM, http_dash_segments, sabr, and non-HLS fragmented formats are excluded.
+        assert!(catalog
+            .formats
+            .iter()
+            .all(|f| !matches!(
+                f.format_id.as_deref(),
+                Some("drm-1080" | "dash-seg-1080" | "sabr-1080" | "frag-1080")
+            )));
+
+        let candidates = select_youtube_format_candidates(&catalog, None, true);
+        assert!(candidates.len() >= 3);
+
+        // Candidate 0: direct HTTPS 1080p DASH beats web_safari 1080p m3u8_native on VODs,
+        // pairs with the same-User-Agent audio stream, and preserves extracted cookies.
+        assert_eq!(candidates[0].stream_url, "https://rr1.googlevideo.com/1080-direct");
+        assert_eq!(
+            candidates[0].audio_url.as_deref(),
+            Some("https://rr1.googlevideo.com/audio-vr")
+        );
+        assert_eq!(candidates[0].user_agent.as_deref(), Some("AndroidVR/1.0"));
+        assert_eq!(
+            candidates[0].cookies.as_deref(),
+            Some("VISITOR_INFO1_LIVE=xyz; Domain=.youtube.com; Path=/")
+        );
+
+        // Candidate 1 & 2 include the HLS fallback and lower progressive MP4 fallback.
+        let fallback_urls: Vec<&str> = candidates[1..].iter().map(|c| c.stream_url.as_str()).collect();
+        assert!(fallback_urls.contains(&"https://manifest.googlevideo.com/web_safari_1080.m3u8"));
+        assert!(fallback_urls.contains(&"https://rr1.googlevideo.com/360-muxed"));
+    }
+
+    #[tokio::test]
+    async fn youtube_preflight_probe_skips_403_candidate_and_explains_all_rejected() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let resp = if first_line.contains("GET /good ") {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+                } else {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+
+        let bad = ResolvedYoutubeStream {
+            stream_url: format!("http://{addr}/bad"),
+            audio_url: None,
+            user_agent: Some("TestUA/1.0".into()),
+            http_headers: HashMap::new(),
+            cookies: None,
+            is_live: false,
+            live_status: None,
+            video_id: Some("dQw4w9WgXcQ".into()),
+            available_qualities: vec![1080, 360],
+            active_quality: Some(1080),
+        };
+        let good = ResolvedYoutubeStream {
+            stream_url: format!("http://{addr}/good"),
+            active_quality: Some(360),
+            ..bad.clone()
+        };
+
+        // Skips 403 candidate and returns the 206 playable fallback.
+        match pick_playable_youtube_candidate(&client, &[bad.clone(), good.clone()], None).await {
+            CandidatePick::Selected(picked) => {
+                assert_eq!(picked.stream_url, good.stream_url);
+                assert_eq!(picked.active_quality, Some(360));
+            }
+            other => panic!("expected Selected fallback, got {other:?}"),
+        }
+
+        // When all candidates return 403, reports AllRejected(403) and surfaces JS-runtime hint.
+        match pick_playable_youtube_candidate(&client, &[bad], None).await {
+            CandidatePick::AllRejected { last_status } => {
+                assert_eq!(last_status, 403);
+                let warnings = parse_ytdlp_warnings(
+                    "WARNING: [youtube] No supported JavaScript runtime could be found. Some formats may be missing.",
+                );
+                let err = format_youtube_rejected_error(last_status, &warnings).to_string();
+                assert!(err.contains("HTTP 403 Forbidden"));
+                assert!(err.contains("deno"));
+            }
+            other => panic!("expected AllRejected(403), got {other:?}"),
+        }
+
+        server.abort();
     }
 }

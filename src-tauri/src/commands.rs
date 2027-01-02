@@ -2494,6 +2494,7 @@ pub async fn native_video_load_cmd(
             info.audio_url.as_deref(),
             info.user_agent.as_deref(),
             Some(&info.http_headers),
+            info.cookies.as_deref(),
         )?;
         res.is_live = info.is_live;
         res.live_status = info.live_status;

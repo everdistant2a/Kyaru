@@ -32,11 +32,12 @@ use tokio::sync::broadcast;
 
 use crate::db::error::DbError;
 use crate::mpv::ffi::{
-    mpv_event_end_file, mpv_event_property, mpv_handle, mpv_node, mpv_node_u, LibMpv,
-    MPV_END_FILE_REASON_ERROR, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_NONE,
-    MPV_EVENT_PROPERTY_CHANGE,
-    MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE,
-    MPV_FORMAT_NODE_ARRAY, MPV_FORMAT_NODE_MAP, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
+    mpv_event_end_file, mpv_event_log_message, mpv_event_property, mpv_handle, mpv_node,
+    mpv_node_u, LibMpv, MPV_END_FILE_REASON_ERROR, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED,
+    MPV_EVENT_LOG_MESSAGE, MPV_EVENT_NONE, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN,
+    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE, MPV_FORMAT_NODE_ARRAY,
+    MPV_FORMAT_NODE_MAP, MPV_FORMAT_NONE, MPV_FORMAT_STRING, MPV_LOG_LEVEL_ERROR,
+    MPV_LOG_LEVEL_WARN,
 };
 use crate::mpv::stream_cb::{open_ro_cb, TorrentStreamRegistry};
 use crate::mpv::surface::{create_platform_surface, NativeVideoSurface, SurfaceRect};
@@ -361,6 +362,222 @@ fn diff_new_script_paths(
     out
 }
 
+const MAX_RECENT_MPV_ERRORS: usize = 12;
+
+/// Matches upstream mpv `ytdl_hook.lua`: only forward safe request headers
+/// (`Referer`, `Cookie`, `X-Forwarded-For`) to `http-header-fields` instead of
+/// sending browser-navigation headers like `Accept: text/html` or
+/// `Sec-Fetch-Mode: navigate` to media CDNs (`googlevideo.com`).
+fn build_mpv_http_header_fields(
+    referer_url: Option<&str>,
+    extra_headers: Option<&std::collections::HashMap<String, String>>,
+) -> Vec<String> {
+    let mut header_fields: Vec<String> = Vec::new();
+    let mut has_referer = false;
+    if let Some(ref_url) = referer_url.map(str::trim).filter(|s| !s.is_empty()) {
+        header_fields.push(format!("Referer: {ref_url}"));
+        has_referer = true;
+    }
+    if let Some(headers) = extra_headers {
+        let mut keys: Vec<&String> = headers.keys().collect();
+        keys.sort();
+        for k in keys {
+            let key = k.trim();
+            let val = headers[k].trim();
+            if key.is_empty() || val.is_empty() {
+                continue;
+            }
+            if key.eq_ignore_ascii_case("referer") {
+                if !has_referer {
+                    header_fields.push(format!("Referer: {val}"));
+                    has_referer = true;
+                }
+            } else if key.eq_ignore_ascii_case("cookie")
+                || key.eq_ignore_ascii_case("x-forwarded-for")
+            {
+                header_fields.push(format!("{key}: {val}"));
+            }
+        }
+    }
+    header_fields
+}
+
+/// Serializes yt-dlp's single-line `cookies` JSON field into Netscape
+/// `cookies.txt` format for `libmpv`'s `cookies-file = memory://...` property
+/// (mirroring mpv's `ytdl_hook.lua`).
+fn serialize_ytdlp_cookies_netscape(cookies_line: &str, url: &str) -> Option<String> {
+    let trimmed = cookies_line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let default_host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()));
+
+    #[derive(Default)]
+    struct CookieEntry {
+        name: String,
+        value: String,
+        domain: Option<String>,
+        path: Option<String>,
+        expires: Option<String>,
+        secure: bool,
+    }
+
+    let mut parsed: Vec<CookieEntry> = Vec::new();
+    let mut current: Option<CookieEntry> = None;
+    for raw_part in trimmed.split(';') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if part.eq_ignore_ascii_case("secure") {
+            if let Some(c) = current.as_mut() {
+                c.secure = true;
+            }
+            continue;
+        }
+        let Some((raw_name, raw_val)) = part.split_once('=') else {
+            continue;
+        };
+        let name = raw_name.trim();
+        let val = raw_val.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "domain" => {
+                if let Some(c) = current.as_mut() {
+                    if !val.is_empty() {
+                        c.domain = Some(val.to_string());
+                    }
+                }
+            }
+            "path" => {
+                if let Some(c) = current.as_mut() {
+                    if !val.is_empty() {
+                        c.path = Some(val.to_string());
+                    }
+                }
+            }
+            "expires" | "max-age" => {
+                if let Some(c) = current.as_mut() {
+                    if val.chars().all(|ch| ch.is_ascii_digit()) && !val.is_empty() {
+                        c.expires = Some(val.to_string());
+                    }
+                }
+            }
+            "httponly" | "samesite" | "priority" | "partitioned" => {}
+            _ => {
+                if let Some(prev) = current.take() {
+                    if !prev.name.is_empty() && prev.domain.is_some() {
+                        parsed.push(prev);
+                    }
+                }
+                current = Some(CookieEntry {
+                    name: name.to_string(),
+                    value: val.trim_matches('"').to_string(),
+                    domain: default_host.clone(),
+                    path: None,
+                    expires: None,
+                    secure: false,
+                });
+            }
+        }
+    }
+    if let Some(last) = current {
+        if !last.name.is_empty() && last.domain.is_some() {
+            parsed.push(last);
+        }
+    }
+    if parsed.is_empty() {
+        return None;
+    }
+
+    let mut out = String::new();
+    for c in parsed {
+        let Some(domain) = c.domain else { continue };
+        let include_subdomains = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
+        let path = c.path.as_deref().unwrap_or("/");
+        let secure = if c.secure { "TRUE" } else { "FALSE" };
+        let expires = c.expires.as_deref().unwrap_or("0");
+        out.push_str(&format!(
+            "{domain}\t{include_subdomains}\t{path}\t{secure}\t{expires}\t{}\t{}\n",
+            c.name, c.value
+        ));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn should_capture_mpv_log(prefix: &str, log_level: c_int, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if log_level <= MPV_LOG_LEVEL_ERROR {
+        return true;
+    }
+    if log_level <= MPV_LOG_LEVEL_WARN {
+        let lower = trimmed.to_ascii_lowercase();
+        let network_prefix = matches!(prefix, "ffmpeg" | "stream" | "cplayer" | "ytdl_hook");
+        return network_prefix
+            && (lower.contains("http error")
+                || lower.contains("403")
+                || lower.contains("404")
+                || lower.contains("410")
+                || lower.contains("503")
+                || lower.contains("failed to open")
+                || lower.contains("timed out")
+                || lower.contains("protocol")
+                || lower.contains("ssl")
+                || lower.contains("tls"));
+    }
+    false
+}
+
+fn format_mpv_end_file_error(
+    base_err: &str,
+    recent_logs: &[String],
+    is_youtube: bool,
+) -> String {
+    let best_detail = recent_logs
+        .iter()
+        .rev()
+        .find(|line| {
+            let l = line.to_ascii_lowercase();
+            l.contains("http error")
+                || l.contains("403 forbidden")
+                || l.contains("404 not found")
+                || l.contains("410 gone")
+                || l.contains("503 service")
+                || l.contains("connection refused")
+                || l.contains("timed out")
+                || l.contains("protocol not found")
+                || l.contains("tls")
+                || l.contains("ssl")
+        })
+        .or_else(|| recent_logs.last())
+        .map(String::as_str);
+
+    let combined_lower = recent_logs.join("\n").to_ascii_lowercase();
+    let is_http_403 = combined_lower.contains("403") || combined_lower.contains("forbidden");
+
+    match best_detail {
+        Some(detail) if is_youtube && is_http_403 => format!(
+            "{base_err}: {detail}. YouTube rejected the stream URL — try retrying, updating yt-dlp, installing deno/node, or checking YouTube cookies in Import Video."
+        ),
+        Some(detail) => format!("{base_err}: {detail}"),
+        None if is_youtube => format!(
+            "{base_err}. YouTube stream could not be opened — try retrying, updating yt-dlp, or checking YouTube cookies in Import Video."
+        ),
+        None => base_err.to_string(),
+    }
+}
+
 // =========================================================================
 // NativeVideoController
 // =========================================================================
@@ -411,6 +628,8 @@ struct ControllerInner {
     surface: Box<dyn NativeVideoSurface>,
     mount_generation: std::sync::atomic::AtomicU64,
     state: Arc<Mutex<NativeVideoState>>,
+    recent_errors: Arc<Mutex<Vec<String>>>,
+    current_source_is_youtube: Arc<AtomicBool>,
     events: broadcast::Sender<NativeVideoState>,
     torrents: TorrentController,
     runtime: TokioHandle,
@@ -448,6 +667,8 @@ impl NativeVideoController {
                 surface,
                 mount_generation: std::sync::atomic::AtomicU64::new(0),
                 state: Arc::new(Mutex::new(NativeVideoState::default())),
+                recent_errors: Arc::new(Mutex::new(Vec::new())),
+                current_source_is_youtube: Arc::new(AtomicBool::new(false)),
                 events,
                 torrents,
                 runtime,
@@ -764,7 +985,7 @@ impl NativeVideoController {
             ("network-timeout", "15"),
             (
                 "stream-lavf-o",
-                "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
+                "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1,reconnect_on_http_error=5xx",
             ),
         ];
         for (k, v) in options {
@@ -788,6 +1009,10 @@ impl NativeVideoController {
                 lib.err_to_string(init_rc)
             )));
         }
+
+        // Capture libmpv warning/error logs so load failures surface the real
+        // FFmpeg/HTTP error instead of an opaque "loading failed" string.
+        let _ = unsafe { (lib.request_log_messages)(handle, c"warn".as_ptr()) };
 
         for script_path in &fallback_load_scripts {
             match self.send_load_script(&lib, handle, script_path) {
@@ -865,6 +1090,8 @@ impl NativeVideoController {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_lib = Arc::clone(&lib);
         let thread_state = Arc::clone(&self.inner.state);
+        let thread_recent_errors = Arc::clone(&self.inner.recent_errors);
+        let thread_is_youtube = Arc::clone(&self.inner.current_source_is_youtube);
         let thread_events = self.inner.events.clone();
         let thread_stop = Arc::clone(&stop_flag);
         let handle_addr = handle as usize;
@@ -883,7 +1110,40 @@ impl NativeVideoController {
                     match ev.event_id {
                         MPV_EVENT_NONE => continue,
                         MPV_EVENT_SHUTDOWN => break,
+                        MPV_EVENT_LOG_MESSAGE => {
+                            if !ev.data.is_null() {
+                                let lm = unsafe { &*(ev.data as *const mpv_event_log_message) };
+                                let prefix = if lm.prefix.is_null() {
+                                    "mpv".to_string()
+                                } else {
+                                    unsafe { CStr::from_ptr(lm.prefix) }
+                                        .to_string_lossy()
+                                        .into_owned()
+                                };
+                                let text = if lm.text.is_null() {
+                                    String::new()
+                                } else {
+                                    unsafe { CStr::from_ptr(lm.text) }
+                                        .to_string_lossy()
+                                        .trim()
+                                        .to_string()
+                                };
+                                if should_capture_mpv_log(&prefix, lm.log_level, &text) {
+                                    eprintln!("[kyaru:mpv:{prefix}] {text}");
+                                    if let Ok(mut errs) = thread_recent_errors.lock() {
+                                        errs.push(text);
+                                        if errs.len() > MAX_RECENT_MPV_ERRORS {
+                                            let drain = errs.len() - MAX_RECENT_MPV_ERRORS;
+                                            errs.drain(0..drain);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         MPV_EVENT_FILE_LOADED => {
+                            if let Ok(mut errs) = thread_recent_errors.lock() {
+                                errs.clear();
+                            }
                             let mut paused_flag: c_int = 0;
                             let got_pause = unsafe {
                                 (thread_lib.get_property)(
@@ -907,7 +1167,13 @@ impl NativeVideoController {
                             if !ev.data.is_null() {
                                 let ef = unsafe { &*(ev.data as *const mpv_event_end_file) };
                                 if ef.reason == MPV_END_FILE_REASON_ERROR && ef.error < 0 {
-                                    let msg = thread_lib.err_to_string(ef.error);
+                                    let base_msg = thread_lib.err_to_string(ef.error);
+                                    let logs = thread_recent_errors
+                                        .lock()
+                                        .map(|g| g.clone())
+                                        .unwrap_or_default();
+                                    let is_yt = thread_is_youtube.load(Ordering::Acquire);
+                                    let msg = format_mpv_end_file_error(&base_msg, &logs, is_yt);
                                     if let Ok(mut st) = thread_state.lock() {
                                         st.error = Some(msg);
                                         let _ = thread_events.send(st.clone());
@@ -1023,6 +1289,7 @@ impl NativeVideoController {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -1037,6 +1304,7 @@ impl NativeVideoController {
         audio_url: Option<&str>,
         user_agent: Option<&str>,
         extra_headers: Option<&std::collections::HashMap<String, String>>,
+        cookies: Option<&str>,
     ) -> Result<NativeVideoLoadResult, DbError> {
         if let Some(expected) = expected_generation {
             if !self.inner.surface.is_mounted()
@@ -1048,6 +1316,14 @@ impl NativeVideoController {
             }
         }
         let inst = self.ensure_instance()?;
+        let is_youtube_source = referer_url.is_some_and(crate::video::is_youtube_url)
+            || source_uri.contains("googlevideo.com");
+        self.inner
+            .current_source_is_youtube
+            .store(is_youtube_source, Ordering::Release);
+        if let Ok(mut errs) = self.inner.recent_errors.lock() {
+            errs.clear();
+        }
         if let Ok(mut st) = self.inner.state.lock() {
             st.unit_uid = Some(unit_uid.to_string());
             st.source_uri = Some(source_uri.to_string());
@@ -1066,32 +1342,15 @@ impl NativeVideoController {
             st.error = None;
         }
         // Apply yt-dlp's matched User-Agent so googlevideo.com doesn't throttle
-        // connections due to client/UA mismatch, or clear it for non-YouTube sources.
+        // connections due to client/UA mismatch, or restore libmpv's default.
         if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
             let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", ua);
         } else {
-            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "libmpv");
         }
-        // Preserve YouTube Referer (for po5/mpv_sponsorblock) + any extra yt-dlp
-        // HTTP headers as a string list so values containing commas aren't split.
-        let mut header_fields: Vec<String> = Vec::new();
-        if let Some(ref_url) = referer_url.map(str::trim).filter(|s| !s.is_empty()) {
-            header_fields.push(format!("Referer: {ref_url}"));
-        }
-        if let Some(headers) = extra_headers {
-            for (k, v) in headers {
-                let key = k.trim();
-                let val = v.trim();
-                if key.is_empty()
-                    || val.is_empty()
-                    || key.eq_ignore_ascii_case("user-agent")
-                    || key.eq_ignore_ascii_case("referer")
-                {
-                    continue;
-                }
-                header_fields.push(format!("{key}: {val}"));
-            }
-        }
+        // Forward only safe request headers (Referer for po5/mpv_sponsorblock,
+        // Cookie, X-Forwarded-For) matching upstream mpv ytdl_hook.lua.
+        let header_fields = build_mpv_http_header_fields(referer_url, extra_headers);
         let header_refs: Vec<&str> = header_fields.iter().map(String::as_str).collect();
         let _ = self.set_prop_string_list(
             &inst.lib,
@@ -1099,6 +1358,18 @@ impl NativeVideoController {
             "http-header-fields",
             &header_refs,
         );
+        // Forward yt-dlp extracted session cookies (when browser/file cookies are enabled)
+        // using libmpv's in-memory Netscape cookie jar, or clear for non-cookie sources.
+        if let Some(netscape_cookies) = cookies
+            .and_then(|c| serialize_ytdlp_cookies_netscape(c, source_uri))
+        {
+            let mem_uri = format!("memory://{netscape_cookies}");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies", "yes");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies-file", &mem_uri);
+        } else {
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies", "no");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies-file", "");
+        }
         // Attach separate DASH audio stream when present (e.g. YouTube 1080p/1440p/4K),
         // or clear previous audio-files so switching to muxed/local sources does not leak audio.
         if let Some(aurl) = audio_url.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1324,8 +1595,16 @@ impl NativeVideoController {
             let _ = self.set_prop_string(&inst.lib, inst.handle, "pause", "yes");
             let _ = self.set_prop_string_list(&inst.lib, inst.handle, "audio-files", &[]);
             let _ = self.set_prop_string_list(&inst.lib, inst.handle, "http-header-fields", &[]);
-            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "user-agent", "libmpv");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies", "no");
+            let _ = self.set_prop_string(&inst.lib, inst.handle, "cookies-file", "");
             let _ = self.send_command(&inst.lib, inst.handle, &["stop"]);
+        }
+        self.inner
+            .current_source_is_youtube
+            .store(false, Ordering::Release);
+        if let Ok(mut errs) = self.inner.recent_errors.lock() {
+            errs.clear();
         }
         let _ = self.inner.surface.unmount(window);
         self.finish_unmount_after_surface(dirty);
@@ -2629,5 +2908,50 @@ end)
                 "expected Lua script passed via MPV_FORMAT_NODE 'scripts' to execute on init; title={actual:?}"
             );
         }
+    }
+
+    #[test]
+    fn builds_safe_http_headers_serializes_netscape_cookies_and_formats_mpv_load_errors() {
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("User-Agent".into(), "Mozilla/5.0".into());
+        extra.insert("Accept".into(), "text/html,application/xhtml+xml".into());
+        extra.insert("Sec-Fetch-Mode".into(), "navigate".into());
+        extra.insert("X-Forwarded-For".into(), "203.0.113.10".into());
+        extra.insert("Cookie".into(), "PREF=hl=ja".into());
+
+        let fields = build_mpv_http_header_fields(
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some(&extra),
+        );
+        assert_eq!(
+            fields,
+            vec![
+                "Referer: https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "Cookie: PREF=hl=ja",
+                "X-Forwarded-For: 203.0.113.10",
+            ]
+        );
+
+        let netscape = serialize_ytdlp_cookies_netscape(
+            "SID=abc123; Domain=.youtube.com; Path=/; Secure; VISITOR=xyz",
+            "https://rr1.googlevideo.com/videoplayback",
+        )
+        .expect("serialized netscape cookies");
+        assert!(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc123\n"));
+        assert!(netscape.contains("rr1.googlevideo.com\tFALSE\t/\tFALSE\t0\tVISITOR\txyz\n"));
+
+        let yt_403 = format_mpv_end_file_error(
+            "loading failed",
+            &[
+                "HTTP error 403 Forbidden".into(),
+                "Failed to open https://rr1.googlevideo.com/videoplayback".into(),
+            ],
+            true,
+        );
+        assert!(yt_403.contains("HTTP error 403 Forbidden"));
+        assert!(yt_403.contains("yt-dlp"));
+
+        let local_err = format_mpv_end_file_error("loading failed", &[], false);
+        assert_eq!(local_err, "loading failed");
     }
 }
