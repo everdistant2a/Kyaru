@@ -7,6 +7,10 @@ use serde_json::Value;
 
 use crate::play::capture_bridge::{encode_rgba_png, CapturedFrame};
 
+pub use super::surface::{
+    attach_surfaces_to_blocks, attach_surfaces_to_lines, sample_box_surface, BoxSurface, TextTone,
+};
+
 pub const PANIC_PREFIX: &str = "OCR engine panicked: ";
 
 /// Runs `f`, turning any unwinding panic from ONNX Runtime / DirectML / Candle into a clean
@@ -191,6 +195,8 @@ pub struct OcrLine {
     pub height: f64,
     #[serde(default)]
     pub confidence: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<BoxSurface>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -202,6 +208,8 @@ pub struct OcrBlock {
     pub bbox: [f64; 4],
     /// Sum of individual line areas (used to identify the dialogue box vs HUD).
     pub area: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<BoxSurface>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +274,7 @@ pub fn value_to_ocr_lines(value: &Value) -> Vec<OcrLine> {
                     width: x1 - x0,
                     height: y1 - y0,
                     confidence,
+                    surface: None,
                 });
             }
         }
@@ -307,6 +316,7 @@ pub fn value_to_ocr_lines(value: &Value) -> Vec<OcrLine> {
                             width: x1 - x0,
                             height: y1 - y0,
                             confidence,
+                            surface: None,
                         });
                     }
                 }
@@ -375,11 +385,18 @@ pub fn group_ocr_lines_into_blocks(lines: &[OcrLine]) -> Vec<OcrBlock> {
                 y1 = y1.max(l.y + l.height);
                 area += l.width * l.height;
             }
+            let first_surf = glines.iter().find_map(|l| l.surface.as_ref());
+            let last_surf = glines.iter().rev().find_map(|l| l.surface.as_ref());
+            let surface = match (first_surf, last_surf) {
+                (Some(top), Some(bottom)) => Some(super::surface::combine_box_surfaces(top, bottom)),
+                _ => None,
+            };
             OcrBlock {
                 text: joined,
                 lines: glines,
                 bbox: [x0, y0, x1, y1],
                 area,
+                surface,
             }
         })
         .collect();
@@ -458,6 +475,7 @@ mod tests {
                 width: 120.0,
                 height: 28.0,
                 confidence: 0.99,
+                surface: None,
             },
             OcrLine {
                 text: "「おはよう、今日もいい天気だね。」".into(),
@@ -466,6 +484,7 @@ mod tests {
                 width: 640.0,
                 height: 36.0,
                 confidence: 0.98,
+                surface: None,
             },
             OcrLine {
                 text: "「早く学校へ行こうよ！」".into(),
@@ -474,6 +493,7 @@ mod tests {
                 width: 520.0,
                 height: 36.0,
                 confidence: 0.97,
+                surface: None,
             },
         ];
         let blocks = group_ocr_lines_into_blocks(&lines);
@@ -493,6 +513,7 @@ mod tests {
                 width: 60.0,
                 height: 14.0,
                 confidence: 0.9,
+                surface: None,
             },
             OcrLine {
                 text: "ヒント".into(),
@@ -501,6 +522,7 @@ mod tests {
                 width: 90.0,
                 height: 24.0,
                 confidence: 0.95,
+                surface: None,
             },
             OcrLine {
                 text: "漢字の読み方を調べる。".into(),
@@ -509,6 +531,7 @@ mod tests {
                 width: 500.0,
                 height: 36.0,
                 confidence: 0.98,
+                surface: None,
             },
             OcrLine {
                 text: "次の行も普通に表示される。".into(),
@@ -517,6 +540,7 @@ mod tests {
                 width: 520.0,
                 height: 36.0,
                 confidence: 0.98,
+                surface: None,
             },
         ];
         let balanced = filter_furigana_lines(lines.clone(), 3);

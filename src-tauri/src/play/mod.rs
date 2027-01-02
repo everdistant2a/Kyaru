@@ -29,10 +29,11 @@ pub use capture_bridge::{
     LocalTextObserverStatus, NormalizedRect, PixelRect,
 };
 pub use ocr::{
-    filter_furigana_lines, Engine as OcrModelEngine, ModelStatus as OcrModelStatus,
+    attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines, sample_box_surface,
+    BoxSurface, Engine as OcrModelEngine, ModelStatus as OcrModelStatus,
     ModelStore as OcrModelStore, Observers as OcrObservers, OcrAutoStatus, OcrBlock, OcrContext,
     OcrEngineId, OcrEngineInfo, OcrLine, OcrObservation, OcrOverviewSnapshot, OcrScanResult,
-    OcrSettings,
+    OcrSettings, TextTone,
 };
 pub use overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, resolve_input_gate_capabilities, CardLook,

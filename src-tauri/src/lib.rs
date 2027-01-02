@@ -1390,6 +1390,7 @@ pub fn run() {
             commands::toggle_play_overlay_cmd,
             commands::align_play_overlay_ocr_cmd,
             commands::set_play_overlay_hit_regions_cmd,
+            commands::set_play_auto_ocr_hover_paused_cmd,
             commands::list_play_line_snapshots_cmd,
             commands::mine_play_line_cmd,
             commands::set_play_lookup_pause_cmd,

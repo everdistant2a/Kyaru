@@ -3996,6 +3996,15 @@ pub async fn set_play_overlay_hit_regions_cmd(
 }
 
 #[tauri::command]
+pub async fn set_play_auto_ocr_hover_paused_cmd(
+    play: State<'_, crate::play::PlayController>,
+    paused: bool,
+) -> Result<(), DbError> {
+    play.set_auto_ocr_hover_paused(paused);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn list_play_line_snapshots_cmd(
     play: State<'_, crate::play::PlayController>,
     limit: Option<usize>,

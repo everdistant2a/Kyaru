@@ -1450,6 +1450,9 @@ export function createDesktopServices(): AppServices {
     setPlayLookupPause(paused) {
       return invoke("set_play_lookup_pause_cmd", { paused });
     },
+    setPlayAutoOcrHoverPaused(paused) {
+      return invoke<void>("set_play_auto_ocr_hover_paused_cmd", { paused });
+    },
     listRemotePlayCatalog() {
       return invoke("list_remote_play_catalog_cmd");
     },

@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::capture_bridge::{CaptureRect, NormalizedRect};
-use super::ocr::OcrLine;
+use super::ocr::{BoxSurface, OcrBlock, OcrEngineId, OcrLine};
 use super::text_hook::pick::normalize as normalize_for_match;
 
 pub const OVERLAY_WINDOW_TITLE: &str = "Kyaru — Overlay";
@@ -106,6 +106,77 @@ fn default_hover_delay_ms() -> u32 {
     220
 }
 
+fn default_highlight_color() -> String {
+    "#facc15".to_string()
+}
+
+fn normalize_highlight_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        default_highlight_color()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn default_highlight_opacity() -> f32 {
+    0.32
+}
+
+fn clamp_highlight_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        default_highlight_opacity()
+    }
+}
+
+fn default_dictionary_opacity() -> f32 {
+    0.96
+}
+
+fn clamp_dictionary_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.1, 1.0)
+    } else {
+        default_dictionary_opacity()
+    }
+}
+
+fn deserialize_card_look_or_default<'de, D>(deserializer: D) -> Result<CardLook, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<CardLook>::deserialize(deserializer)?.unwrap_or(CardLook::Theme))
+}
+
+fn deserialize_highlight_color<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .map(|s| normalize_highlight_color(&s))
+        .unwrap_or_else(default_highlight_color))
+}
+
+fn deserialize_highlight_opacity<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f32>::deserialize(deserializer)?
+        .map(clamp_highlight_opacity)
+        .unwrap_or_else(default_highlight_opacity))
+}
+
+fn deserialize_dictionary_opacity<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f32>::deserialize(deserializer)?
+        .map(clamp_dictionary_opacity)
+        .unwrap_or_else(default_dictionary_opacity))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayConfig {
@@ -122,8 +193,8 @@ pub struct OverlayConfig {
     pub show_card: ShowCardMode,
     #[serde(default)]
     pub card_look: CardLook,
-    #[serde(default)]
-    pub ocr_look: Option<CardLook>,
+    #[serde(default, deserialize_with = "deserialize_card_look_or_default")]
+    pub ocr_look: CardLook,
     #[serde(default = "default_true")]
     pub auto_align: bool,
     #[serde(default = "default_true")]
@@ -140,6 +211,27 @@ pub struct OverlayConfig {
     pub show_hint_bar: bool,
     #[serde(default)]
     pub keep_cursor_visible: bool,
+    #[serde(
+        default = "default_highlight_color",
+        deserialize_with = "deserialize_highlight_color"
+    )]
+    pub highlight_color: String,
+    #[serde(
+        default = "default_highlight_opacity",
+        deserialize_with = "deserialize_highlight_opacity"
+    )]
+    pub highlight_opacity: f32,
+    #[serde(default = "default_true")]
+    pub outline_looked_up_word: bool,
+    #[serde(
+        default = "default_dictionary_opacity",
+        deserialize_with = "deserialize_dictionary_opacity"
+    )]
+    pub dictionary_opacity: f32,
+    #[serde(default)]
+    pub group_text_regions: bool,
+    #[serde(default)]
+    pub debug_overlay: bool,
 }
 
 impl Default for OverlayConfig {
@@ -161,7 +253,7 @@ impl Default for OverlayConfig {
             },
             show_card: ShowCardMode::Always,
             card_look: CardLook::Theme,
-            ocr_look: None,
+            ocr_look: CardLook::Theme,
             auto_align: true,
             separate_speaker_names: true,
             exclude_from_capture: true,
@@ -170,6 +262,12 @@ impl Default for OverlayConfig {
             hover_delay_ms: 220,
             show_hint_bar: true,
             keep_cursor_visible: false,
+            highlight_color: default_highlight_color(),
+            highlight_opacity: default_highlight_opacity(),
+            outline_looked_up_word: true,
+            dictionary_opacity: default_dictionary_opacity(),
+            group_text_regions: false,
+            debug_overlay: false,
         }
     }
 }
@@ -217,6 +315,18 @@ pub struct UpdateOverlayConfigInput {
     pub show_hint_bar: Option<bool>,
     #[serde(default)]
     pub keep_cursor_visible: Option<bool>,
+    #[serde(default)]
+    pub highlight_color: Option<String>,
+    #[serde(default)]
+    pub highlight_opacity: Option<f32>,
+    #[serde(default)]
+    pub outline_looked_up_word: Option<bool>,
+    #[serde(default)]
+    pub dictionary_opacity: Option<f32>,
+    #[serde(default)]
+    pub group_text_regions: Option<bool>,
+    #[serde(default)]
+    pub debug_overlay: Option<bool>,
 }
 
 impl OverlayConfig {
@@ -255,7 +365,7 @@ impl OverlayConfig {
             self.card_look = look;
         }
         if let Some(olook) = patch.ocr_look {
-            self.ocr_look = Some(olook);
+            self.ocr_look = olook;
         }
         if let Some(aa) = patch.auto_align {
             self.auto_align = aa;
@@ -281,13 +391,32 @@ impl OverlayConfig {
         if let Some(kv) = patch.keep_cursor_visible {
             self.keep_cursor_visible = kv;
         }
-        // Kimochi invariant: Transparent card look always keeps Auto align locked on.
+        if let Some(hc) = patch.highlight_color {
+            self.highlight_color = normalize_highlight_color(&hc);
+        }
+        if let Some(ho) = patch.highlight_opacity {
+            self.highlight_opacity = clamp_highlight_opacity(ho);
+        }
+        if let Some(olw) = patch.outline_looked_up_word {
+            self.outline_looked_up_word = olw;
+        }
+        if let Some(do_op) = patch.dictionary_opacity {
+            self.dictionary_opacity = clamp_dictionary_opacity(do_op);
+        }
+        if let Some(gtr) = patch.group_text_regions {
+            self.group_text_regions = gtr;
+        }
+        if let Some(dbg) = patch.debug_overlay {
+            self.debug_overlay = dbg;
+        }
+        // Independence invariant: ONLY Transparent card_look locks auto_align and InPlaceAligned mode.
+        // ocr_look stays independent of card_look, auto_align, and mode.
         if self.card_look == CardLook::Transparent {
             self.auto_align = true;
             self.mode = OverlayMode::InPlaceAligned;
         }
-        // O2 invariant: clickThrough stays locked true whenever cardLook or ocrLook is transparent.
-        if self.card_look == CardLook::Transparent || self.ocr_look == Some(CardLook::Transparent) {
+        // clickThrough locks true whenever cardLook or ocrLook is transparent.
+        if self.card_look == CardLook::Transparent || self.ocr_look == CardLook::Transparent {
             self.click_through = true;
         }
     }
@@ -295,7 +424,7 @@ impl OverlayConfig {
     pub fn effective_click_through(&self) -> bool {
         self.click_through
             || self.card_look == CardLook::Transparent
-            || self.ocr_look == Some(CardLook::Transparent)
+            || self.ocr_look == CardLook::Transparent
     }
 }
 
@@ -309,6 +438,8 @@ pub struct GlyphAlignmentSpan {
     pub height: f64,
     pub confidence: f32,
     pub source_line_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<BoxSurface>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -339,6 +470,20 @@ pub struct OverlayStateSnapshot {
     pub lookup_paused: bool,
     pub gamescope_lease_until_ms: Option<i64>,
     pub platform: OverlayPlatformStatus,
+    #[serde(default)]
+    pub ocr_lines: Vec<OcrLine>,
+    #[serde(default)]
+    pub ocr_blocks: Vec<OcrBlock>,
+    #[serde(default)]
+    pub ocr_engine: Option<OcrEngineId>,
+    #[serde(default)]
+    pub ocr_scanning: bool,
+    #[serde(default)]
+    pub ocr_frame_width: Option<u32>,
+    #[serde(default)]
+    pub ocr_frame_height: Option<u32>,
+    #[serde(default)]
+    pub ocr_crop_norm: Option<NormalizedRect>,
 }
 
 /// Determines `(shift_gate_supported, mouse_button_gate_supported)` for a host
@@ -490,6 +635,7 @@ pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<Gl
                 height: line.height,
                 confidence: line.confidence,
                 source_line_index: idx,
+                surface: line.surface.clone(),
             })
             .collect();
     }
@@ -529,6 +675,7 @@ pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<Gl
                 height: box_line.height,
                 confidence: box_line.confidence,
                 source_line_index: idx,
+                surface: box_line.surface.clone(),
             })
             .collect();
     }
@@ -566,6 +713,7 @@ pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<Gl
                 height: box_line.height,
                 confidence: box_line.confidence,
                 source_line_index: idx,
+                surface: box_line.surface.clone(),
             });
         }
     }
@@ -575,9 +723,20 @@ pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<Gl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::play::ocr::TextTone;
 
     #[test]
-    fn aligns_hook_text_proportionally_onto_matching_ocr_dialogue_boxes() {
+    fn aligns_hook_text_proportionally_and_propagates_box_surfaces() {
+        let surf_top = BoxSurface {
+            top_hex: "#1a2436".into(),
+            bottom_hex: "#1e293b".into(),
+            text_tone: TextTone::Light,
+        };
+        let surf_bottom = BoxSurface {
+            top_hex: "#1e293b".into(),
+            bottom_hex: "#263449".into(),
+            text_tone: TextTone::Light,
+        };
         let ocr = vec![
             OcrLine {
                 text: "由岐".into(),
@@ -586,6 +745,7 @@ mod tests {
                 width: 90.0,
                 height: 30.0,
                 confidence: 0.96,
+                surface: None,
             },
             OcrLine {
                 text: "今日は本当にいい天気だね、".into(),
@@ -594,6 +754,7 @@ mod tests {
                 width: 600.0,
                 height: 38.0,
                 confidence: 0.95,
+                surface: Some(surf_top.clone()),
             },
             OcrLine {
                 text: "一緒に学校へ行こうよ！".into(),
@@ -602,6 +763,7 @@ mod tests {
                 width: 520.0,
                 height: 38.0,
                 confidence: 0.94,
+                surface: Some(surf_bottom.clone()),
             },
         ];
 
@@ -612,6 +774,8 @@ mod tests {
         assert_eq!(spans.len(), 2, "should skip nameplate and align 2 dialogue lines");
         assert_eq!(spans[0].y, 610.0);
         assert_eq!(spans[1].y, 656.0);
+        assert_eq!(spans[0].surface.as_ref(), Some(&surf_top));
+        assert_eq!(spans[1].surface.as_ref(), Some(&surf_bottom));
         let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(combined, "今日は本当にいい天気だね、一緒に学校へ行こうよ！");
     }
@@ -625,24 +789,102 @@ mod tests {
     }
 
     #[test]
-    fn transparent_card_or_ocr_look_locks_click_through_on() {
+    fn card_look_and_ocr_look_remain_independent_while_locking_click_through() {
+        // 1. Floating Hook card (Theme, auto_align=false) + Transparent OCR look:
+        //    locks click_through=true, WITHOUT mutating card_look, auto_align, or mode!
         let mut cfg = OverlayConfig::default();
         cfg.apply_patch(UpdateOverlayConfigInput {
+            mode: Some(OverlayMode::FloatingCard),
+            auto_align: Some(false),
             click_through: Some(false),
-            card_look: Some(CardLook::Transparent),
-            ..Default::default()
-        });
-        assert!(cfg.click_through);
-        assert!(cfg.effective_click_through());
-
-        let mut cfg2 = OverlayConfig::default();
-        cfg2.apply_patch(UpdateOverlayConfigInput {
-            click_through: Some(false),
+            card_look: Some(CardLook::Dark),
             ocr_look: Some(CardLook::Transparent),
             ..Default::default()
         });
+        assert_eq!(cfg.card_look, CardLook::Dark);
+        assert_eq!(cfg.ocr_look, CardLook::Transparent);
+        assert_eq!(cfg.mode, OverlayMode::FloatingCard);
+        assert!(!cfg.auto_align);
+        assert!(cfg.click_through);
+        assert!(cfg.effective_click_through());
+
+        // 2. Transparent Hook card + Blend OCR look:
+        //    locks auto_align=true, mode=InPlaceAligned, and click_through=true,
+        //    WITHOUT mutating ocr_look!
+        let mut cfg2 = OverlayConfig::default();
+        cfg2.apply_patch(UpdateOverlayConfigInput {
+            mode: Some(OverlayMode::FloatingCard),
+            auto_align: Some(false),
+            click_through: Some(false),
+            card_look: Some(CardLook::Transparent),
+            ocr_look: Some(CardLook::Blend),
+            ..Default::default()
+        });
+        assert_eq!(cfg2.card_look, CardLook::Transparent);
+        assert_eq!(cfg2.ocr_look, CardLook::Blend);
+        assert_eq!(cfg2.mode, OverlayMode::InPlaceAligned);
+        assert!(cfg2.auto_align);
         assert!(cfg2.click_through);
         assert!(cfg2.effective_click_through());
+    }
+
+    #[test]
+    fn clamps_highlight_and_dictionary_opacity_and_normalizes_highlight_color() {
+        let mut cfg = OverlayConfig::default();
+        cfg.apply_patch(UpdateOverlayConfigInput {
+            highlight_color: Some("  #38bdf8  ".into()),
+            highlight_opacity: Some(1.75),
+            dictionary_opacity: Some(0.02),
+            outline_looked_up_word: Some(false),
+            group_text_regions: Some(true),
+            debug_overlay: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(cfg.highlight_color, "#38bdf8");
+        assert_eq!(cfg.highlight_opacity, 1.0);
+        assert_eq!(cfg.dictionary_opacity, 0.1);
+        assert!(!cfg.outline_looked_up_word);
+        assert!(cfg.group_text_regions);
+        assert!(cfg.debug_overlay);
+
+        // highlight_opacity supports 0.0 (Off) and clamps negative values to 0.0
+        cfg.apply_patch(UpdateOverlayConfigInput {
+            highlight_color: Some("   ".into()),
+            highlight_opacity: Some(-0.5),
+            dictionary_opacity: Some(2.5),
+            ..Default::default()
+        });
+        assert_eq!(cfg.highlight_color, "#facc15");
+        assert_eq!(cfg.highlight_opacity, 0.0);
+        assert_eq!(cfg.dictionary_opacity, 1.0);
+    }
+
+    #[test]
+    fn deserializes_legacy_null_or_missing_ocr_look_as_theme() {
+        let mut legacy_json = serde_json::to_value(OverlayConfig::default()).unwrap();
+        let obj = legacy_json.as_object_mut().unwrap();
+        obj.insert("ocrLook".into(), serde_json::Value::Null);
+        obj.remove("highlightColor");
+        obj.remove("highlightOpacity");
+        obj.remove("outlineLookedUpWord");
+        obj.remove("dictionaryOpacity");
+        obj.remove("groupTextRegions");
+        obj.remove("debugOverlay");
+
+        let parsed: OverlayConfig =
+            serde_json::from_value(legacy_json).expect("legacy null ocrLook should deserialize");
+        assert_eq!(parsed.ocr_look, CardLook::Theme);
+        assert_eq!(parsed.highlight_color, "#facc15");
+        assert!((parsed.highlight_opacity - 0.32).abs() < 1e-6);
+        assert!(parsed.outline_looked_up_word);
+        assert!((parsed.dictionary_opacity - 0.96).abs() < 1e-6);
+        assert!(!parsed.group_text_regions);
+        assert!(!parsed.debug_overlay);
+
+        let mut blend_json = serde_json::to_value(&parsed).unwrap();
+        blend_json["ocrLook"] = serde_json::json!("blend");
+        let parsed_blend: OverlayConfig = serde_json::from_value(blend_json).unwrap();
+        assert_eq!(parsed_blend.ocr_look, CardLook::Blend);
     }
 
     #[test]

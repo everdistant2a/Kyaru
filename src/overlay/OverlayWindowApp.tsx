@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { BookOpen, PauseCircle, PlayCircle, Sparkles, X } from "lucide-react";
 import { DictionaryPopup } from "../dictionary/DictionaryPopup";
 import {
@@ -8,7 +15,6 @@ import {
 import type {
   AppServices,
   CardLook,
-  GlyphAlignmentSpan,
   LookupKey,
   OverlayPixelRect,
   OverlayStateSnapshot,
@@ -21,6 +27,8 @@ import {
   shouldShowHintBar,
   type OverlayInputSnapshot,
 } from "./inputController";
+import { OcrTextLayer, type OcrHitTestResult } from "./OcrTextLayer";
+import "./overlay-text.css";
 
 export interface OverlayWindowAppProps {
   services: AppServices;
@@ -56,19 +64,6 @@ function matchesLookupModifierKey(key: string, lookupKey: LookupKey): boolean {
   }
 }
 
-function isNormalizedSpan(span: GlyphAlignmentSpan): boolean {
-  return (
-    span.x >= 0 &&
-    span.y >= 0 &&
-    span.width > 0 &&
-    span.height > 0 &&
-    span.width <= 1 &&
-    span.height <= 1 &&
-    span.x + span.width <= 1.0001 &&
-    span.y + span.height <= 1.0001
-  );
-}
-
 function cardSurfaceClass(look: CardLook): string {
   switch (look) {
     case "light":
@@ -83,6 +78,11 @@ function cardSurfaceClass(look: CardLook): string {
     default:
       return "bg-[var(--m3-surface)] text-[var(--m3-on-surface)] border-[var(--border-subtle)]";
   }
+}
+
+function clampDictOpacity(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0.96;
+  return Math.min(1, Math.max(0.1, value));
 }
 
 export function OverlayWindowApp({
@@ -102,24 +102,49 @@ export function OverlayWindowApp({
     interactiveTextActive: false,
   });
 
+  const overlayRef = useRef<OverlayStateSnapshot | null>(null);
+  overlayRef.current = overlay;
+  const lookupRef = useRef<PendingLookupSelection | null>(null);
+  lookupRef.current = lookup;
+  const servicesRef = useRef<AppServices>(services);
+  servicesRef.current = services;
+
   const targetLookupMapRef = useRef<Map<string, PendingLookupSelection>>(
     new Map(),
   );
   const rootRef = useRef<HTMLElement | null>(null);
+  const ocrStageRef = useRef<HTMLDivElement | null>(null);
+  const ocrLayerRef = useRef<OcrTextLayer | null>(null);
+  const lookupSeqRef = useRef(0);
+
+  const syncHitRegionsRef = useRef<() => void>(() => {});
   const handleLookupRef = useRef<
     (query: string, sentence: string, byHover?: boolean) => Promise<void>
+  >(async () => {});
+  const handleOcrHitLookupRef = useRef<
+    (hit: OcrHitTestResult, byHover?: boolean) => Promise<void>
   >(async () => {});
 
   const controllerRef = useRef<OverlayInputController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = new OverlayInputController({
       onOpenHoverLookup: (targetId) => {
+        if (targetId.startsWith("ocr-box-")) {
+          const hit = ocrLayerRef.current?.getLastHitForTarget(targetId);
+          if (hit) {
+            void handleOcrHitLookupRef.current(hit, true);
+          }
+          return;
+        }
         const entry = targetLookupMapRef.current.get(targetId);
         if (entry) {
           void handleLookupRef.current(entry.query, entry.sentence, true);
         }
       },
       onCloseHoverLookup: () => {
+        lookupSeqRef.current += 1;
+        ocrLayerRef.current?.clearMatch();
+        ocrLayerRef.current?.setPopupOpen(false);
         setLookup(null);
       },
       onChange: (snap) => {
@@ -127,6 +152,39 @@ export function OverlayWindowApp({
       },
     });
   }
+
+  // Mount imperative plain-DOM OCR renderer once onto the stable `#kyaru-ocr-words` ref.
+  useEffect(() => {
+    const stageEl = ocrStageRef.current;
+    if (!stageEl) return;
+
+    const layer = new OcrTextLayer(stageEl, {
+      onAutoOcrPauseChange: (paused) => {
+        void servicesRef.current
+          .setPlayAutoOcrHoverPaused?.(paused)
+          .catch(() => {});
+      },
+      onPointerTargetChange: (targetId) => {
+        controllerRef.current?.handlePointerTarget(targetId);
+      },
+      onBoxLookup: (hit) => {
+        void handleOcrHitLookupRef.current(hit, false);
+      },
+      onDomMutated: () => {
+        syncHitRegionsRef.current();
+      },
+    });
+    ocrLayerRef.current = layer;
+
+    if (overlayRef.current) {
+      layer.update({ snapshot: overlayRef.current });
+    }
+
+    return () => {
+      layer.dispose();
+      ocrLayerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = controllerRef.current;
@@ -155,9 +213,18 @@ export function OverlayWindowApp({
   }, [services]);
 
   useEffect(() => {
-    if (!overlay || !controllerRef.current) return;
-    controllerRef.current.configure(overlay.config, overlay.platform);
+    if (!overlay) return;
+    controllerRef.current?.configure(overlay.config, overlay.platform);
+    ocrLayerRef.current?.update({ snapshot: overlay });
   }, [overlay]);
+
+  useEffect(() => {
+    ocrLayerRef.current?.setHoveredTargetId(inputSnap.hoveredTargetId);
+  }, [inputSnap.hoveredTargetId]);
+
+  useEffect(() => {
+    ocrLayerRef.current?.setPopupOpen(lookup !== null);
+  }, [lookup]);
 
   const lookupKey: LookupKey = overlay?.config.lookupKey ?? "shift";
 
@@ -211,9 +278,24 @@ export function OverlayWindowApp({
         typeof document.elementFromPoint === "function"
           ? document.elementFromPoint(ev.x, ev.y)
           : null;
+      const overPopup = Boolean(el?.closest("[data-overlay-popup='true']"));
+
+      const ocrHit = !overPopup
+        ? (ocrLayerRef.current?.hitTestPoint(ev.x, ev.y) ?? null)
+        : null;
+
+      if (ocrHit) {
+        ocrLayerRef.current?.setSyntheticPointerHover(
+          ocrHit.boxIndex,
+          ocrHit.charOffset,
+        );
+        controller.handlePointerFeed(ev, ocrHit.targetId, overPopup);
+        return;
+      }
+
+      ocrLayerRef.current?.setSyntheticPointerHover(null);
       const targetEl = el?.closest("[data-overlay-target-id]");
       const targetId = targetEl?.getAttribute("data-overlay-target-id") ?? null;
-      const overPopup = Boolean(el?.closest("[data-overlay-popup='true']"));
       controller.handlePointerFeed(ev, targetId, overPopup);
     });
   }, [services]);
@@ -223,33 +305,16 @@ export function OverlayWindowApp({
     [overlay?.currentText],
   );
 
-  const spanStageBounds = useMemo(() => {
-    let maxRight = 1280;
-    let maxBottom = 720;
-    for (const span of overlay?.alignedSpans ?? []) {
-      if (!isNormalizedSpan(span)) {
-        maxRight = Math.max(maxRight, span.x + span.width);
-        maxBottom = Math.max(maxBottom, span.y + span.height);
-      }
-    }
-    return { width: maxRight, height: maxBottom };
-  }, [overlay?.alignedSpans]);
-
   useEffect(() => {
     const map = new Map<string, PendingLookupSelection>();
     if (overlay) {
       const sentence = overlay.currentText;
       for (const seg of segments) {
         if (seg.text.trim().length === 0) continue;
-        const query = sliceOverlayLookupText(sentence, seg.charOffset) || seg.text;
+        const query =
+          sliceOverlayLookupText(sentence, seg.charOffset) || seg.text;
         map.set(`seg-${seg.charOffset}`, { query, sentence });
       }
-      overlay.alignedSpans.forEach((span, idx) => {
-        map.set(`span-${span.sourceLineIndex}-${idx}`, {
-          query: span.text,
-          sentence: sentence || span.text,
-        });
-      });
     }
     targetLookupMapRef.current = map;
   }, [overlay, segments]);
@@ -258,6 +323,7 @@ export function OverlayWindowApp({
     async (query: string, sentence: string, byHover = false) => {
       const cleaned = query.trim();
       if (!cleaned) return;
+      ocrLayerRef.current?.setPopupOpen(true);
       setLookup({ query: cleaned, sentence });
       controllerRef.current?.setPopupState(true, byHover);
       if (overlay?.config.autoPauseOnLookup) {
@@ -272,11 +338,56 @@ export function OverlayWindowApp({
     [overlay?.config.autoPauseOnLookup, services],
   );
 
+  const handleOcrHitLookup = useCallback(
+    async (hit: OcrHitTestResult, byHover = false) => {
+      const cleaned = hit.query.trim();
+      if (!cleaned) return;
+
+      lookupSeqRef.current += 1;
+      const seq = lookupSeqRef.current;
+
+      const firstToken = segmentJapaneseForOverlay(cleaned)[0]?.text ?? "";
+      const initialLen = Math.max(
+        1,
+        Array.from(firstToken.trim() || Array.from(cleaned)[0] || "").length,
+      );
+      ocrLayerRef.current?.setPopupOpen(true);
+      ocrLayerRef.current?.applyMatch(hit.boxIndex, hit.charOffset, initialLen);
+
+      const contextSentence = overlayRef.current?.currentText || hit.sentence;
+      await handleLookup(cleaned, contextSentence, byHover);
+
+      if (typeof services.lookupDictionaryTerms === "function") {
+        void services
+          .lookupDictionaryTerms({ text: cleaned })
+          .then((res) => {
+            if (lookupSeqRef.current !== seq) return;
+            if (res && res.matchedLength > 0) {
+              ocrLayerRef.current?.applyMatch(
+                hit.boxIndex,
+                hit.charOffset,
+                res.matchedLength,
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [handleLookup, services],
+  );
+
   useEffect(() => {
     handleLookupRef.current = handleLookup;
   }, [handleLookup]);
 
+  useEffect(() => {
+    handleOcrHitLookupRef.current = handleOcrHitLookup;
+  }, [handleOcrHitLookup]);
+
   const closeLookup = useCallback(() => {
+    lookupSeqRef.current += 1;
+    ocrLayerRef.current?.clearMatch();
+    ocrLayerRef.current?.setPopupOpen(false);
     setLookup(null);
     controllerRef.current?.setPopupState(false, false);
   }, []);
@@ -301,67 +412,74 @@ export function OverlayWindowApp({
     }
   }, [services]);
 
+  const isVisible = Boolean(overlay && overlay.visible);
   const showCardMode = overlay?.config.showCard ?? "always";
   const isCardVisible =
     showCardMode === "always" ||
     (showCardMode === "while_holding_lookup" && inputSnap.lookupKeyHeld);
   const currentText = overlay?.currentText.trim() ?? "";
-  const hintVisible = overlay
-    ? shouldShowHintBar(
-        overlay.config,
-        overlay.platform,
-        Boolean(currentText || overlay.alignedSpans.length > 0),
-      )
-    : false;
+  const hasOcrContent = Boolean(
+    (overlay?.ocrLines && overlay.ocrLines.length > 0) ||
+      (overlay?.ocrBlocks && overlay.ocrBlocks.length > 0) ||
+      (overlay?.alignedSpans && overlay.alignedSpans.length > 0),
+  );
+  const hintVisible =
+    isVisible && overlay
+      ? shouldShowHintBar(
+          overlay.config,
+          overlay.platform,
+          Boolean(currentText || hasOcrContent),
+        )
+      : false;
 
-  // Report active interactive hit regions to the native OS click-through mask.
-  useEffect(() => {
+  const syncHitRegions = useCallback(() => {
     const root = rootRef.current;
-    if (!overlay || !overlay.visible || !root) {
-      void services.setPlayOverlayHitRegions([], true).catch(() => {});
+    const snap = overlayRef.current;
+    if (!snap || !snap.visible || !root) {
+      void servicesRef.current.setPlayOverlayHitRegions([], true).catch(() => {});
       return;
     }
     const nodes = root.querySelectorAll("[data-overlay-hit]");
     const rects: OverlayPixelRect[] = [];
     for (const node of nodes) {
+      if (node.getAttribute("data-swallowed") === "true") continue;
       const rect = collectElementPixelRect(node);
       if (rect) rects.push(rect);
     }
     const allowClickThrough =
-      !lookup && resolveEffectiveClickThrough(overlay.config);
-    void services
+      !lookupRef.current && resolveEffectiveClickThrough(snap.config);
+    void servicesRef.current
       .setPlayOverlayHitRegions(rects, allowClickThrough)
       .catch(() => {});
+  }, []);
+
+  syncHitRegionsRef.current = syncHitRegions;
+
+  // Report active interactive hit regions to the native OS click-through mask.
+  useEffect(() => {
+    syncHitRegions();
   }, [
     overlay,
     lookup,
     isCardVisible,
     hintVisible,
     inputSnap.lookupKeyHeld,
-    services,
+    syncHitRegions,
   ]);
 
-  if (!overlay || !overlay.visible) {
-    return (
-      <main
-        ref={rootRef}
-        aria-label="Play Overlay Window"
-        data-overlay-visible="false"
-        className="h-screen w-screen bg-transparent"
-      />
-    );
-  }
-
-  const cardLook: CardLook = overlay.config.cardLook ?? "theme";
-  const isFloating = overlay.config.mode === "floating_card";
+  const cardLook: CardLook = overlay?.config.cardLook ?? "theme";
+  const isFloating = (overlay?.config.mode ?? "floating_card") === "floating_card";
+  const dictionaryOpacity = clampDictOpacity(overlay?.config.dictionaryOpacity);
 
   return (
     <main
       ref={rootRef}
       aria-label="Play Overlay Window"
-      data-overlay-visible="true"
-      data-overlay-mode={overlay.config.mode}
-      data-lookup-key-held={inputSnap.lookupKeyHeld ? "true" : "false"}
+      data-overlay-visible={isVisible ? "true" : "false"}
+      data-overlay-mode={isVisible && overlay ? overlay.config.mode : undefined}
+      data-lookup-key-held={
+        isVisible ? (inputSnap.lookupKeyHeld ? "true" : "false") : undefined
+      }
       onClick={(e) => {
         if (!lookup) return;
         const target = e.target as HTMLElement | null;
@@ -371,10 +489,18 @@ export function OverlayWindowApp({
         closeLookup();
       }}
       className={`relative h-screen w-screen overflow-hidden bg-transparent select-none ${
-        lookup ? "pointer-events-auto" : "pointer-events-none"
+        isVisible && lookup ? "pointer-events-auto" : "pointer-events-none"
       }`}
     >
-      {overlay.lookupPaused && (
+      {/* Imperative plain-DOM OCR stage; kept stably mounted across all React re-renders */}
+      <div
+        id="kyaru-ocr-words"
+        ref={ocrStageRef}
+        className="kyaru-ocr-stage"
+        style={{ display: "none" }}
+      />
+
+      {isVisible && overlay?.lookupPaused && (
         <div className="pointer-events-auto absolute right-4 top-4 z-30 flex items-center gap-2">
           <button
             type="button"
@@ -389,10 +515,11 @@ export function OverlayWindowApp({
         </div>
       )}
 
-      {isCardVisible && isFloating && currentText && (
-        <div className="pointer-events-none flex h-full w-full flex-col items-center justify-end p-6">
+      {isVisible && overlay && isCardVisible && isFloating && currentText && (
+        <div className="pointer-events-none relative z-10 flex h-full w-full flex-col items-center justify-end p-6">
           <div
             data-overlay-card="floating"
+            data-card-look={cardLook}
             data-overlay-hit="floating-card"
             style={{
               fontSize: `${overlay.config.fontSizePx}px`,
@@ -430,6 +557,7 @@ export function OverlayWindowApp({
                       }
                       onClick={(e) => {
                         e.stopPropagation();
+                        ocrLayerRef.current?.clearMatch();
                         void handleLookup(
                           query || seg.text,
                           overlay.currentText,
@@ -467,80 +595,28 @@ export function OverlayWindowApp({
         </div>
       )}
 
-      {!isFloating && overlay.alignedSpans.length > 0 && (
-        <div
-          data-overlay-card="aligned"
-          className="pointer-events-none absolute inset-0"
-        >
-          {overlay.alignedSpans.map((span, idx) => {
-            const normalized = isNormalizedSpan(span);
-            const leftPct = normalized
-              ? span.x * 100
-              : (span.x / spanStageBounds.width) * 100;
-            const topPct = normalized
-              ? span.y * 100
-              : (span.y / spanStageBounds.height) * 100;
-            const widthPct = normalized
-              ? span.width * 100
-              : (span.width / spanStageBounds.width) * 100;
-            const heightPct = normalized
-              ? span.height * 100
-              : (span.height / spanStageBounds.height) * 100;
-            const targetId = `span-${span.sourceLineIndex}-${idx}`;
-            const isSyntheticHover = inputSnap.hoveredTargetId === targetId;
-            return (
-              <button
-                key={targetId}
-                type="button"
-                data-overlay-hit={targetId}
-                data-overlay-target-id={targetId}
-                data-hover={isSyntheticHover ? "true" : undefined}
-                onMouseEnter={() =>
-                  controllerRef.current?.handlePointerTarget(targetId)
-                }
-                onMouseLeave={() =>
-                  controllerRef.current?.handlePointerTarget(null)
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleLookup(span.text, overlay.currentText || span.text);
-                }}
-                style={{
-                  left: `${leftPct}%`,
-                  top: `${topPct}%`,
-                  width: `${widthPct}%`,
-                  height: `${heightPct}%`,
-                }}
-                className={`pointer-events-auto absolute flex items-center overflow-hidden rounded border bg-transparent text-left transition hover:border-[var(--m3-primary)]/70 hover:bg-[var(--m3-primary-container)]/25 hover:text-[var(--m3-on-surface)] cursor-pointer ${
-                  isSyntheticHover
-                    ? "border-[var(--m3-primary)]/70 bg-[var(--m3-primary-container)]/25 text-[var(--m3-on-surface)]"
-                    : "border-transparent text-transparent"
-                }`}
-              >
-                <span lang="ja" className="truncate">
-                  {span.text}
-                </span>
-              </button>
-            );
-          })}
-          {hintVisible && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-              <HintBar
-                lookupKey={lookupKey}
-                visible={hintVisible}
-                onDismiss={() => void handleDismissHint()}
-              />
-            </div>
-          )}
+      {isVisible && !isFloating && hintVisible && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+          <HintBar
+            lookupKey={lookupKey}
+            visible={hintVisible}
+            onDismiss={() => void handleDismissHint()}
+          />
         </div>
       )}
 
-      {lookup && (
+      {isVisible && lookup && (
         <div
           role="region"
           aria-label="Overlay Dictionary Lookup"
           data-overlay-popup="true"
           data-overlay-hit="popup"
+          style={
+            {
+              "--kyaru-dict-opacity": String(dictionaryOpacity),
+              opacity: dictionaryOpacity,
+            } as CSSProperties
+          }
           onMouseEnter={() => controllerRef.current?.setPointerOverPopup(true)}
           onMouseLeave={() => controllerRef.current?.setPointerOverPopup(false)}
           onClick={(e) => e.stopPropagation()}

@@ -1337,6 +1337,13 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.setPlayLookupPause(paused);
       }),
+    setPlayAutoOcrHoverPaused: (paused) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayAutoOcrHoverPaused
+          ? s.setPlayAutoOcrHoverPaused(paused)
+          : Promise.resolve();
+      }),
     listRemotePlayCatalog: () =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

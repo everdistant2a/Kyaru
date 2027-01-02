@@ -69,6 +69,7 @@ import { HookProcessDialog } from "./HookProcessDialog";
 import { OcrCropModal } from "./OcrCropModal";
 import { OcrModelMenu } from "./OcrModelMenu";
 import { OcrSettingsModal } from "./OcrSettingsModal";
+import { OverlayAppearanceSettings } from "./OverlayAppearanceSettings";
 import { SourcePickerModal } from "./SourcePickerModal";
 import { TexthookerSettingsModal } from "./TexthookerSettingsModal";
 
@@ -2084,6 +2085,32 @@ export function HookWorkbench({
                     />
                   </label>
                 )}
+
+                <OverlayAppearanceSettings
+                  services={services}
+                  config={overlay?.config ?? null}
+                  disabled={overlayBusy}
+                  onOverlayUpdated={setOverlay}
+                  onGroupTextRegionsChange={(groupTextRegions) => {
+                    if (!ocrOverview) return;
+                    const nextSettings = {
+                      ...ocrOverview.settings,
+                      groupTextRegions,
+                    };
+                    setOcrOverview({
+                      ...ocrOverview,
+                      settings: nextSettings,
+                    });
+                    void services
+                      .savePlayOcrSettings(nextSettings)
+                      .then((saved) => {
+                        if (mountedRef.current) {
+                          setOcrOverview(saved);
+                        }
+                      })
+                      .catch(() => {});
+                  }}
+                />
               </div>
             )}
           </div>

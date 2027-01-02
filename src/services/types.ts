@@ -1127,6 +1127,7 @@ export interface AppServices {
   listPlayLineSnapshots(limit?: number): Promise<LineSnapshotEntry[]>;
   minePlayLine(input: MinePlayLineInput): Promise<MinePlayLineResult>;
   setPlayLookupPause(paused: boolean): Promise<OverlayStateSnapshot>;
+  setPlayAutoOcrHoverPaused?(paused: boolean): Promise<void>;
   listRemotePlayCatalog(): Promise<RemotePlayCatalogItem[]>;
   getRemotePlayStatus(): Promise<RemotePlaySessionState>;
   startRemotePlaySession(
@@ -4152,6 +4153,14 @@ export interface TextReplacementRule {
   builtin?: string | null;
 }
 
+export type TextTone = "light" | "dark";
+
+export interface BoxSurface {
+  topHex: string;
+  bottomHex: string;
+  textTone: TextTone;
+}
+
 export interface OcrLine {
   text: string;
   x: number;
@@ -4159,6 +4168,7 @@ export interface OcrLine {
   width: number;
   height: number;
   confidence: number;
+  surface?: BoxSurface | null;
 }
 
 export interface OcrBlock {
@@ -4166,6 +4176,7 @@ export interface OcrBlock {
   lines: OcrLine[];
   bbox: [number, number, number, number];
   area: number;
+  surface?: BoxSurface | null;
 }
 
 export type OcrEngineId =
@@ -4931,6 +4942,12 @@ export interface OverlayConfig {
   showCard?: ShowCardMode;
   cardLook?: CardLook;
   ocrLook?: CardLook;
+  highlightColor?: string;
+  highlightOpacity?: number;
+  outlineLookedUpWord?: boolean;
+  dictionaryOpacity?: number;
+  groupTextRegions?: boolean;
+  debugOverlay?: boolean;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
@@ -4954,6 +4971,12 @@ export interface UpdateOverlayConfigInput {
   showCard?: ShowCardMode;
   cardLook?: CardLook;
   ocrLook?: CardLook;
+  highlightColor?: string;
+  highlightOpacity?: number;
+  outlineLookedUpWord?: boolean;
+  dictionaryOpacity?: number;
+  groupTextRegions?: boolean;
+  debugOverlay?: boolean;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
@@ -4972,6 +4995,7 @@ export interface GlyphAlignmentSpan {
   height: number;
   confidence: number;
   sourceLineIndex: number;
+  surface?: BoxSurface | null;
 }
 
 export interface OverlayPlatformStatus {
@@ -4995,6 +5019,13 @@ export interface OverlayStateSnapshot {
   currentLineId: string | null;
   currentText: string;
   alignedSpans: GlyphAlignmentSpan[];
+  ocrLines?: OcrLine[];
+  ocrBlocks?: OcrBlock[];
+  ocrEngine?: OcrEngineId | null;
+  ocrScanning?: boolean;
+  ocrFrameWidth?: number | null;
+  ocrFrameHeight?: number | null;
+  ocrCropNorm?: NormalizedRect | null;
   lookupPaused: boolean;
   gamescopeLeaseUntilMs: number | null;
   platform: OverlayPlatformStatus;

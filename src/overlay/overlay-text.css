@@ -1,0 +1,248 @@
+/* Shared plain-DOM OCR overlay & Settings Appearance preview stylesheet */
+
+.kyaru-ocr-stage {
+  --kyaru-highlight-color: #facc15;
+  --kyaru-highlight-opacity: 0.32;
+  --kyaru-card-opacity: 0.88;
+  --kyaru-dict-opacity: 0.96;
+
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  font-family: "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+}
+
+.kyaru-ocr-stage[data-engine="manga_ocr"],
+.kyaru-ocr-stage[data-engine="manga_ocr"] .kyaru-ocr-box {
+  font-family: "Zen Kaku Gothic Antique", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", sans-serif;
+}
+
+.kyaru-ocr-box {
+  --surface-top: #1a1e30;
+  --surface-bottom: #141724;
+
+  position: absolute;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: pointer;
+  line-height: 1.08;
+  white-space: nowrap;
+  overflow: hidden;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  padding: 0 2px;
+  font-weight: 400;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.kyaru-ocr-box[data-orientation="horizontal"] {
+  writing-mode: horizontal-tb;
+}
+
+.kyaru-ocr-box[data-orientation="vertical"] {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  padding: 2px 0;
+}
+
+.kyaru-ocr-box[data-auto-bold="true"] {
+  font-weight: 700;
+}
+
+.kyaru-ocr-box[data-swallowed="true"] {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.kyaru-ocr-box[data-expanded="true"],
+.kyaru-ocr-box[data-orientation="horizontal"][data-expanded="true"] {
+  z-index: 20;
+  width: max-content !important;
+  overflow: visible;
+}
+
+.kyaru-ocr-box[data-orientation="vertical"][data-expanded="true"] {
+  z-index: 20;
+  width: revert;
+  height: max-content !important;
+  overflow: visible;
+}
+
+/* 5 Card Looks (independent ocrLook) */
+.kyaru-ocr-stage[data-ocr-look="theme"] .kyaru-ocr-box,
+.kyaru-ocr-stage:not([data-ocr-look]) .kyaru-ocr-box {
+  background: color-mix(
+    in srgb,
+    var(--m3-surface, #22273d) calc(var(--kyaru-card-opacity, 0.88) * 100%),
+    transparent
+  );
+  color: var(--m3-on-surface, #f1eef7);
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.14));
+}
+
+.kyaru-ocr-stage[data-ocr-look="light"] .kyaru-ocr-box {
+  background: color-mix(
+    in srgb,
+    #ffffff calc(var(--kyaru-card-opacity, 0.88) * 100%),
+    transparent
+  );
+  color: #171717;
+  border-color: rgba(0, 0, 0, 0.15);
+}
+
+.kyaru-ocr-stage[data-ocr-look="dark"] .kyaru-ocr-box {
+  background: color-mix(
+    in srgb,
+    #0a0a0a calc(var(--kyaru-card-opacity, 0.88) * 100%),
+    transparent
+  );
+  color: #f5f5f5;
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.kyaru-ocr-stage[data-ocr-look="blend"] .kyaru-ocr-box {
+  background: linear-gradient(
+    180deg,
+    color-mix(
+      in srgb,
+      var(--surface-top, #1a1e30) calc(var(--kyaru-card-opacity, 0.88) * 100%),
+      transparent
+    ),
+    color-mix(
+      in srgb,
+      var(--surface-bottom, #141724) calc(var(--kyaru-card-opacity, 0.88) * 100%),
+      transparent
+    )
+  );
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.kyaru-ocr-stage[data-ocr-look="blend"] .kyaru-ocr-box[data-tone="light"] {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.kyaru-ocr-stage[data-ocr-look="blend"] .kyaru-ocr-box[data-tone="dark"] {
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+.kyaru-ocr-stage[data-ocr-look="transparent"] .kyaru-ocr-box {
+  background: transparent;
+  border-color: transparent;
+  color: transparent;
+  box-shadow: none;
+}
+
+.kyaru-ocr-box[data-hover="true"]:not([data-swallowed="true"]) {
+  border-color: color-mix(in srgb, var(--kyaru-highlight-color, #facc15) 72%, transparent);
+}
+
+.kyaru-ocr-stage[data-ocr-look="transparent"] .kyaru-ocr-box[data-hover="true"] {
+  border-color: transparent;
+}
+
+/* Inner visible text, matched word highlight, and 0-footprint 10-box lookahead */
+.kyaru-ocr-text {
+  display: inline;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+}
+
+.kyaru-ocr-match {
+  border-radius: 2px;
+  background-color: color-mix(
+    in srgb,
+    var(--kyaru-highlight-color, #facc15) calc(var(--kyaru-highlight-opacity, 0.32) * 100%),
+    transparent
+  );
+}
+
+.kyaru-ocr-stage[data-highlight-off="true"] .kyaru-ocr-match {
+  background-color: transparent;
+}
+
+.kyaru-ocr-stage[data-outline-word="true"] .kyaru-ocr-match {
+  outline: 1.5px solid var(--kyaru-highlight-color, #facc15);
+  outline-offset: 1px;
+}
+
+.kyaru-ocr-stage[data-outline-word="false"] .kyaru-ocr-match {
+  outline: none;
+}
+
+.kyaru-ocr-stage[data-ocr-look="transparent"] .kyaru-ocr-match {
+  color: transparent;
+}
+
+.kyaru-ocr-lookahead {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  max-width: 0;
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  vertical-align: baseline;
+}
+
+/* Scanning shimmer skeleton */
+@keyframes kyaru-ocr-shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.kyaru-ocr-shimmer {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: linear-gradient(
+    110deg,
+    rgba(56, 189, 248, 0.04) 20%,
+    rgba(56, 189, 248, 0.22) 48%,
+    rgba(194, 166, 238, 0.22) 56%,
+    rgba(56, 189, 248, 0.04) 80%
+  );
+  background-size: 220% 100%;
+  animation: kyaru-ocr-shimmer-sweep 1.35s linear infinite;
+}
+
+/* Passive blue outline for hovered windows / active OCR crop regions */
+.kyaru-ocr-region-outline {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border-radius: 6px;
+  border: 1.5px solid rgba(59, 130, 246, 0.88);
+  background: rgba(59, 130, 246, 0.06);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.22);
+}
+
+/* Magenta debug hit-box outlines */
+[data-debug-overlay="true"] .kyaru-ocr-box {
+  outline: 1.5px solid #ff00ff !important;
+  outline-offset: 0;
+}

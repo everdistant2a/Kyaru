@@ -710,6 +710,7 @@ export function createMockServices(): AppServices {
   const mockPlayLineListeners = new Set<
     (line: import("./types").PlayLineEvent) => void
   >();
+  let mockAutoOcrHoverPaused = false;
   let mockPlayOverlay: import("./types").OverlayStateSnapshot = {
     visible: false,
     config: {
@@ -724,6 +725,13 @@ export function createMockServices(): AppServices {
       cardRectNorm: { x: 0.1, y: 0.74, width: 0.8, height: 0.2 },
       showCard: "always",
       cardLook: "theme",
+      ocrLook: "theme",
+      highlightColor: "#facc15",
+      highlightOpacity: 0.32,
+      outlineLookedUpWord: true,
+      dictionaryOpacity: 0.96,
+      groupTextRegions: false,
+      debugOverlay: false,
       autoAlign: true,
       separateSpeakerNames: true,
       excludeFromCapture: true,
@@ -736,6 +744,13 @@ export function createMockServices(): AppServices {
     currentLineId: null,
     currentText: "",
     alignedSpans: [],
+    ocrLines: [],
+    ocrBlocks: [],
+    ocrEngine: null,
+    ocrScanning: false,
+    ocrFrameWidth: 1280,
+    ocrFrameHeight: 720,
+    ocrCropNorm: null,
     lookupPaused: false,
     gamescopeLeaseUntilMs: null,
     platform: {
@@ -11050,6 +11065,30 @@ export function createMockServices(): AppServices {
         ...mockPlayOverlay,
         currentLineId: line.lineId,
         currentText: line.text,
+        ocrLines: lines.map((l) => ({ ...l })),
+        ocrBlocks:
+          lines.length > 0
+            ? [
+                {
+                  text: joined,
+                  lines: lines.map((l) => ({ ...l })),
+                  bbox: [
+                    Math.min(...lines.map((l) => l.x)),
+                    Math.min(...lines.map((l) => l.y)),
+                    Math.max(...lines.map((l) => l.x + l.width)),
+                    Math.max(...lines.map((l) => l.y + l.height)),
+                  ],
+                  area: lines.reduce((sum, l) => sum + l.width * l.height, 0),
+                  surface: lines[0]?.surface ?? {
+                    topHex: "#2c3e58",
+                    bottomHex: "#182232",
+                    textTone: "light",
+                  },
+                },
+              ]
+            : [],
+        ocrEngine: mockOcrSettings.activeEngine,
+        ocrScanning: false,
         alignedSpans: lines.map((l, idx) => ({
           text: l.text,
           x: l.x,
@@ -11058,6 +11097,7 @@ export function createMockServices(): AppServices {
           height: l.height,
           confidence: l.confidence,
           sourceLineIndex: idx,
+          surface: l.surface ?? null,
         })),
       };
       for (const cb of mockPlayLineListeners) cb(line);
@@ -11158,6 +11198,18 @@ export function createMockServices(): AppServices {
         ...settings,
         perSourceCrops: { ...settings.perSourceCrops },
       };
+      if (
+        mockPlayOverlay.config.groupTextRegions !== settings.groupTextRegions
+      ) {
+        mockPlayOverlay = {
+          ...mockPlayOverlay,
+          config: {
+            ...mockPlayOverlay.config,
+            groupTextRegions: settings.groupTextRegions,
+          },
+        };
+        for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+      }
       return buildMockOcrOverview();
     },
     async setPlaySourceCrop(sourceKey, crop) {
@@ -11177,6 +11229,11 @@ export function createMockServices(): AppServices {
       const sampleText = force
         ? "今日もいい天気だね。放課後に図書館へ行こう。"
         : "放課後に図書館へ行こう。";
+      const sampleSurface: import("./types").BoxSurface = {
+        topHex: "#2c3e58",
+        bottomHex: "#182232",
+        textTone: "light",
+      };
       const line: import("./types").OcrLine = {
         text: sampleText,
         x: 64,
@@ -11184,6 +11241,7 @@ export function createMockServices(): AppServices {
         width: 960,
         height: 44,
         confidence: 0.96,
+        surface: sampleSurface,
       };
       const emitted = await this.ingestPlayOcrObservation([line]);
       mockOcrAutoStatus = {
@@ -11202,6 +11260,7 @@ export function createMockServices(): AppServices {
             lines: [line],
             bbox: [64, 520, 1024, 564],
             area: 960 * 44,
+            surface: sampleSurface,
           },
         ],
         emittedLine: emitted,
@@ -11213,7 +11272,11 @@ export function createMockServices(): AppServices {
       mockOcrAutoStatus = {
         ...mockOcrAutoStatus,
         enabled,
-        state: enabled ? "watching" : "idle",
+        state: enabled
+          ? mockAutoOcrHoverPaused
+            ? "paused"
+            : "watching"
+          : "idle",
         sourceId: enabled ? (sourceId ?? mockOcrAutoStatus.sourceId) : null,
         consecutiveErrors: 0,
         lastError: null,
@@ -11225,6 +11288,8 @@ export function createMockServices(): AppServices {
       return { ...mockPlayOverlay };
     },
     async updatePlayOverlayConfig(patch) {
+      const clampOpacity = (val: number, min: number, max: number) =>
+        Number.isFinite(val) ? Math.min(max, Math.max(min, val)) : min;
       const nextConfig = {
         ...mockPlayOverlay.config,
         ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
@@ -11253,6 +11318,32 @@ export function createMockServices(): AppServices {
         ...(patch.showCard !== undefined ? { showCard: patch.showCard } : {}),
         ...(patch.cardLook !== undefined ? { cardLook: patch.cardLook } : {}),
         ...(patch.ocrLook !== undefined ? { ocrLook: patch.ocrLook } : {}),
+        ...(patch.highlightColor !== undefined
+          ? { highlightColor: patch.highlightColor }
+          : {}),
+        ...(patch.highlightOpacity !== undefined
+          ? {
+              highlightOpacity: clampOpacity(patch.highlightOpacity, 0, 1),
+            }
+          : {}),
+        ...(patch.outlineLookedUpWord !== undefined
+          ? { outlineLookedUpWord: patch.outlineLookedUpWord }
+          : {}),
+        ...(patch.dictionaryOpacity !== undefined
+          ? {
+              dictionaryOpacity: clampOpacity(
+                patch.dictionaryOpacity,
+                0.1,
+                1,
+              ),
+            }
+          : {}),
+        ...(patch.groupTextRegions !== undefined
+          ? { groupTextRegions: patch.groupTextRegions }
+          : {}),
+        ...(patch.debugOverlay !== undefined
+          ? { debugOverlay: patch.debugOverlay }
+          : {}),
         ...(patch.autoAlign !== undefined ? { autoAlign: patch.autoAlign } : {}),
         ...(patch.separateSpeakerNames !== undefined
           ? { separateSpeakerNames: patch.separateSpeakerNames }
@@ -11274,6 +11365,12 @@ export function createMockServices(): AppServices {
           ? { keepCursorVisible: patch.keepCursorVisible }
           : {}),
       };
+      if (patch.groupTextRegions !== undefined) {
+        mockOcrSettings = {
+          ...mockOcrSettings,
+          groupTextRegions: patch.groupTextRegions,
+        };
+      }
       if (nextConfig.cardLook === "transparent") {
         nextConfig.autoAlign = true;
         nextConfig.mode = "in_place_aligned";
@@ -11319,6 +11416,7 @@ export function createMockServices(): AppServices {
     async alignPlayOverlayOcr(lines) {
       mockPlayOverlay = {
         ...mockPlayOverlay,
+        ocrLines: lines.map((l) => ({ ...l })),
         alignedSpans: lines.map((l, idx) => ({
           text: l.text,
           x: l.x,
@@ -11327,6 +11425,7 @@ export function createMockServices(): AppServices {
           height: l.height,
           confidence: l.confidence,
           sourceLineIndex: idx,
+          surface: l.surface ?? null,
         })),
       };
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
@@ -11365,6 +11464,18 @@ export function createMockServices(): AppServices {
       };
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
       return { ...mockPlayOverlay };
+    },
+    async setPlayAutoOcrHoverPaused(paused) {
+      mockAutoOcrHoverPaused = paused;
+      if (mockOcrAutoStatus.enabled) {
+        mockOcrAutoStatus = {
+          ...mockOcrAutoStatus,
+          state: paused ? "paused" : "watching",
+          lastActivity: paused
+            ? "Paused while hovering OCR text"
+            : "Watching for text changes",
+        };
+      }
     },
     async listRemotePlayCatalog() {
       return Array.from(works.values())

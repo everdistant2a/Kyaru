@@ -2028,6 +2028,28 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify({ paused }),
       });
     },
+    async setPlayAutoOcrHoverPaused(paused) {
+      const res = await fetch(api("/play/overlay/auto-ocr-hover-pause"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-kyaru-api": "1",
+        },
+        body: JSON.stringify({ paused }),
+      });
+      if (!res.ok) {
+        let message = `HTTP ${res.status}`;
+        try {
+          const body = (await res.json()) as { error?: string };
+          if (body?.error) {
+            message = body.error;
+          }
+        } catch {
+          // ignore non-json error bodies
+        }
+        throw new Error(message);
+      }
+    },
     listRemotePlayCatalog() {
       return requestJson(api("/play/remote/catalog"));
     },

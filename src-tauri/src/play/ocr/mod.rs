@@ -18,6 +18,7 @@ pub mod oneocr;
 pub mod pp_ocr;
 #[cfg(not(target_os = "android"))]
 pub mod screen_ai;
+pub mod surface;
 #[cfg(not(target_os = "android"))]
 pub mod text_observer;
 #[cfg(not(target_os = "android"))]
@@ -120,6 +121,9 @@ pub use model_store::{Engine, ModelStatus, ModelStore, Phase};
 pub use ocr_result::{
     filter_furigana_lines, group_ocr_lines_into_blocks, value_to_ocr_lines, OcrBlock, OcrImage,
     OcrLine, OcrObservation,
+};
+pub use surface::{
+    attach_surfaces_to_blocks, attach_surfaces_to_lines, sample_box_surface, BoxSurface, TextTone,
 };
 pub use text_observer::Observers;
 
@@ -534,7 +538,9 @@ pub async fn run_ocr_engine(
             OcrEngineId::OneOcr => oneocr::recognize(&ctx, &image)?,
             OcrEngineId::LiveText => livetext::recognize(&image)?,
         };
-        Ok(value_to_ocr_lines(&value))
+        let mut lines = value_to_ocr_lines(&value);
+        surface::attach_surfaces_to_lines(&mut lines, &frame);
+        Ok(lines)
     })
     .await
     .map_err(|e| format!("{} task failed: {e}", engine.display_name()))?

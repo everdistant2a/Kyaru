@@ -37,10 +37,11 @@ use super::capture_bridge::{
     NormalizedRect,
 };
 use super::ocr::{
-    filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
-    resolve_auto_ocr_watcher_label, run_ocr_engine, Engine as OcrModelEngine,
-    ModelStatus as OcrModelStatus, Observers as OcrObservers, OcrAutoStatus, OcrContext, OcrLine,
-    OcrObservation, OcrOverviewSnapshot, OcrScanResult, OcrSettings,
+    attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines,
+    group_ocr_lines_into_blocks, list_ocr_engines, resolve_auto_ocr_watcher_label, run_ocr_engine,
+    Engine as OcrModelEngine, ModelStatus as OcrModelStatus, Observers as OcrObservers,
+    OcrAutoStatus, OcrBlock, OcrContext, OcrEngineId, OcrLine, OcrObservation, OcrOverviewSnapshot,
+    OcrScanResult, OcrSettings,
 };
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
@@ -235,6 +236,13 @@ struct ActiveRuntime {
     overlay_config: OverlayConfig,
     overlay_platform_status: OverlayPlatformStatus,
     aligned_spans: Vec<GlyphAlignmentSpan>,
+    ocr_lines: Vec<OcrLine>,
+    ocr_blocks: Vec<OcrBlock>,
+    ocr_engine: Option<OcrEngineId>,
+    ocr_scanning: bool,
+    ocr_frame_width: Option<u32>,
+    ocr_frame_height: Option<u32>,
+    ocr_crop_norm: Option<NormalizedRect>,
     gamescope_lease_until_ms: Option<i64>,
     line_ring: LineSnapshotRing,
     audio_ring: PcmAudioRing,
@@ -273,6 +281,13 @@ impl Default for ActiveRuntime {
             overlay_config: OverlayConfig::default(),
             overlay_platform_status: detect_overlay_platform(),
             aligned_spans: Vec::new(),
+            ocr_lines: Vec::new(),
+            ocr_blocks: Vec::new(),
+            ocr_engine: None,
+            ocr_scanning: false,
+            ocr_frame_width: None,
+            ocr_frame_height: None,
+            ocr_crop_norm: None,
             gamescope_lease_until_ms: None,
             line_ring: LineSnapshotRing::default(),
             audio_ring: PcmAudioRing::default(),
@@ -328,6 +343,13 @@ impl ActiveRuntime {
             lookup_paused: self.pause_guard.is_paused(),
             gamescope_lease_until_ms: self.gamescope_lease_until_ms,
             platform: self.overlay_platform_status.clone(),
+            ocr_lines: self.ocr_lines.clone(),
+            ocr_blocks: self.ocr_blocks.clone(),
+            ocr_engine: self.ocr_engine,
+            ocr_scanning: self.ocr_scanning,
+            ocr_frame_width: self.ocr_frame_width,
+            ocr_frame_height: self.ocr_frame_height,
+            ocr_crop_norm: self.ocr_crop_norm,
         }
     }
 }
@@ -483,7 +505,13 @@ pub struct TexthookerSettingsSnapshot {
     pub per_game: BTreeMap<String, PerGameTexthookerSettings>,
 }
 
-struct PlayInner {
+struct OcrCacheEntry {
+    pixel_hash: u64,
+    crop_pixels: [u32; 4],
+    observation: OcrObservation,
+}
+
+struct PlayControllerInner {
     app_data_dir: PathBuf,
     resource_dirs: Vec<PathBuf>,
     db: DbHandle,
@@ -496,9 +524,11 @@ struct PlayInner {
     ocr_ctx: Arc<OcrContext>,
     ocr_observers: Mutex<OcrObservers>,
     ocr_settings: Mutex<OcrSettings>,
-    ocr_last_cache: Mutex<VecDeque<(u64, u64, OcrObservation)>>,
+    ocr_last_cache: Mutex<VecDeque<OcrCacheEntry>>,
     ocr_auto_status: Mutex<OcrAutoStatus>,
     ocr_auto_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    ocr_hover_paused: AtomicBool,
+    ocr_hover_notify: tokio::sync::Notify,
     runtime: Mutex<ActiveRuntime>,
     overlay_platform: Mutex<OverlayPlatformManager>,
     overlay_input: Mutex<OverlayInputManager>,
@@ -526,9 +556,41 @@ impl Drop for EngineCancelReset<'_> {
     }
 }
 
+struct OcrScanningReset<'a> {
+    ctrl: &'a PlayController,
+    armed: bool,
+}
+
+impl<'a> OcrScanningReset<'a> {
+    fn arm(ctrl: &'a PlayController) -> Self {
+        Self { ctrl, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for OcrScanningReset<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            {
+                let mut rt = self
+                    .ctrl
+                    .inner
+                    .runtime
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                rt.ocr_scanning = false;
+            }
+            self.ctrl.broadcast_overlay();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PlayController {
-    inner: Arc<PlayInner>,
+    inner: Arc<PlayControllerInner>,
 }
 
 impl PlayController {
@@ -548,6 +610,14 @@ impl PlayController {
         let mut ocr_settings: OcrSettings =
             load_json_or_default(&app_data_dir.join("play").join("ocr_settings.json"));
         ocr_settings.normalize();
+        let mut initial_overlay_config: OverlayConfig =
+            load_json_or_default(&app_data_dir.join("play").join("overlay_config.json"));
+        initial_overlay_config.apply_patch(UpdateOverlayConfigInput::default());
+        let initial_runtime = ActiveRuntime {
+            overlay_config: initial_overlay_config,
+            ocr_engine: Some(ocr_settings.active_engine),
+            ..ActiveRuntime::default()
+        };
         let ocr_ctx = Arc::new(OcrContext::new(
             app_data_dir.clone(),
             resource_dirs.clone(),
@@ -591,7 +661,7 @@ impl PlayController {
         }));
 
         Self {
-            inner: Arc::new(PlayInner {
+            inner: Arc::new(PlayControllerInner {
                 app_data_dir,
                 resource_dirs,
                 db,
@@ -607,7 +677,9 @@ impl PlayController {
                 ocr_last_cache: Mutex::new(VecDeque::with_capacity(8)),
                 ocr_auto_status: Mutex::new(ocr_auto_status),
                 ocr_auto_cancel: Mutex::new(None),
-                runtime: Mutex::new(ActiveRuntime::default()),
+                ocr_hover_paused: AtomicBool::new(false),
+                ocr_hover_notify: tokio::sync::Notify::new(),
+                runtime: Mutex::new(initial_runtime),
                 overlay_platform: Mutex::new(OverlayPlatformManager::new()),
                 overlay_input: Mutex::new(OverlayInputManager::new()),
                 engine_cancel: Mutex::new(None),
@@ -1740,7 +1812,7 @@ impl PlayController {
         )?;
 
         // Live-update active session revision delay and overlay card appearance
-        {
+        let saved_overlay_cfg = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.revision_window = RevisionWindow::new(u64::from(settings.defaults.line_delay_ms));
             rt.overlay_config.apply_patch(UpdateOverlayConfigInput {
@@ -1751,7 +1823,16 @@ impl PlayController {
                 separate_speaker_names: Some(settings.defaults.separate_speaker_names),
                 ..Default::default()
             });
-        }
+            rt.overlay_config.clone()
+        };
+        let _ = save_json_atomic(
+            &self
+                .inner
+                .app_data_dir
+                .join("play")
+                .join("overlay_config.json"),
+            &saved_overlay_cfg,
+        );
         self.broadcast_overlay();
         Ok(settings)
     }
@@ -1804,6 +1885,11 @@ impl PlayController {
                 obs.select(watcher);
             }
         }
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_engine = Some(settings.active_engine);
+        }
+        self.broadcast_overlay();
         Ok(self.get_ocr_overview())
     }
 
@@ -1816,22 +1902,20 @@ impl PlayController {
         if key.is_empty() {
             return Err(DbError::Validation("sourceKey is required".into()));
         }
+        let stored_crop = crop.map(|r| r.clamped()).filter(|rect| {
+            !(rect.x <= 0.005
+                && rect.y <= 0.005
+                && rect.width >= 0.99
+                && rect.height >= 0.99)
+        });
         let updated = {
             let mut guard = self
                 .inner
                 .ocr_settings
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some(rect) = crop.map(|r| r.clamped()) {
-                let is_full = rect.x <= 0.005
-                    && rect.y <= 0.005
-                    && rect.width >= 0.99
-                    && rect.height >= 0.99;
-                if is_full {
-                    guard.per_source_crops.remove(&key);
-                } else {
-                    guard.per_source_crops.insert(key.clone(), rect);
-                }
+            if let Some(rect) = stored_crop {
+                guard.per_source_crops.insert(key.clone(), rect);
             } else {
                 guard.per_source_crops.remove(&key);
             }
@@ -1843,12 +1927,14 @@ impl PlayController {
         )?;
         {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            rt.ocr_region_norm = crop.map(|r| r.clamped());
+            rt.ocr_region_norm = stored_crop;
+            rt.ocr_crop_norm = stored_crop;
         }
         if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
             cache.clear();
         }
         self.broadcast_snapshot();
+        self.broadcast_overlay();
         Ok(self.get_ocr_overview())
     }
 
@@ -1882,12 +1968,14 @@ impl PlayController {
         None
     }
 
-    /// Runs the active OCR engine on an already-captured frame, applies
-    /// furigana filtering, updates overlay alignment, and emits new lines.
+    /// Runs the active OCR engine on an already-captured frame, attaches surface
+    /// colors in crop-local frame space, translates boxes into full-frame pixel
+    /// space when cropped, updates overlay state, and emits new lines.
     async fn run_ocr_on_captured_frame(
         &self,
         source_id: &str,
         captured: CaptureFrame,
+        crop: Option<NormalizedRect>,
         force: bool,
     ) -> Result<OcrScanResult, DbError> {
         let started = std::time::Instant::now();
@@ -1898,22 +1986,86 @@ impl PlayController {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let engine = settings.active_engine;
+        let resolved_crop = crop.or_else(|| {
+            let (fw, fh) = (captured.info.full_width, captured.info.full_height);
+            let [cx, cy, cw, ch] = captured.info.crop_pixels;
+            if fw > 0 && fh > 0 && (cx != 0 || cy != 0 || cw != fw || ch != fh) {
+                Some(
+                    NormalizedRect {
+                        x: f64::from(cx) / f64::from(fw),
+                        y: f64::from(cy) / f64::from(fh),
+                        width: f64::from(cw) / f64::from(fw),
+                        height: f64::from(ch) / f64::from(fh),
+                    }
+                    .clamped(),
+                )
+            } else {
+                None
+            }
+        });
 
         let frame = captured.to_ocr_frame();
+        let full_w = if captured.info.full_width > 0 {
+            captured.info.full_width
+        } else {
+            frame.width
+        };
+        let full_h = if captured.info.full_height > 0 {
+            captured.info.full_height
+        } else {
+            frame.height
+        };
+        let mut scan_guard = OcrScanningReset::arm(self);
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_scanning = true;
+            rt.ocr_engine = Some(engine);
+            rt.ocr_frame_width = Some(full_w);
+            rt.ocr_frame_height = Some(full_h);
+            rt.ocr_crop_norm = resolved_crop;
+        }
+        self.broadcast_overlay();
+
         if force {
             if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
                 cache.clear();
             }
         } else if let Ok(cache) = self.inner.ocr_last_cache.lock() {
-            // Only reuse cached OCR on an exact pixel-hash match. Matching on
+            // Only reuse cached OCR on an exact pixel-hash + crop_pixels match. Matching on
             // coarse 9x8 dHash distance <= 1 falsely suppresses short dialogue
             // changes inside a static dialogue box.
-            if let Some((_, _, hit)) = cache.iter().rev().find(|(ph, _, _)| *ph == frame.pixel_hash)
-            {
+            if let Some(entry) = cache.iter().rev().find(|e| {
+                e.pixel_hash == frame.pixel_hash && e.crop_pixels == captured.info.crop_pixels
+            }) {
+                let cached_lines = entry.observation.lines.clone();
+                let cached_blocks = entry.observation.blocks.clone();
+                drop(cache);
+                {
+                    let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.ocr_scanning = false;
+                    rt.ocr_engine = Some(engine);
+                    rt.ocr_frame_width = Some(full_w);
+                    rt.ocr_frame_height = Some(full_h);
+                    rt.ocr_crop_norm = resolved_crop;
+                    rt.ocr_lines = cached_lines.clone();
+                    rt.ocr_blocks = cached_blocks.clone();
+                    if cached_lines.is_empty() {
+                        rt.aligned_spans.clear();
+                    } else {
+                        let hook_text = rt
+                            .recent_lines
+                            .back()
+                            .map(|l| l.text.as_str())
+                            .unwrap_or("");
+                        rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &cached_lines);
+                    }
+                }
+                scan_guard.disarm();
+                self.broadcast_overlay();
                 return Ok(OcrScanResult {
                     engine,
-                    lines: hit.lines.clone(),
-                    blocks: hit.blocks.clone(),
+                    lines: cached_lines,
+                    blocks: cached_blocks,
                     emitted_line: None,
                     cached: true,
                     elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1930,36 +2082,18 @@ impl PlayController {
         .await
         .map_err(DbError::Validation)?;
 
-        let lines = if settings.filter_furigana {
-            filter_furigana_lines(raw_lines, settings.furigana_strength)
-        } else {
-            raw_lines
-        };
-        let blocks = group_ocr_lines_into_blocks(&lines);
-
-        if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
-            if cache.len() >= 8 {
-                cache.pop_front();
-            }
-            cache.push_back((
-                frame.pixel_hash,
-                frame.dhash,
-                OcrObservation {
-                    engine: engine.display_name().to_string(),
-                    lines: lines.clone(),
-                    blocks: blocks.clone(),
-                    cached: false,
-                    observed_at_ms: frame.captured_at_ms,
-                },
-            ));
-        }
-
-        let emitted_line = if !lines.is_empty() {
-            let _ = self.align_overlay_with_ocr(lines.clone());
-            self.ingest_ocr_observation(lines.clone()).await?
-        } else {
-            None
-        };
+        let (lines, blocks, emitted_line) = self
+            .finalize_captured_ocr_lines(
+                &captured,
+                &frame,
+                engine,
+                resolved_crop,
+                &settings,
+                raw_lines,
+            )
+            .await?;
+        scan_guard.disarm();
+        self.broadcast_overlay();
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Ok(mut st) = self.inner.ocr_auto_status.lock() {
@@ -1983,6 +2117,106 @@ impl PlayController {
             cached: false,
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         })
+    }
+
+    async fn finalize_captured_ocr_lines(
+        &self,
+        captured: &CaptureFrame,
+        frame: &super::capture_bridge::CapturedFrame,
+        engine: OcrEngineId,
+        resolved_crop: Option<NormalizedRect>,
+        settings: &OcrSettings,
+        mut raw_lines: Vec<OcrLine>,
+    ) -> Result<(Vec<OcrLine>, Vec<OcrBlock>, Option<PlayLineEvent>), DbError> {
+        if raw_lines.iter().any(|l| l.surface.is_none()) {
+            attach_surfaces_to_lines(&mut raw_lines, frame);
+        }
+        let mut lines = if settings.filter_furigana {
+            filter_furigana_lines(raw_lines, settings.furigana_strength)
+        } else {
+            raw_lines
+        };
+        let mut blocks = group_ocr_lines_into_blocks(&lines);
+        attach_surfaces_to_blocks(&mut blocks, frame);
+
+        let full_w = if captured.info.full_width > 0 {
+            captured.info.full_width
+        } else {
+            frame.width
+        };
+        let full_h = if captured.info.full_height > 0 {
+            captured.info.full_height
+        } else {
+            frame.height
+        };
+        let (crop_ox, crop_oy) = (
+            f64::from(captured.info.crop_pixels[0]),
+            f64::from(captured.info.crop_pixels[1]),
+        );
+        if crop_ox != 0.0 || crop_oy != 0.0 {
+            for line in &mut lines {
+                line.x += crop_ox;
+                line.y += crop_oy;
+            }
+            for block in &mut blocks {
+                block.bbox = [
+                    block.bbox[0] + crop_ox,
+                    block.bbox[1] + crop_oy,
+                    block.bbox[2] + crop_ox,
+                    block.bbox[3] + crop_oy,
+                ];
+                for line in &mut block.lines {
+                    line.x += crop_ox;
+                    line.y += crop_oy;
+                }
+            }
+        }
+
+        if let Ok(mut cache) = self.inner.ocr_last_cache.lock() {
+            if cache.len() >= 8 {
+                cache.pop_front();
+            }
+            cache.push_back(OcrCacheEntry {
+                pixel_hash: frame.pixel_hash,
+                crop_pixels: captured.info.crop_pixels,
+                observation: OcrObservation {
+                    engine: engine.display_name().to_string(),
+                    lines: lines.clone(),
+                    blocks: blocks.clone(),
+                    cached: false,
+                    observed_at_ms: frame.captured_at_ms,
+                },
+            });
+        }
+
+        let emitted_line = if !lines.is_empty() {
+            self.ingest_ocr_observation(lines.clone()).await?
+        } else {
+            None
+        };
+
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_scanning = false;
+            rt.ocr_engine = Some(engine);
+            rt.ocr_frame_width = Some(full_w);
+            rt.ocr_frame_height = Some(full_h);
+            rt.ocr_crop_norm = resolved_crop;
+            rt.ocr_lines = lines.clone();
+            rt.ocr_blocks = blocks.clone();
+            if lines.is_empty() {
+                rt.aligned_spans.clear();
+            } else {
+                let hook_text = rt
+                    .recent_lines
+                    .back()
+                    .map(|l| l.text.as_str())
+                    .unwrap_or("");
+                rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &lines);
+            }
+        }
+
+        Ok((lines, blocks, emitted_line))
     }
 
     /// Captures the chosen window/display (cropped to the source's saved OCR region
@@ -2009,6 +2243,15 @@ impl PlayController {
         let crop = self.resolve_crop_for_source(&settings, &source_id_owned, None);
         let binarize = settings.binarize;
 
+        let mut scan_guard = OcrScanningReset::arm(self);
+        {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_scanning = true;
+            rt.ocr_engine = Some(settings.active_engine);
+            rt.ocr_crop_norm = crop;
+        }
+        self.broadcast_overlay();
+
         let capture_req = CaptureRequest {
             source_id: source_id_owned.clone(),
             crop,
@@ -2024,8 +2267,24 @@ impl PlayController {
         .await
         .map_err(|e| DbError::Validation(format!("Capture worker failed: {e}")))??;
 
-        self.run_ocr_on_captured_frame(&source_id_owned, captured, force)
+        // Disarm outer capture guard; run_ocr_on_captured_frame owns its own reset guard.
+        scan_guard.disarm();
+        self.run_ocr_on_captured_frame(&source_id_owned, captured, crop, force)
             .await
+    }
+
+    /// Pauses or resumes the Auto-OCR background loop while the user hovers an
+    /// overlay box or interacts with the dictionary popup, without clearing state
+    /// or incrementing consecutive errors.
+    pub fn set_auto_ocr_hover_paused(&self, paused: bool) {
+        let was_paused = self.inner.ocr_hover_paused.swap(paused, Ordering::SeqCst);
+        if was_paused && !paused {
+            self.inner.ocr_hover_notify.notify_waiters();
+        }
+    }
+
+    pub fn is_auto_ocr_hover_paused(&self) -> bool {
+        self.inner.ocr_hover_paused.load(Ordering::SeqCst)
     }
 
     /// Turns Kimochi-style **Auto OCR** on or off for `source_id`.
@@ -2048,6 +2307,7 @@ impl PlayController {
                 flag.store(true, Ordering::SeqCst);
             }
         }
+        self.inner.ocr_hover_notify.notify_waiters();
 
         let engines = list_ocr_engines(&self.inner.ocr_ctx);
         let settings = self
@@ -2064,18 +2324,29 @@ impl PlayController {
         });
 
         if !enabled || target_source.is_none() {
-            let mut st = self
-                .inner
-                .ocr_auto_status
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            st.enabled = false;
-            st.state = "idle".into();
-            st.source_id = target_source;
-            st.watcher_name = watcher_name;
-            st.consecutive_errors = 0;
-            st.last_activity = Some("Auto OCR off".into());
-            return st.clone();
+            self.inner.ocr_hover_paused.store(false, Ordering::SeqCst);
+            let snap = {
+                let mut st = self
+                    .inner
+                    .ocr_auto_status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                st.enabled = false;
+                st.state = "idle".into();
+                st.source_id = target_source;
+                st.watcher_name = watcher_name;
+                st.consecutive_errors = 0;
+                st.last_activity = Some("Auto OCR off".into());
+                st.clone()
+            };
+            {
+                let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                if rt.ocr_scanning {
+                    rt.ocr_scanning = false;
+                }
+            }
+            self.broadcast_overlay();
+            return snap;
         }
 
         let source_id_str = target_source.clone().unwrap();
@@ -2117,6 +2388,17 @@ impl PlayController {
             let mut consecutive_errors: u32 = 0;
 
             while !cancel_flag.load(Ordering::Relaxed) {
+                if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
+                    let notified = ctrl.inner.ocr_hover_notify.notified();
+                    if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
+                        tokio::select! {
+                            _ = notified => {}
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+                        }
+                    }
+                    continue;
+                }
+
                 let cfg = ctrl
                     .inner
                     .ocr_settings
@@ -2149,6 +2431,10 @@ impl PlayController {
                     .map_err(|e| e.to_string())
                     .and_then(|r| r.map_err(|e| e.to_string()));
 
+                if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
+                    continue;
+                }
+
                 let mut idle_frame = true;
                 match cap_res {
                     Ok(frame) => {
@@ -2179,12 +2465,15 @@ impl PlayController {
                                 .unwrap_or(true);
 
                             if settled && interval_ok {
+                                if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
+                                    continue;
+                                }
                                 if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
                                     st.state = "scanning".into();
                                 }
                                 let scanned_sig = FrameSignature::from_frame(&frame);
                                 match ctrl
-                                    .run_ocr_on_captured_frame(&source_id_str, frame, false)
+                                    .run_ocr_on_captured_frame(&source_id_str, frame, crop, false)
                                     .await
                                 {
                                     Ok(_) => {
@@ -2359,13 +2648,21 @@ impl PlayController {
             rt.signature_auto_saved = false;
             rt.capture_source_id = input.capture_source_id.clone();
             rt.ocr_region_norm = ocr_region_norm;
+            rt.ocr_crop_norm = ocr_region_norm;
             rt.ocr_binarize = ocr_binarize;
+            rt.aligned_spans.clear();
+            rt.ocr_lines.clear();
+            rt.ocr_blocks.clear();
+            rt.ocr_scanning = false;
+            rt.ocr_frame_width = None;
+            rt.ocr_frame_height = None;
             rt.witness = WitnessTracker::default();
             rt.auto_pick_note = None;
             rt.status_message = Some(format!("Starting {:?} hook session…", engine));
             rt.generation
         };
         self.broadcast_snapshot();
+        self.broadcast_overlay();
 
         if let Some(uid) = input.work_uid.as_deref() {
             let mut guard = self
@@ -3371,7 +3668,7 @@ impl PlayController {
             let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             allow_click_through
                 || rt.overlay_config.card_look == CardLook::Transparent
-                || rt.overlay_config.ocr_look == Some(CardLook::Transparent)
+                || rt.overlay_config.ocr_look == CardLook::Transparent
         };
         let mut input = self
             .inner
@@ -3399,7 +3696,7 @@ impl PlayController {
     }
 
     pub fn update_overlay_config(&self, patch: UpdateOverlayConfigInput) -> OverlayStateSnapshot {
-        {
+        let saved_cfg = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.overlay_config.apply_patch(patch);
             if !rt.overlay_platform_status.shift_gate_supported {
@@ -3408,7 +3705,16 @@ impl PlayController {
             if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
                 let _ = rt.pause_guard.resume_all();
             }
-        }
+            rt.overlay_config.clone()
+        };
+        let _ = save_json_atomic(
+            &self
+                .inner
+                .app_data_dir
+                .join("play")
+                .join("overlay_config.json"),
+            &saved_cfg,
+        );
         let now = chrono::Utc::now().timestamp_millis();
         self.sync_overlay_platform(None, now)
     }
@@ -3468,6 +3774,7 @@ impl PlayController {
     /// Computes In-Place Hook+OCR glyph alignment spans for the current line
     /// against detected OCR screen boxes.
     pub fn align_overlay_with_ocr(&self, lines: Vec<OcrLine>) -> OverlayStateSnapshot {
+        let blocks = group_ocr_lines_into_blocks(&lines);
         let snap = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             let hook_text = rt
@@ -3476,6 +3783,8 @@ impl PlayController {
                 .map(|l| l.text.as_str())
                 .unwrap_or("");
             rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &lines);
+            rt.ocr_lines = lines;
+            rt.ocr_blocks = blocks;
             rt.overlay_snapshot()
         };
         let _ = self.inner.overlay_tx.send(snap.clone());
@@ -3629,6 +3938,12 @@ impl PlayController {
             rt.status_message = None;
             rt.last_error = None;
             rt.aligned_spans.clear();
+            rt.ocr_lines.clear();
+            rt.ocr_blocks.clear();
+            rt.ocr_scanning = false;
+            rt.ocr_frame_width = None;
+            rt.ocr_frame_height = None;
+            rt.ocr_crop_norm = None;
             (child, tx, pid)
         };
         if let (Some(tx), Some(p)) = (stdin_tx, pid) {
@@ -3649,6 +3964,8 @@ impl PlayController {
     }
 
     pub async fn shutdown(&self) {
+        self.inner.ocr_hover_paused.store(false, Ordering::SeqCst);
+        self.inner.ocr_hover_notify.notify_waiters();
         if let Ok(mut cancel_guard) = self.inner.ocr_auto_cancel.lock() {
             if let Some(flag) = cancel_guard.take() {
                 flag.store(true, Ordering::SeqCst);
@@ -3912,6 +4229,7 @@ mod tests {
                     width: 120.0,
                     height: 32.0,
                     confidence: 0.95,
+                    surface: None,
                 },
                 OcrLine {
                     text: "「今日は本当にいい天気だね、一緒に帰ろう。」".into(),
@@ -3920,6 +4238,7 @@ mod tests {
                     width: 720.0,
                     height: 40.0,
                     confidence: 0.99,
+                    surface: None,
                 },
             ])
             .unwrap()
@@ -3961,6 +4280,7 @@ mod tests {
                 width: 480.0,
                 height: 36.0,
                 confidence: 0.98,
+                surface: None,
             }])
             .await
             .unwrap()
@@ -4048,6 +4368,7 @@ mod tests {
                 width: 540.0,
                 height: 36.0,
                 confidence: 0.97,
+                surface: None,
             },
             OcrLine {
                 text: "映しだす日が来るかな。".into(),
@@ -4056,9 +4377,12 @@ mod tests {
                 width: 500.0,
                 height: 36.0,
                 confidence: 0.96,
+                surface: None,
             },
         ]);
         assert_eq!(ov.aligned_spans.len(), 2);
+        assert_eq!(ov.ocr_lines.len(), 2);
+        assert_eq!(ov.ocr_blocks.len(), 1);
 
         // Snapshot ring contains the line and mining succeeds + records telemetry
         let snapshots = ctrl.list_line_snapshots(10);
@@ -4227,6 +4551,7 @@ mod tests {
                 width: 600.0,
                 height: 36.0,
                 confidence: 0.98,
+                surface: None,
             }])
             .await
             .unwrap()
@@ -4403,5 +4728,182 @@ mod tests {
         }
         let text_frame = make_frame(text_changed, 333, 0x1234_5678);
         assert!(frames_meaningfully_differ(&sig, &text_frame));
+    }
+
+    #[tokio::test]
+    async fn auto_ocr_hover_pause_suspends_polling_without_errors_and_resumes_immediately() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db,
+            telemetry,
+        );
+
+        // Seed overlay OCR lines before enabling Auto-OCR in hover-paused state.
+        ctrl.align_overlay_with_ocr(vec![OcrLine {
+            text: "ホバー中も消えない行".into(),
+            x: 40.0,
+            y: 500.0,
+            width: 360.0,
+            height: 34.0,
+            confidence: 0.99,
+            surface: None,
+        }]);
+
+        ctrl.set_auto_ocr_hover_paused(true);
+        assert!(ctrl.is_auto_ocr_hover_paused());
+        let status = ctrl.set_auto_ocr_enabled(true, Some("wayland:window:nonexistent:999".into()));
+        assert!(status.enabled);
+
+        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+        let while_paused = ctrl.get_ocr_overview().auto_status;
+        assert_eq!(
+            while_paused.consecutive_errors, 0,
+            "Auto-OCR must not capture or increment errors while hover-paused"
+        );
+        let ov = ctrl.get_overlay_state();
+        assert_eq!(ov.ocr_lines.len(), 1);
+        assert_eq!(ov.ocr_lines[0].text, "ホバー中も消えない行");
+
+        // Resuming wakes the loop immediately so capture runs on the bogus source.
+        ctrl.set_auto_ocr_hover_paused(false);
+        assert!(!ctrl.is_auto_ocr_hover_paused());
+        let mut saw_attempt = false;
+        for _ in 0..25 {
+            if ctrl.get_ocr_overview().auto_status.consecutive_errors >= 1 {
+                saw_attempt = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(saw_attempt, "Auto-OCR loop should resume promptly when unpaused");
+
+        ctrl.set_auto_ocr_enabled(false, None);
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cropped_capture_frame_samples_crop_local_surfaces_and_projects_full_frame_overlay_boxes() {
+        use super::super::capture_bridge::build_frame;
+        use super::super::ocr::TextTone;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db,
+            telemetry,
+        );
+
+        // Full 640x360 game frame: bright sky (#e2e8f0) outside the dialogue crop,
+        // dark dialogue box (#1a2436) inside the bottom crop [64..576, 252..342],
+        // and pure white glyphs (#ffffff) strictly inside the crop-local line box.
+        let (full_w, full_h) = (640u32, 360u32);
+        let mut full_rgba = vec![0u8; (full_w * full_h * 4) as usize];
+        for px in full_rgba.as_chunks_mut::<4>().0 {
+            *px = [0xe2, 0xe8, 0xf0, 255];
+        }
+        let crop_norm = NormalizedRect {
+            x: 0.10,
+            y: 0.70,
+            width: 0.80,
+            height: 0.25,
+        };
+        for y in 252..342u32 {
+            for x in 64..576u32 {
+                let off = ((y * full_w + x) as usize) * 4;
+                full_rgba[off..off + 4].copy_from_slice(&[0x1a, 0x24, 0x36, 255]);
+            }
+        }
+        // White glyph strokes inside crop-local box [20..320, 18..54] => full-frame [84..384, 270..306]
+        for y in (252 + 18)..(252 + 54) {
+            for x in (64 + 20)..(64 + 320) {
+                let off = ((y * full_w + x) as usize) * 4;
+                full_rgba[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+
+        let now = std::time::Instant::now();
+        let captured = build_frame(
+            "wayland:window:1",
+            full_w,
+            full_h,
+            full_rgba,
+            Some(crop_norm),
+            1.0,
+            None,
+            now,
+            now,
+        );
+        assert_eq!(captured.info.crop_pixels, [64, 252, 512, 90]);
+        assert_eq!((captured.info.width, captured.info.height), (512, 90));
+
+        let crop_local_line = OcrLine {
+            text: "「星空がとても綺麗だね」".into(),
+            x: 20.0,
+            y: 18.0,
+            width: 300.0,
+            height: 36.0,
+            confidence: 0.99,
+            surface: None,
+        };
+        let frame = captured.to_ocr_frame();
+        let settings = OcrSettings::default();
+        let (lines, blocks, emitted) = ctrl
+            .finalize_captured_ocr_lines(
+                &captured,
+                &frame,
+                OcrEngineId::MeikiOcr,
+                Some(crop_norm),
+                &settings,
+                vec![crop_local_line],
+            )
+            .await
+            .unwrap();
+        assert!(emitted.is_some());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(blocks.len(), 1);
+
+        // Verify surface sampled crop-local dark box (#1a2436), ignoring white glyphs & bright sky
+        let line_surf = lines[0].surface.as_ref().expect("line surface");
+        assert_eq!(line_surf.top_hex, "#1a2436");
+        assert_eq!(line_surf.bottom_hex, "#1a2436");
+        assert_eq!(line_surf.text_tone, TextTone::Light);
+        let block_surf = blocks[0].surface.as_ref().expect("block surface");
+        assert_eq!(block_surf.top_hex, "#1a2436");
+        assert_eq!(block_surf.text_tone, TextTone::Light);
+
+        // Verify OverlayStateSnapshot reports full-frame 640x360 dimensions + full-frame coordinates
+        let ov = ctrl.get_overlay_state();
+        assert_eq!(ov.ocr_frame_width, Some(640));
+        assert_eq!(ov.ocr_frame_height, Some(360));
+        assert_eq!(ov.ocr_crop_norm, Some(crop_norm));
+        assert_eq!((ov.ocr_lines[0].x, ov.ocr_lines[0].y), (84.0, 270.0));
+        assert_eq!(ov.ocr_blocks[0].bbox, [84.0, 270.0, 384.0, 306.0]);
+        assert_eq!(
+            (ov.ocr_blocks[0].lines[0].x, ov.ocr_blocks[0].lines[0].y),
+            (84.0, 270.0)
+        );
+        assert_eq!((ov.aligned_spans[0].x, ov.aligned_spans[0].y), (84.0, 270.0));
+        assert_eq!(ov.aligned_spans[0].surface.as_ref(), Some(line_surf));
+
+        // Subsequent run_ocr_on_captured_frame cache hit preserves full-frame dimensions & coords
+        let cached_res = ctrl
+            .run_ocr_on_captured_frame("wayland:window:1", captured, Some(crop_norm), false)
+            .await
+            .unwrap();
+        assert!(cached_res.cached);
+        assert_eq!((cached_res.lines[0].x, cached_res.lines[0].y), (84.0, 270.0));
+        let ov_cached = ctrl.get_overlay_state();
+        assert_eq!(ov_cached.ocr_frame_width, Some(640));
+        assert_eq!(ov_cached.ocr_frame_height, Some(360));
+        assert_eq!((ov_cached.ocr_lines[0].x, ov_cached.ocr_lines[0].y), (84.0, 270.0));
+
+        ctrl.shutdown().await;
     }
 }

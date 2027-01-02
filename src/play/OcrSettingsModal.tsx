@@ -239,6 +239,13 @@ export function OcrSettingsModal({
         settings: nextSettings,
       });
     }
+    if (patch.groupTextRegions !== undefined) {
+      void services
+        .updatePlayOverlayConfig({
+          groupTextRegions: nextSettings.groupTextRegions,
+        })
+        .catch(() => {});
+    }
     setError(null);
     try {
       const saved = await services.savePlayOcrSettings(nextSettings);

@@ -1138,6 +1138,10 @@ pub fn build_router_with_connect(
                 post(set_play_overlay_hit_regions_handler),
             )
             .route(
+                "/api/v1/play/overlay/auto-ocr-hover-pause",
+                post(set_play_auto_ocr_hover_paused_handler),
+            )
+            .route(
                 "/api/v1/play/snapshots",
                 get(list_play_line_snapshots_handler),
             )
@@ -6303,6 +6307,14 @@ async fn set_play_overlay_hit_regions_handler(
     let _ = state
         .play
         .set_overlay_hit_regions(body.rects, body.allow_click_through);
+    StatusCode::NO_CONTENT
+}
+
+async fn set_play_auto_ocr_hover_paused_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetPauseBody>,
+) -> StatusCode {
+    state.play.set_auto_ocr_hover_paused(body.paused);
     StatusCode::NO_CONTENT
 }
 
