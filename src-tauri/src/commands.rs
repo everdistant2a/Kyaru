@@ -4054,6 +4054,24 @@ pub async fn open_play_texthooker_settings_cmd(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn get_play_gamepad_status_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::PlayGamepadStatus, DbError> {
+    Ok(play.get_gamepad_status())
+}
+
+#[tauri::command]
+pub async fn show_kyaru_main_window_cmd(app: tauri::AppHandle) -> Result<(), DbError> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopQolSettings {

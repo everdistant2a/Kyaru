@@ -2066,6 +2066,32 @@ export function createWebServices(baseUrl = ""): AppServices {
         cb(key);
       }
     },
+    async getPlayGamepadStatus() {
+      try {
+        return await requestJson(api("/play/gamepad/status"));
+      } catch {
+        return {
+          supported: false,
+          running: false,
+          devices: [],
+          activeFamily: "xbox",
+          pressedButtons: [],
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          lastEventAtMs: null,
+        };
+      }
+    },
+    async showKyaruMainWindow() {
+      try {
+        await fetch(api("/play/show-main-window"), {
+          method: "POST",
+          headers: { "x-kyaru-api": "1" },
+        });
+      } catch {
+        // Ignore on web/LAN when desktop window focus isn't applicable
+      }
+    },
     listRemotePlayCatalog() {
       return requestJson(api("/play/remote/catalog"));
     },
@@ -2100,6 +2126,9 @@ export function createWebServices(baseUrl = ""): AppServices {
       return () => {};
     },
     subscribePlayOverlay() {
+      return () => {};
+    },
+    subscribePlayGamepad() {
       return () => {};
     },
     subscribePlayOpenTexthookerSettings(cb) {

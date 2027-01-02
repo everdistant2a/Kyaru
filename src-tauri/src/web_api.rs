@@ -1158,6 +1158,14 @@ pub fn build_router_with_connect(
                 post(set_play_lookup_pause_handler),
             )
             .route(
+                "/api/v1/play/gamepad/status",
+                get(get_play_gamepad_status_handler),
+            )
+            .route(
+                "/api/v1/play/show-main-window",
+                post(show_kyaru_main_window_handler),
+            )
+            .route(
                 "/api/v1/play/remote/catalog",
                 get(list_remote_play_catalog_handler),
             )
@@ -6374,6 +6382,32 @@ async fn set_play_lookup_pause_handler(
     }
 }
 
+async fn get_play_gamepad_status_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host gamepad inspection is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_gamepad_status())).into_response()
+}
+
+async fn show_kyaru_main_window_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Host window focus controls are disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FallbackTlsWsBody {
@@ -10864,6 +10898,9 @@ mod tests {
             ("DELETE", "/api/v1/play/ocr/models/meikiocr", ""),
             ("POST", "/api/v1/play/engines/textractor/install", ""),
             ("DELETE", "/api/v1/play/engines/textractor", ""),
+            // Host gamepad device paths & main window focus
+            ("GET", "/api/v1/play/gamepad/status", ""),
+            ("POST", "/api/v1/play/show-main-window", ""),
         ];
 
         for (method, uri, body) in cases {

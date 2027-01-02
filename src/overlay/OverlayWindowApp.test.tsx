@@ -6,11 +6,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { createMockServices } from "../services/mock";
 import type {
   OverlayPointerEvent,
   OverlayStateSnapshot,
+  PlayGamepadEvent,
 } from "../services/types";
 import { OverlayWindowApp } from "./OverlayWindowApp";
 
@@ -1244,6 +1246,618 @@ describe("OverlayWindowApp", () => {
       expect(ocrPopup.getAttribute("data-overlay-popup-placement")).toBe("below");
       expect(Number.parseFloat(ocrPopup.style.left)).toBe(180);
       expect(Number.parseFloat(ocrPopup.style.top)).toBeGreaterThanOrEqual(102);
+    });
+  });
+
+  it("opens and toggles RadialMenu via gamepad chord_triggered and Shift+F9 fallback, updating OS click-through regions", async () => {
+    const services = createMockServices();
+    let gamepadCb: ((ev: PlayGamepadEvent) => void) | null = null;
+    services.subscribePlayGamepad = vi.fn((cb) => {
+      gamepadCb = cb;
+      return () => {
+        if (gamepadCb === cb) gamepadCb = null;
+      };
+    });
+    const hitRegionsSpy = vi.spyOn(services, "setPlayOverlayHitRegions");
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "ocr",
+      ocrLines: [
+        { text: "開始", x: 100, y: 120, width: 120, height: 36, confidence: 0.98 },
+      ],
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const emitGamepad = (partial: Partial<PlayGamepadEvent>) => {
+      act(() => {
+        gamepadCb?.({
+          kind: "button_down",
+          deviceId: "gp-1",
+          deviceName: "Steam Deck",
+          family: "steam_deck",
+          button: null,
+          pressedButtons: [],
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          lookupHeld: false,
+          timestampMs: Date.now(),
+          ...partial,
+        });
+      });
+    };
+
+    // Open via gamepad chord_triggered
+    emitGamepad({ kind: "chord_triggered", pressedButtons: ["ls", "rs"] });
+    const radial = await screen.findByRole("region", {
+      name: /Kyaru Radial Menu/i,
+    });
+    expect(radial).toBeTruthy();
+
+    await waitFor(() => {
+      const lastCall = hitRegionsSpy.mock.calls.at(-1);
+      expect(lastCall?.[1]).toBe(false);
+    });
+
+    // Close via Shift+F9 keyboard fallback
+    fireEvent.keyDown(window, { key: "F9", shiftKey: true });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: /Kyaru Radial Menu/i }),
+      ).toBeNull();
+    });
+
+    // Re-open via Shift+F9 keyboard fallback
+    fireEvent.keyDown(window, { key: "F9", shiftKey: true });
+    expect(
+      await screen.findByRole("region", { name: /Kyaru Radial Menu/i }),
+    ).toBeTruthy();
+
+    // Close with B button and verify click-through restores
+    emitGamepad({ kind: "button_down", button: "b", pressedButtons: ["b"] });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: /Kyaru Radial Menu/i }),
+      ).toBeNull();
+      const lastCall = hitRegionsSpy.mock.calls.at(-1);
+      expect(lastCall?.[1]).toBe(true);
+    });
+  });
+
+  it("gates lookup key held state via lookup_hold_change gamepad events and triggers scan_after_press in OCR mode", async () => {
+    const services = createMockServices();
+    let gamepadCb: ((ev: PlayGamepadEvent) => void) | null = null;
+    services.subscribePlayGamepad = vi.fn((cb) => {
+      gamepadCb = cb;
+      return () => {
+        if (gamepadCb === cb) gamepadCb = null;
+      };
+    });
+    const scanSpy = vi.spyOn(services, "scanPlayOcr");
+    vi.spyOn(services, "listPlayCaptureSources").mockResolvedValue([
+      {
+        id: "window:game-1",
+        kind: "window",
+        title: "Test RPG",
+        appName: "test_rpg",
+        pid: 9001,
+        bounds: { x: 0, y: 0, width: 1280, height: 720 },
+        onScreen: true,
+        backend: "linux-portal",
+      },
+    ]);
+
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "ocr",
+      currentText: "",
+      ocrLines: [
+        { text: "魔法", x: 100, y: 120, width: 100, height: 36, confidence: 0.99 },
+      ],
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    // Holding L4 (lookup_hold_change -> lookupHeld: true) behaves like holding Shift
+    act(() => {
+      gamepadCb?.({
+        kind: "lookup_hold_change",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "l4",
+        pressedButtons: ["l4"],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: true,
+        timestampMs: 100,
+      });
+    });
+
+    await waitFor(() => {
+      expect(main.getAttribute("data-lookup-key-held")).toBe("true");
+    });
+
+    act(() => {
+      gamepadCb?.({
+        kind: "lookup_hold_change",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "l4",
+        pressedButtons: [],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: false,
+        timestampMs: 200,
+      });
+    });
+
+    await waitFor(() => {
+      expect(main.getAttribute("data-lookup-key-held")).toBe("false");
+    });
+
+    // scan_after_press in OCR mode triggers scanPlayOcr
+    act(() => {
+      gamepadCb?.({
+        kind: "scan_after_press",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "a",
+        pressedButtons: [],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: false,
+        timestampMs: 300,
+      });
+    });
+
+    await waitFor(() => {
+      expect(scanSpy).toHaveBeenCalledWith("window:game-1", true);
+    });
+  });
+
+  it("runs Read-Along word stepping -> A, A quick mine -> View cheat sheet -> B exit popup -> B exit Read-Along", async () => {
+    const services = createMockServices();
+    let gamepadCb: ((ev: PlayGamepadEvent) => void) | null = null;
+    services.subscribePlayGamepad = vi.fn((cb) => {
+      gamepadCb = cb;
+      return () => {
+        if (gamepadCb === cb) gamepadCb = null;
+      };
+    });
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "図書館で読んだ",
+      matchedLength: 3,
+      entries: [
+        {
+          headword: "図書館",
+          reading: "としょかん",
+          deinflectionTrace: [],
+          tags: ["n"],
+          pitchAccents: [{ dictionary: "Kanjium", positions: [2] }],
+          frequencies: [{ dictionary: "JPDB", displayValue: "1200" }],
+          definitions: [
+            { dictionary: "JMdict", tags: ["n"], glosses: ["library"] },
+          ],
+        },
+      ],
+    });
+    const minePlayLineSpy = vi.spyOn(services, "minePlayLine");
+
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-ra-1",
+      currentText: "放課後 図書館で読んだ",
+      config: {
+        ...base.config,
+        gameModeStyle: "popup",
+        showReadAlongBar: true,
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const emitGp = (partial: Partial<PlayGamepadEvent>) => {
+      act(() => {
+        gamepadCb?.({
+          kind: "button_down",
+          deviceId: "xbox-1",
+          deviceName: "Xbox Controller",
+          family: "xbox",
+          button: null,
+          pressedButtons: [],
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          lookupHeld: false,
+          timestampMs: Date.now(),
+          ...partial,
+        });
+      });
+    };
+
+    // Open RadialMenu -> step to slot 1 ("read_along") -> confirm with A
+    emitGp({ kind: "chord_triggered" });
+    await screen.findByRole("region", { name: /Kyaru Radial Menu/i });
+    emitGp({ button: "dpad_right", pressedButtons: ["dpad_right"] });
+    emitGp({ button: "a", pressedButtons: ["a"] });
+
+    // Read-Along Bar appears in word mode
+    const bar = await screen.findByRole("region", { name: "Read-Along Bar" });
+    expect(bar.getAttribute("data-step-mode")).toBe("word");
+
+    // Step right to second word ("図書館")
+    emitGp({ button: "dpad_right", pressedButtons: ["dpad_right"] });
+
+    // Press A -> opens Hachidori popup & focuses popup actions
+    emitGp({ button: "a", pressedButtons: ["a"] });
+    const popupRegion = await screen.findByRole("region", {
+      name: /Overlay Dictionary Lookup/i,
+    });
+    expect(popupRegion.textContent).toContain("図書館");
+    await waitFor(() => {
+      expect(within(popupRegion).getByText("library")).toBeTruthy();
+    });
+
+    // Press A again (A, A quick mine!) -> mines entry via Play overlay minePlayLine
+    emitGp({ button: "a", pressedButtons: ["a"] });
+    await waitFor(() => {
+      expect(minePlayLineSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lineId: "line-ra-1",
+          expression: "図書館",
+          reading: "としょかん",
+          includeAudio: true,
+          includeScreenshot: true,
+        }),
+      );
+    });
+
+    // View toggles Controls Cheat Sheet
+    emitGp({ button: "view", pressedButtons: ["view"] });
+    expect(
+      await screen.findByRole("dialog", {
+        name: /Read-Along Controls Cheat Sheet/i,
+      }),
+    ).toBeTruthy();
+    // B closes cheat sheet first
+    emitGp({ button: "b", pressedButtons: ["b"] });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", {
+          name: /Read-Along Controls Cheat Sheet/i,
+        }),
+      ).toBeNull();
+    });
+
+    // B exits popup back to Read-Along stepping
+    emitGp({ button: "b", pressedButtons: ["b"] });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: /Overlay Dictionary Lookup/i }),
+      ).toBeNull();
+      expect(screen.getByRole("region", { name: "Read-Along Bar" })).toBeTruthy();
+    });
+
+    // Y toggles Word -> Char stepping mode
+    emitGp({ button: "y", pressedButtons: ["y"] });
+    expect(
+      screen.getByRole("region", { name: "Read-Along Bar" }).getAttribute(
+        "data-step-mode",
+      ),
+    ).toBe("char");
+
+    // B exits Read-Along completely back to game
+    emitGp({ button: "b", pressedButtons: ["b"] });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Read-Along Bar" }),
+      ).toBeNull();
+    });
+  });
+
+  it("renders FullScreenLookupView when gameModeStyle is fullscreen and supports A, A quick mine", async () => {
+    const services = createMockServices();
+    let gamepadCb: ((ev: PlayGamepadEvent) => void) | null = null;
+    services.subscribePlayGamepad = vi.fn((cb) => {
+      gamepadCb = cb;
+      return () => {
+        if (gamepadCb === cb) gamepadCb = null;
+      };
+    });
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "冒険を始める",
+      matchedLength: 2,
+      entries: [
+        {
+          headword: "冒険",
+          reading: "ぼうけん",
+          deinflectionTrace: [],
+          tags: ["n"],
+          pitchAccents: [{ dictionary: "Kanjium", positions: [0] }],
+          frequencies: [{ dictionary: "JPDB", displayValue: "1500" }],
+          definitions: [
+            { dictionary: "JMdict", tags: ["n"], glosses: ["adventure"] },
+          ],
+        },
+      ],
+    });
+    const mineSpy = vi.spyOn(services, "mineDictionaryEntry").mockResolvedValue({
+      ankiNoteId: 99,
+      deckName: "Japanese",
+      modelName: "Lapis",
+      headword: "冒険",
+      hasAudio: false,
+      hasScreenshot: false,
+    });
+
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "ocr",
+      ocrLines: [
+        {
+          text: "冒険を始める",
+          x: 100,
+          y: 520,
+          width: 300,
+          height: 36,
+          confidence: 0.99,
+        },
+      ],
+      config: {
+        ...base.config,
+        gameModeStyle: "fullscreen",
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    await waitFor(async () => {
+      const main = await screen.findByLabelText("Play Overlay Window");
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const emitGp = (partial: Partial<PlayGamepadEvent>) => {
+      act(() => {
+        gamepadCb?.({
+          kind: "button_down",
+          deviceId: "ps-1",
+          deviceName: "DualSense",
+          family: "playstation",
+          button: null,
+          pressedButtons: [],
+          leftStick: { x: 0, y: 0 },
+          rightStick: { x: 0, y: 0 },
+          lookupHeld: false,
+          timestampMs: Date.now(),
+          ...partial,
+        });
+      });
+    };
+
+    // Open RadialMenu -> Read-Along
+    emitGp({ kind: "chord_triggered" });
+    await screen.findByRole("region", { name: /Kyaru Radial Menu/i });
+    emitGp({ button: "dpad_right", pressedButtons: ["dpad_right"] });
+    emitGp({ button: "a", pressedButtons: ["a"] });
+
+    // FullScreenLookupView renders instead of floating ReadAlongBar
+    const fsDialog = await screen.findByRole("dialog", {
+      name: /Full-Screen Dictionary Lookup/i,
+    });
+    expect(fsDialog.getAttribute("data-fullscreen-focus-zone")).toBe("text");
+    await waitFor(() => {
+      expect(within(fsDialog).getByText("adventure")).toBeTruthy();
+    });
+
+    // A focuses popup actions -> A mines entry
+    emitGp({ button: "a", pressedButtons: ["a"] });
+    expect(fsDialog.getAttribute("data-fullscreen-focus-zone")).toBe("popup");
+    emitGp({ button: "a", pressedButtons: ["a"] });
+    await waitFor(() => {
+      expect(mineSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // B returns to text zone, second B exits full-screen view
+    emitGp({ button: "b", pressedButtons: ["b"] });
+    expect(fsDialog.getAttribute("data-fullscreen-focus-zone")).toBe("text");
+    emitGp({ button: "b", pressedButtons: ["b"] });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", {
+          name: /Full-Screen Dictionary Lookup/i,
+        }),
+      ).toBeNull();
+    });
+  });
+
+  it("opens Text Hooker submenu inside RadialMenu for hooked games, switches threads, and updates card config", async () => {
+    const services = createMockServices();
+    let gamepadCb: ((ev: PlayGamepadEvent) => void) | null = null;
+    services.subscribePlayGamepad = vi.fn((cb) => {
+      gamepadCb = cb;
+      return () => {
+        if (gamepadCb === cb) gamepadCb = null;
+      };
+    });
+
+    const sessionBase = await services.getPlaySessionSnapshot();
+    const threads = [
+      {
+        key: "thread-1",
+        pid: 4242,
+        name: "Main Dialogue",
+        hookcode: "HB0@0",
+        ctxLow16: 1,
+        ctx2Low16: 0,
+        latestText: "こんにちは",
+        sampleCount: 12,
+        likelyNoise: false,
+        hasJapanese: true,
+        updatedAtMs: 1000,
+      },
+      {
+        key: "thread-2",
+        pid: 4242,
+        name: "Narration",
+        hookcode: "HB1@0",
+        ctxLow16: 2,
+        ctx2Low16: 0,
+        latestText: "風が吹く",
+        sampleCount: 4,
+        likelyNoise: false,
+        hasJapanese: true,
+        updatedAtMs: 900,
+      },
+    ];
+    vi.spyOn(services, "getPlaySessionSnapshot").mockResolvedValue({
+      ...sessionBase,
+      phase: "attached",
+      selectedThreadKey: "thread-1",
+      threads,
+    });
+    const selectThreadSpy = vi
+      .spyOn(services, "selectPlayHookThread")
+      .mockResolvedValue({
+        ...sessionBase,
+        phase: "attached",
+        selectedThreadKey: "thread-2",
+        threads,
+      });
+    const updateConfigSpy = vi.spyOn(services, "updatePlayOverlayConfig");
+
+    await services.togglePlayOverlay(true);
+    await services.updatePlayOverlayConfig({
+      showCard: "always",
+      cardLook: "theme",
+      autoAlign: true,
+    });
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentText: "こんにちは",
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    await waitFor(async () => {
+      const main = await screen.findByLabelText("Play Overlay Window");
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    // Open RadialMenu via Shift+F9 -> click "Text Hooker" slot (auto-swapped from auto_ocr for hooked games)
+    fireEvent.keyDown(window, { key: "F9", shiftKey: true });
+    const radial = await screen.findByRole("region", {
+      name: /Kyaru Radial Menu/i,
+    });
+    const hookerSlot = within(radial).getByRole("menuitem", {
+      name: /Text Hooker/i,
+    });
+    fireEvent.click(hookerSlot);
+
+    // Wait for threads to load into the inline Text Hooker submenu and switch to "Narration"
+    const narrationBtn = await screen.findByRole("button", {
+      name: /Narration/i,
+    });
+    fireEvent.click(narrationBtn);
+    await waitFor(() => {
+      expect(selectThreadSpy).toHaveBeenCalledWith("thread-2");
+    });
+
+    // Toggle Auto-Align via the submenu control
+    const nextAutoAlignBtn = screen.getByRole("button", {
+      name: "Next Auto-Align",
+    });
+    fireEvent.click(nextAutoAlignBtn);
+    await waitFor(() => {
+      expect(updateConfigSpy).toHaveBeenCalledWith({ autoAlign: false });
+    });
+
+    // Enter Move / Resize Card mode, nudge right via D-pad, and confirm with A
+    const moveResizeRow = screen.getByRole("button", {
+      name: /Move \/ Resize Card/i,
+    });
+    fireEvent.click(moveResizeRow);
+    await screen.findByRole("region", { name: /Move and Resize Hook Card/i });
+    act(() => {
+      gamepadCb?.({
+        kind: "button_down",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "dpad_right",
+        pressedButtons: ["dpad_right"],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: false,
+        timestampMs: 400,
+      });
+    });
+    act(() => {
+      gamepadCb?.({
+        kind: "button_down",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "a",
+        pressedButtons: ["a"],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: false,
+        timestampMs: 450,
+      });
+    });
+    await waitFor(() => {
+      expect(updateConfigSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cardRectNorm: expect.objectContaining({
+            x: expect.any(Number),
+          }),
+        }),
+      );
+    });
+
+    // Verify gamepad B returns from submenu to radial wheel
+    act(() => {
+      gamepadCb?.({
+        kind: "button_down",
+        deviceId: "deck-1",
+        deviceName: "Steam Deck",
+        family: "steam_deck",
+        button: "b",
+        pressedButtons: ["b"],
+        leftStick: { x: 0, y: 0 },
+        rightStick: { x: 0, y: 0 },
+        lookupHeld: false,
+        timestampMs: 500,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("menuitem", { name: /Scan OCR/i })).toBeTruthy();
     });
   });
 });

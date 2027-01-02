@@ -2,10 +2,13 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from "react";
-import { PauseCircle, PlayCircle } from "lucide-react";
+import { History, PauseCircle, PlayCircle } from "lucide-react";
+import type { DictionaryPopupHandle } from "../dictionary/DictionaryPopup";
 import { segmentJapaneseForOverlay } from "../play/hookAlign";
 import {
   computeLetterboxViewport,
@@ -19,10 +22,22 @@ import {
 } from "../play/ocr/incremental";
 import type {
   AppServices,
+  CardLook,
+  DictionaryLookupResponse,
+  GameModeStyle,
+  GamepadFamily,
   LookupKey,
+  NormalizedRect,
   OverlayPixelRect,
   OverlayStateSnapshot,
+  PlayGamepadEvent,
+  ShowCardMode,
 } from "../services/types";
+import {
+  FullScreenLookupView,
+  type FullScreenFocusZone,
+} from "./FullScreenLookupView";
+import { getGamepadGlyphs } from "./gamepadGlyphs";
 import { HintBar } from "./HintBar";
 import {
   HookCardLayer,
@@ -50,7 +65,36 @@ import {
   pushOverlayPopup,
   type OverlayPopupEntry,
 } from "./OverlayDictionaryStack";
+import {
+  DEFAULT_RADIAL_MENU_CONFIG,
+  formatKeyboardEventCombo,
+  matchRadialShortcut,
+  normalizeRadialMenuConfig,
+  normalizeShortcutCombo,
+  type RadialSlotId,
+} from "./radialConfig";
+import {
+  RadialMenu,
+  type HookThreadOption,
+  type RadialMenuHandle,
+  type RadialMenuViewMode,
+} from "./RadialMenu";
+import { ReadAlongBar } from "./ReadAlongBar";
 import { VocabMarksLayer, type VocabMarkTerm } from "./VocabMarksLayer";
+import {
+  buildLookupQueryFromCursor,
+  createInitialWordNavState,
+  createWordNav,
+  getActiveUnit,
+  getLineUnits,
+  moveFreeCursor,
+  stepDirection,
+  toggleStepMode,
+  type NavDirection,
+  type NavLine,
+  type WordNavDocument,
+  type WordNavState,
+} from "./wordNav";
 import "./overlay-text.css";
 import "./hook-card.css";
 
@@ -59,6 +103,11 @@ export interface OverlayWindowAppProps {
   workUid?: string | null;
 }
 
+interface RecentTextItem {
+  id: string;
+  text: string;
+  timestampMs: number;
+}
 interface PreparedHookLayout {
   updateInput: HookCardUpdateInput;
   dialogueText: string;
@@ -488,6 +537,152 @@ function buildHookCardLayout(
   };
 }
 
+function buildReadAlongLines(
+  snapshot: OverlayStateSnapshot,
+  lookupKeyHeld: boolean,
+  viewportWidth: number,
+  viewportHeight: number,
+  customText?: string | null,
+): { lines: NavLine[]; hookLineBaseOffsets: Record<string, number> } {
+  const hookLineBaseOffsets: Record<string, number> = {};
+  const trimmedCustom = customText?.trim() ?? "";
+  if (trimmedCustom.length > 0) {
+    const customRows = trimmedCustom
+      .split(/\r?\n/)
+      .map((r) => r.trim())
+      .filter((r) => r.length > 0);
+    const rectNorm = snapshot.config.cardRectNorm;
+    const baseX = Math.round(rectNorm.x * viewportWidth);
+    const baseY = Math.round(rectNorm.y * viewportHeight);
+    const baseW = Math.max(200, Math.round(rectNorm.width * viewportWidth));
+    const baseH = Math.max(44, Math.round(rectNorm.height * viewportHeight));
+    const rowH = Math.max(24, Math.round(baseH / Math.max(1, customRows.length)));
+    return {
+      lines: customRows.map((text, idx) => ({
+        id: `recent-line-${idx}`,
+        text,
+        rect: { x: baseX, y: baseY + idx * rowH, width: baseW, height: rowH },
+        vertical: false,
+        source: "hook" as const,
+      })),
+      hookLineBaseOffsets,
+    };
+  }
+
+  const lines: NavLine[] = [];
+  const layout = buildHookCardLayout(
+    snapshot,
+    lookupKeyHeld,
+    viewportWidth,
+    viewportHeight,
+  );
+
+  const hookRows = layout.updateInput.rows ?? [];
+  if (layout.hookSessionActive && hookRows.length > 0) {
+    const rectNorm = snapshot.config.cardRectNorm;
+    const baseRect = layout.updateInput.alignedRect ?? {
+      x: Math.round(rectNorm.x * viewportWidth),
+      y: Math.round(rectNorm.y * viewportHeight),
+      width: Math.max(200, Math.round(rectNorm.width * viewportWidth)),
+      height: Math.max(44, Math.round(rectNorm.height * viewportHeight)),
+    };
+    const nonEmptyRows = hookRows.filter((r) => r.trim().length > 0);
+    const rowHeight = Math.max(
+      24,
+      Math.round(baseRect.height / Math.max(1, nonEmptyRows.length)),
+    );
+    let cumulativeOffset = 0;
+    nonEmptyRows.forEach((rowText, idx) => {
+      const id = `hook-row-${idx}`;
+      hookLineBaseOffsets[id] = cumulativeOffset;
+      cumulativeOffset += Array.from(rowText).length;
+      lines.push({
+        id,
+        text: rowText,
+        rect: {
+          x: baseRect.x,
+          y: baseRect.y + idx * rowHeight,
+          width: baseRect.width,
+          height: rowHeight,
+        },
+        vertical: false,
+        source: "hook",
+      });
+    });
+  }
+
+  const includeOcr =
+    !layout.hookSessionActive || snapshot.ocrOtherText !== false;
+  const rawOcrLines = snapshot.ocrLines ?? [];
+  if (includeOcr && rawOcrLines.length > 0) {
+    let sourceW =
+      snapshot.ocrFrameWidth && snapshot.ocrFrameWidth > 0
+        ? snapshot.ocrFrameWidth
+        : viewportWidth;
+    let sourceH =
+      snapshot.ocrFrameHeight && snapshot.ocrFrameHeight > 0
+        ? snapshot.ocrFrameHeight
+        : viewportHeight;
+    for (const ocrLine of rawOcrLines) {
+      if (
+        ocrLine.width > 1 ||
+        ocrLine.height > 1 ||
+        ocrLine.x > 1 ||
+        ocrLine.y > 1
+      ) {
+        sourceW = Math.max(sourceW, ocrLine.x + ocrLine.width);
+        sourceH = Math.max(sourceH, ocrLine.y + ocrLine.height);
+      }
+    }
+    const vp = computeLetterboxViewport(
+      sourceW,
+      sourceH,
+      viewportWidth,
+      viewportHeight,
+    );
+    rawOcrLines.forEach((ocrLine, idx) => {
+      const text = ocrLine.text.trim();
+      if (!text) return;
+      const mapped = mapOcrLineToViewport(ocrLine, vp);
+      const isVertical =
+        mapped.height > mapped.width * 1.4 && Array.from(text).length >= 2;
+      lines.push({
+        id: `ocr-line-${idx}`,
+        text: ocrLine.text,
+        rect: {
+          x: mapped.x,
+          y: mapped.y,
+          width: Math.max(16, mapped.width),
+          height: Math.max(16, mapped.height),
+        },
+        vertical: isVertical,
+        source: "ocr",
+        boxIndex: idx,
+      });
+    });
+  }
+
+  if (lines.length === 0 && snapshot.currentText.trim().length > 0) {
+    const rectNorm = snapshot.config.cardRectNorm;
+    const text = snapshot.currentText.trim();
+    hookLineBaseOffsets["fallback-line-0"] = 0;
+    lines.push({
+      id: "fallback-line-0",
+      text,
+      rect: {
+        x: Math.round(rectNorm.x * viewportWidth),
+        y: Math.round(rectNorm.y * viewportHeight),
+        width: Math.max(200, Math.round(rectNorm.width * viewportWidth)),
+        height: Math.max(44, Math.round(rectNorm.height * viewportHeight)),
+      },
+      vertical: false,
+      source: layout.hookSessionActive ? "hook" : "ocr",
+    });
+  }
+
+  return { lines, hookLineBaseOffsets };
+}
+
 export function OverlayWindowApp({
   services,
   workUid = null,
@@ -507,6 +702,32 @@ export function OverlayWindowApp({
     cardOutsideGameBounds: false,
   });
 
+  // Phase O6 controller, radial menu, Read-Along, and Recent Text state
+  const [radialMenuOpen, setRadialMenuOpen] = useState(false);
+  const [radialInitialView, setRadialInitialView] =
+    useState<RadialMenuViewMode>("wheel");
+  const [hookThreads, setHookThreads] = useState<HookThreadOption[]>([]);
+  const [autoOcrEnabled, setAutoOcrEnabled] = useState(false);
+  const [previewCardRectNorm, setPreviewCardRectNorm] =
+    useState<NormalizedRect | null>(null);
+  const [recentTextOpen, setRecentTextOpen] = useState(false);
+  const [recentTextItems, setRecentTextItems] = useState<RecentTextItem[]>([]);
+  const [recentTextIndex, setRecentTextIndex] = useState(0);
+  const [readAlongNav, setReadAlongNav] = useState<WordNavDocument | null>(
+    null,
+  );
+  const [readAlongState, setReadAlongState] = useState<WordNavState | null>(
+    null,
+  );
+  const [readAlongFocusZone, setReadAlongFocusZone] =
+    useState<FullScreenFocusZone>("text");
+  const [readAlongCheatSheetOpen, setReadAlongCheatSheetOpen] = useState(false);
+  const [readAlongMatchedLength, setReadAlongMatchedLength] = useState<
+    number | null
+  >(null);
+  const [detectedGamepadFamily, setDetectedGamepadFamily] =
+    useState<GamepadFamily>("xbox");
+
   const overlayRef = useRef<OverlayStateSnapshot | null>(null);
   overlayRef.current = overlay;
   const popupStackRef = useRef<OverlayPopupEntry[]>([]);
@@ -515,6 +736,29 @@ export function OverlayWindowApp({
   servicesRef.current = services;
   const lookupKeyHeldRef = useRef<boolean>(false);
   lookupKeyHeldRef.current = inputSnap.lookupKeyHeld;
+
+  const radialMenuRef = useRef<RadialMenuHandle | null>(null);
+  const popupRef = useRef<DictionaryPopupHandle | null>(null);
+  const radialMenuOpenRef = useRef(false);
+  radialMenuOpenRef.current = radialMenuOpen;
+  const recentTextOpenRef = useRef(false);
+  recentTextOpenRef.current = recentTextOpen;
+  const recentTextItemsRef = useRef<RecentTextItem[]>([]);
+  recentTextItemsRef.current = recentTextItems;
+  const recentTextIndexRef = useRef(0);
+  recentTextIndexRef.current = recentTextIndex;
+  const readAlongNavRef = useRef<WordNavDocument | null>(null);
+  readAlongNavRef.current = readAlongNav;
+  const readAlongStateRef = useRef<WordNavState | null>(null);
+  readAlongStateRef.current = readAlongState;
+  const readAlongFocusZoneRef = useRef<FullScreenFocusZone>("text");
+  readAlongFocusZoneRef.current = readAlongFocusZone;
+  const readAlongCheatSheetOpenRef = useRef(false);
+  readAlongCheatSheetOpenRef.current = readAlongCheatSheetOpen;
+  const autoOcrEnabledRef = useRef(false);
+  autoOcrEnabledRef.current = autoOcrEnabled;
+  const hookLineBaseOffsetsRef = useRef<Record<string, number>>({});
+  const activeCaptureSourceIdRef = useRef<string | null>(null);
 
   const rootRef = useRef<HTMLElement | null>(null);
   const ocrStageRef = useRef<HTMLDivElement | null>(null);
@@ -603,12 +847,19 @@ export function OverlayWindowApp({
     const cardOutside =
       hookCardLayerRef.current?.isOutsideGameBounds() ?? false;
     const popupOpen = popupStackRef.current.length > 0;
+    const interactiveModeOpen =
+      radialMenuOpenRef.current ||
+      readAlongNavRef.current !== null ||
+      recentTextOpenRef.current;
     const effectiveClickThrough = resolveEffectiveClickThrough(snap.config);
-    const allowClickThrough = resolveOverlayAllowClickThrough(snap.config, {
-      popupOpen,
-      cardOutsideGameBounds: cardOutside,
-    });
+    const allowClickThrough = interactiveModeOpen
+      ? false
+      : resolveOverlayAllowClickThrough(snap.config, {
+          popupOpen,
+          cardOutsideGameBounds: cardOutside,
+        });
     const restrictToOutsideCard =
+      !interactiveModeOpen &&
       cardOutside &&
       effectiveClickThrough &&
       !popupOpen &&
@@ -624,7 +875,12 @@ export function OverlayWindowApp({
         const isOutsideTarget =
           (hookStage !== null && hookStage.contains(node)) ||
           hitName === "pause-pill" ||
-          hitName === "popup";
+          hitName === "popup" ||
+          hitName === "radial-menu" ||
+          hitName === "read-along-bar" ||
+          hitName === "read-along-cheatsheet" ||
+          hitName === "fullscreen-lookup" ||
+          hitName === "recent-text";
         if (!isOutsideTarget) continue;
       }
       const rect = collectElementPixelRect(node);
@@ -829,13 +1085,25 @@ export function OverlayWindowApp({
   // Synchronize HookCardLayer -> OcrTextLayer -> VocabMarksLayer on overlay state updates.
   useEffect(() => {
     if (!overlay) return;
-    controllerRef.current?.configure(overlay.config, overlay.platform);
+    const effectiveOverlay: OverlayStateSnapshot = previewCardRectNorm
+      ? {
+          ...overlay,
+          config: {
+            ...overlay.config,
+            cardRectNorm: previewCardRectNorm,
+          },
+        }
+      : overlay;
+    controllerRef.current?.configure(
+      effectiveOverlay.config,
+      effectiveOverlay.platform,
+    );
 
     const { width: vpW, height: vpH } = resolveOverlayViewportSize(
       rootRef.current,
     );
     const layout = buildHookCardLayout(
-      overlay,
+      effectiveOverlay,
       lookupKeyHeldRef.current,
       vpW,
       vpH,
@@ -847,18 +1115,18 @@ export function OverlayWindowApp({
     controllerRef.current?.setCardOutsideGameBounds(outsideGame);
 
     ocrLayerRef.current?.update({
-      snapshot: overlay,
+      snapshot: effectiveOverlay,
       viewportWidth: vpW,
       viewportHeight: vpH,
       hookSessionActive: layout.hookSessionActive,
-      ocrOtherText: overlay.ocrOtherText ?? true,
+      ocrOtherText: effectiveOverlay.ocrOtherText ?? true,
       hookText: layout.dialogueText,
       hookCardVisible: hookCardLayerRef.current?.isVisible() ?? false,
       hookCardRect: hookCardLayerRef.current?.getCardPixelRect() ?? null,
     });
 
     refreshVocabMarks();
-  }, [overlay, refreshVocabMarks]);
+  }, [overlay, previewCardRectNorm, refreshVocabMarks]);
 
   useEffect(() => {
     hookCardLayerRef.current?.setLookupKeyHeld(inputSnap.lookupKeyHeld);
@@ -894,86 +1162,106 @@ export function OverlayWindowApp({
   }, []);
 
   const lookupKey: LookupKey = overlay?.config.lookupKey ?? "shift";
+  const gameModeStyle: GameModeStyle =
+    overlay?.config.gameModeStyle ?? "popup";
+  const effectiveGamepadFamily: GamepadFamily =
+    overlay?.config.gamepad?.familyOverride ?? detectedGamepadFamily;
+  const radialConfig = useMemo(
+    () => normalizeRadialMenuConfig(overlay?.config.radialMenu),
+    [overlay?.config.radialMenu],
+  );
 
+  // Load initial gamepad family status and Auto OCR status on mount.
   useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (matchesLookupModifierKey(event.key, lookupKey)) {
-        controller.setLookupKeyHeld(true);
-      }
-      if (
-        isEditableTarget(event.target) ||
-        isEditableTarget(document.activeElement)
-      ) {
-        return;
-      }
-      if (
-        event.shiftKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "m"
-      ) {
-        event.preventDefault();
-        void services.minePlayLine({}).catch(() => {});
-      }
-    };
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (matchesLookupModifierKey(event.key, lookupKey)) {
-        controller.setLookupKeyHeld(false);
-      }
-    };
-    const onBlur = () => controller.setLookupKeyHeld(false);
-
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
-    window.addEventListener("blur", onBlur);
+    let active = true;
+    if (typeof services.getPlayGamepadStatus === "function") {
+      void services
+        .getPlayGamepadStatus()
+        .then((status) => {
+          if (active && status?.activeFamily) {
+            setDetectedGamepadFamily(status.activeFamily);
+          }
+        })
+        .catch(() => {});
+    }
+    if (typeof services.getPlayOcrOverview === "function") {
+      void services
+        .getPlayOcrOverview()
+        .then((overview) => {
+          if (active && overview?.autoStatus) {
+            setAutoOcrEnabled(overview.autoStatus.enabled);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
+      active = false;
     };
-  }, [lookupKey, services]);
+  }, [services]);
 
-  // Native OS pointer feed: hit-test HookCardLayer first (z-index: 25) before OcrTextLayer (z-index: 10).
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller || !services.subscribePlayOverlayPointer) return;
-    return services.subscribePlayOverlayPointer((ev) => {
-      const el =
-        typeof document.elementFromPoint === "function"
-          ? document.elementFromPoint(ev.x, ev.y)
-          : null;
-      const overPopup = Boolean(el?.closest("[data-overlay-popup='true']"));
-
-      if (!overPopup) {
-        const hookHit =
-          hookCardLayerRef.current?.hitTestPoint(ev.x, ev.y) ?? null;
-        if (hookHit) {
-          ocrLayerRef.current?.setSyntheticPointerHover(null);
-          controller.handlePointerFeed(ev, hookHit.targetId, overPopup);
-          return;
-        }
-
-        const ocrHit = ocrLayerRef.current?.hitTestPoint(ev.x, ev.y) ?? null;
-        if (ocrHit) {
-          ocrLayerRef.current?.setSyntheticPointerHover(
-            ocrHit.boxIndex,
-            ocrHit.charOffset,
-          );
-          controller.handlePointerFeed(ev, ocrHit.targetId, overPopup);
-          return;
+  const resolveCaptureSourceId = useCallback(async (): Promise<
+    string | null
+  > => {
+    if (activeCaptureSourceIdRef.current) {
+      return activeCaptureSourceIdRef.current;
+    }
+    try {
+      if (typeof servicesRef.current.getPlaySessionSnapshot === "function") {
+        const snap = await servicesRef.current.getPlaySessionSnapshot();
+        if (snap?.captureSourceId) {
+          activeCaptureSourceIdRef.current = snap.captureSourceId;
+          return snap.captureSourceId;
         }
       }
+    } catch {
+      // Fall through to capture sources list
+    }
+    try {
+      if (typeof servicesRef.current.listPlayCaptureSources === "function") {
+        const sources = await servicesRef.current.listPlayCaptureSources();
+        if (sources.length > 0) {
+          activeCaptureSourceIdRef.current = sources[0].id;
+          return sources[0].id;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }, []);
 
-      ocrLayerRef.current?.setSyntheticPointerHover(null);
-      const targetEl = el?.closest("[data-overlay-target-id]");
-      const targetId = targetEl?.getAttribute("data-overlay-target-id") ?? null;
-      controller.handlePointerFeed(ev, targetId, overPopup);
-    });
-  }, [services]);
+  const triggerOcrScan = useCallback(async () => {
+    const sourceId = await resolveCaptureSourceId();
+    if (!sourceId || typeof servicesRef.current.scanPlayOcr !== "function") {
+      return;
+    }
+    try {
+      await servicesRef.current.scanPlayOcr(sourceId, true);
+    } catch {
+      // Ignore transient OCR scan failures
+    }
+  }, [resolveCaptureSourceId]);
+
+  const refreshHookThreads = useCallback(async () => {
+    if (typeof servicesRef.current.getPlaySessionSnapshot !== "function") {
+      return;
+    }
+    try {
+      const snap = await servicesRef.current.getPlaySessionSnapshot();
+      if (snap.captureSourceId) {
+        activeCaptureSourceIdRef.current = snap.captureSourceId;
+      }
+      const mapped: HookThreadOption[] = snap.threads.map((t) => ({
+        id: t.key,
+        label: t.name || t.key,
+        sample: t.latestText || undefined,
+        active: t.key === snap.selectedThreadKey,
+      }));
+      setHookThreads(mapped);
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   const clearPopupSideEffects = useCallback(() => {
     lookupSeqRef.current += 1;
@@ -1085,6 +1373,601 @@ export function OverlayWindowApp({
     [services],
   );
 
+  const applyReadAlongHighlight = useCallback(
+    (
+      nav: WordNavDocument,
+      state: WordNavState,
+      matchedLengthOverride?: number | null,
+    ) => {
+      const target = buildLookupQueryFromCursor(nav, state);
+      if (!target) {
+        ocrLayerRef.current?.clearMatch();
+        hookCardLayerRef.current?.clearMatch();
+        return;
+      }
+      const len = Math.max(1, matchedLengthOverride ?? target.matchedLength);
+      if (target.source === "ocr" && target.boxIndex !== undefined) {
+        hookCardLayerRef.current?.clearMatch();
+        ocrLayerRef.current?.applyMatch(target.boxIndex, target.charOffset, len);
+      } else if (target.source === "hook") {
+        ocrLayerRef.current?.clearMatch();
+        const lineId = nav.lines[target.lineIndex]?.id ?? "";
+        const baseOffset = hookLineBaseOffsetsRef.current[lineId] ?? 0;
+        hookCardLayerRef.current?.applyMatch(
+          baseOffset + target.charOffset,
+          len,
+        );
+      }
+    },
+    [],
+  );
+
+  const openReadAlongLookup = useCallback(
+    (nav: WordNavDocument, state: WordNavState, focusPopup: boolean) => {
+      const target = buildLookupQueryFromCursor(nav, state);
+      if (!target) return;
+      setReadAlongMatchedLength(null);
+      applyReadAlongHighlight(nav, state);
+      if (focusPopup) {
+        setReadAlongFocusZone("popup");
+      }
+      const activeUnit = getActiveUnit(nav, state);
+      const activeLine = nav.lines[state.lineIndex];
+      const { width: vpW, height: vpH } = resolveOverlayViewportSize(
+        rootRef.current,
+      );
+      const anchorRect: OverlayPixelRect = activeUnit?.rect ??
+        activeLine?.rect ?? {
+          x: Math.round(vpW * 0.25),
+          y: Math.round(vpH * 0.5),
+          width: 32,
+          height: 28,
+        };
+      void handleRootLookup(target.query, target.sentence, anchorRect, false);
+    },
+    [applyReadAlongHighlight, handleRootLookup],
+  );
+
+  const enterReadAlong = useCallback(
+    (customText?: string | null) => {
+      const snap = overlayRef.current;
+      if (!snap) return;
+      const { width: vpW, height: vpH } = resolveOverlayViewportSize(
+        rootRef.current,
+      );
+      const { lines, hookLineBaseOffsets } = buildReadAlongLines(
+        snap,
+        lookupKeyHeldRef.current,
+        vpW,
+        vpH,
+        customText,
+      );
+      if (lines.length === 0) return;
+
+      hookLineBaseOffsetsRef.current = hookLineBaseOffsets;
+      const nav = createWordNav(lines);
+      const initial = createInitialWordNavState(nav, "word");
+      setRadialMenuOpen(false);
+      setRecentTextOpen(false);
+      setReadAlongCheatSheetOpen(false);
+      setReadAlongMatchedLength(null);
+      setReadAlongFocusZone("text");
+      setReadAlongNav(nav);
+      setReadAlongState(initial);
+      applyReadAlongHighlight(nav, initial);
+    },
+    [applyReadAlongHighlight],
+  );
+
+  const exitReadAlong = useCallback(() => {
+    setReadAlongNav(null);
+    setReadAlongState(null);
+    setReadAlongFocusZone("text");
+    setReadAlongCheatSheetOpen(false);
+    setReadAlongMatchedLength(null);
+    handleCloseAllPopups();
+  }, [handleCloseAllPopups]);
+
+  const openRecentTextPanel = useCallback(async () => {
+    setRadialMenuOpen(false);
+    const collected: RecentTextItem[] = [];
+    const seen = new Set<string>();
+    const pushItem = (id: string, text: string, timestampMs: number) => {
+      const cleaned = text.trim();
+      if (!cleaned || seen.has(cleaned)) return;
+      seen.add(cleaned);
+      collected.push({ id, text: cleaned, timestampMs });
+    };
+
+    try {
+      if (typeof servicesRef.current.listPlayLineSnapshots === "function") {
+        const snapshots = await servicesRef.current.listPlayLineSnapshots(20);
+        for (const s of snapshots) {
+          pushItem(s.lineId, s.text, s.timestampMs);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
+    try {
+      if (typeof servicesRef.current.getPlaySessionSnapshot === "function") {
+        const snap = await servicesRef.current.getPlaySessionSnapshot();
+        for (let i = snap.recentLines.length - 1; i >= 0; i -= 1) {
+          const line = snap.recentLines[i];
+          pushItem(line.lineId, line.text, line.timestampMs);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
+    if (overlayRef.current?.currentText) {
+      pushItem(
+        overlayRef.current.currentLineId ?? "current-line",
+        overlayRef.current.currentText,
+        Date.now(),
+      );
+    }
+
+    setRecentTextItems(collected.slice(0, 20));
+    setRecentTextIndex(0);
+    setRecentTextOpen(true);
+  }, []);
+
+  const executeRadialAction = useCallback(
+    (slotId: RadialSlotId) => {
+      switch (slotId) {
+        case "scan":
+          setRadialMenuOpen(false);
+          void triggerOcrScan();
+          break;
+        case "read_along":
+          setRadialMenuOpen(false);
+          enterReadAlong();
+          break;
+        case "auto_ocr": {
+          setRadialMenuOpen(false);
+          const nextEnabled = !autoOcrEnabledRef.current;
+          void resolveCaptureSourceId().then((sourceId) => {
+            if (typeof servicesRef.current.setPlayAutoOcr !== "function") {
+              return;
+            }
+            void servicesRef.current
+              .setPlayAutoOcr(nextEnabled, sourceId)
+              .then((status) => {
+                setAutoOcrEnabled(status.enabled);
+              })
+              .catch(() => {});
+          });
+          break;
+        }
+        case "text_hooker":
+          void refreshHookThreads();
+          if (!radialMenuOpenRef.current) {
+            setRadialInitialView("text_hooker");
+            setRadialMenuOpen(true);
+          } else {
+            radialMenuRef.current?.openTextHookerSubmenu();
+          }
+          break;
+        case "recent_text":
+          void openRecentTextPanel();
+          break;
+        case "mine_latest":
+          setRadialMenuOpen(false);
+          void servicesRef.current.minePlayLine({}).catch(() => {});
+          break;
+        case "pause_game": {
+          setRadialMenuOpen(false);
+          const nextPaused = !overlayRef.current?.lookupPaused;
+          void servicesRef.current
+            .setPlayLookupPause(nextPaused)
+            .then(setOverlay)
+            .catch(() => {});
+          break;
+        }
+        case "show_kyaru":
+          setRadialMenuOpen(false);
+          void servicesRef.current.showKyaruMainWindow?.().catch(() => {});
+          break;
+        case "settings":
+          setRadialMenuOpen(false);
+          void servicesRef.current.showKyaruMainWindow?.().catch(() => {});
+          void servicesRef.current
+            .openPlayTexthookerSettings?.(
+              overlayRef.current?.activeAppKey ?? null,
+            )
+            ?.catch(() => {});
+          break;
+      }
+    },
+    [
+      enterReadAlong,
+      openRecentTextPanel,
+      refreshHookThreads,
+      resolveCaptureSourceId,
+      triggerOcrScan,
+    ],
+  );
+
+  const executeRadialActionRef = useRef(executeRadialAction);
+  executeRadialActionRef.current = executeRadialAction;
+
+  const toggleRadialMenu = useCallback(() => {
+    if (!overlayRef.current?.visible) return;
+    if (radialMenuOpenRef.current) {
+      setRadialMenuOpen(false);
+      setPreviewCardRectNorm(null);
+      return;
+    }
+    setRecentTextOpen(false);
+    setRadialInitialView("wheel");
+    setRadialMenuOpen(true);
+    void refreshHookThreads();
+  }, [refreshHookThreads]);
+
+  const toggleRadialMenuRef = useRef(toggleRadialMenu);
+  toggleRadialMenuRef.current = toggleRadialMenu;
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (matchesLookupModifierKey(event.key, lookupKey)) {
+        controller.setLookupKeyHeld(true);
+      }
+      if (
+        isEditableTarget(event.target) ||
+        isEditableTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      const fallbackCombo = normalizeShortcutCombo(
+        overlayRef.current?.config.gamepad?.keyboardFallback ?? "Shift+F9",
+      );
+      const pressedCombo = formatKeyboardEventCombo({
+        key: event.key,
+        code: event.code,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        metaKey: event.metaKey,
+      });
+
+      if (fallbackCombo && pressedCombo === fallbackCombo) {
+        event.preventDefault();
+        toggleRadialMenuRef.current();
+        return;
+      }
+
+      if (
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "m"
+      ) {
+        event.preventDefault();
+        void services.minePlayLine({}).catch(() => {});
+        return;
+      }
+
+      // Check custom shared radial keyboard shortcuts when radial menu is closed
+      if (!radialMenuOpenRef.current && overlayRef.current?.visible) {
+        const currentRadial = normalizeRadialMenuConfig(
+          overlayRef.current.config.radialMenu ?? DEFAULT_RADIAL_MENU_CONFIG,
+        );
+        const matchedSlot = matchRadialShortcut(
+          {
+            key: event.key,
+            code: event.code,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+          },
+          currentRadial,
+        );
+        if (matchedSlot) {
+          event.preventDefault();
+          executeRadialActionRef.current(matchedSlot);
+        }
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (matchesLookupModifierKey(event.key, lookupKey)) {
+        controller.setLookupKeyHeld(false);
+      }
+    };
+    const onBlur = () => controller.setLookupKeyHeld(false);
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [lookupKey, services]);
+
+  // Native background gamepad event feed (Phase O6)
+  useEffect(() => {
+    if (!services.subscribePlayGamepad) return;
+    return services.subscribePlayGamepad((ev: PlayGamepadEvent) => {
+      if (ev.family) {
+        setDetectedGamepadFamily(ev.family);
+      }
+
+      if (ev.kind === "lookup_hold_change") {
+        controllerRef.current?.setLookupKeyHeld(Boolean(ev.lookupHeld));
+        return;
+      }
+
+      if (ev.kind === "chord_triggered") {
+        toggleRadialMenuRef.current();
+        return;
+      }
+
+      if (ev.kind === "scan_after_press") {
+        const snap = overlayRef.current;
+        if (
+          snap?.visible &&
+          !isHookSessionActive(snap) &&
+          !radialMenuOpenRef.current &&
+          readAlongNavRef.current === null &&
+          !recentTextOpenRef.current
+        ) {
+          void triggerOcrScan();
+        }
+        return;
+      }
+
+      // Route to Radial Menu (including Text Hooker & Move/Resize submenu)
+      if (radialMenuOpenRef.current) {
+        radialMenuRef.current?.handleGamepadEvent({
+          kind: ev.kind,
+          button: ev.button ?? undefined,
+          pressedButtons: ev.pressedButtons,
+          leftStick: ev.leftStick,
+          rightStick: ev.rightStick,
+        });
+        return;
+      }
+
+      // Route to Recent Text history selector
+      if (recentTextOpenRef.current) {
+        if (ev.kind !== "button_down" || !ev.button) return;
+        const items = recentTextItemsRef.current;
+        switch (ev.button) {
+          case "dpad_up":
+            if (items.length > 0) {
+              setRecentTextIndex(
+                (prev) => (prev - 1 + items.length) % items.length,
+              );
+            }
+            break;
+          case "dpad_down":
+            if (items.length > 0) {
+              setRecentTextIndex((prev) => (prev + 1) % items.length);
+            }
+            break;
+          case "a": {
+            const chosen = items[recentTextIndexRef.current];
+            setRecentTextOpen(false);
+            if (chosen) {
+              enterReadAlong(chosen.text);
+            }
+            break;
+          }
+          case "b":
+            setRecentTextOpen(false);
+            break;
+        }
+        return;
+      }
+
+      // Route to Read-Along state machine (Popup & Full-Screen Game Mode)
+      const nav = readAlongNavRef.current;
+      const navState = readAlongStateRef.current;
+      if (nav && navState) {
+        const deadzone = overlayRef.current?.config.gamepad?.deadzone ?? 0.22;
+        const style: GameModeStyle =
+          overlayRef.current?.config.gameModeStyle ?? "popup";
+
+        if (ev.kind === "stick_move") {
+          if (Math.abs(ev.rightStick.y) >= deadzone) {
+            popupRef.current?.scrollBody(ev.rightStick.y * 28);
+          }
+          if (
+            readAlongFocusZoneRef.current === "text" &&
+            Math.hypot(ev.leftStick.x, ev.leftStick.y) >= deadzone
+          ) {
+            const vp = resolveOverlayViewportSize(rootRef.current);
+            const next = moveFreeCursor(
+              nav,
+              navState,
+              ev.leftStick.x * 24,
+              ev.leftStick.y * 24,
+              vp,
+            );
+            setReadAlongState(next);
+            setReadAlongMatchedLength(null);
+            applyReadAlongHighlight(nav, next);
+            if (style === "popup" && popupStackRef.current.length > 0) {
+              openReadAlongLookup(nav, next, false);
+            }
+          }
+          return;
+        }
+
+        if (ev.kind !== "button_down" || !ev.button) return;
+
+        switch (ev.button) {
+          case "view":
+            setReadAlongCheatSheetOpen((prev) => !prev);
+            return;
+          case "x":
+            void popupRef.current?.playActiveAudio();
+            return;
+          case "lb":
+            popupRef.current?.switchEntry(-1);
+            return;
+          case "rb":
+            popupRef.current?.switchEntry(1);
+            return;
+        }
+
+        if (readAlongFocusZoneRef.current === "popup") {
+          switch (ev.button) {
+            case "dpad_left":
+            case "dpad_up":
+              popupRef.current?.stepAction(-1);
+              return;
+            case "dpad_right":
+            case "dpad_down":
+              popupRef.current?.stepAction(1);
+              return;
+            case "a":
+              void popupRef.current?.activateFocusedAction();
+              return;
+            case "b":
+              if (readAlongCheatSheetOpenRef.current) {
+                setReadAlongCheatSheetOpen(false);
+                return;
+              }
+              if (style === "popup" && popupStackRef.current.length > 1) {
+                handlePopTopPopup();
+                return;
+              }
+              setReadAlongFocusZone("text");
+              if (style === "popup") {
+                handleCloseAllPopups();
+                applyReadAlongHighlight(nav, navState);
+              }
+              return;
+          }
+          return;
+        }
+
+        // Focus is in "text" stepping zone
+        const dirMap: Partial<Record<string, NavDirection>> = {
+          dpad_left: "left",
+          dpad_right: "right",
+          dpad_up: "up",
+          dpad_down: "down",
+        };
+        const dir = dirMap[ev.button];
+        if (dir) {
+          const next = stepDirection(nav, navState, dir);
+          setReadAlongState(next);
+          setReadAlongMatchedLength(null);
+          applyReadAlongHighlight(nav, next);
+          if (style === "popup" && popupStackRef.current.length > 0) {
+            openReadAlongLookup(nav, next, false);
+          }
+          return;
+        }
+
+        if (ev.button === "y") {
+          const next = toggleStepMode(nav, navState);
+          setReadAlongState(next);
+          setReadAlongMatchedLength(null);
+          applyReadAlongHighlight(nav, next);
+          if (style === "popup" && popupStackRef.current.length > 0) {
+            openReadAlongLookup(nav, next, false);
+          }
+          return;
+        }
+
+        if (ev.button === "a") {
+          if (style === "fullscreen") {
+            setReadAlongFocusZone("popup");
+          } else {
+            openReadAlongLookup(nav, navState, true);
+          }
+          return;
+        }
+
+        if (ev.button === "b") {
+          if (readAlongCheatSheetOpenRef.current) {
+            setReadAlongCheatSheetOpen(false);
+          } else {
+            exitReadAlong();
+          }
+        }
+        return;
+      }
+
+      // Idle: allow custom shared gamepad shortcuts configured in radialMenu.shortcuts
+      if (
+        ev.kind === "button_down" &&
+        overlayRef.current?.visible &&
+        ev.pressedButtons.length > 0
+      ) {
+        const currentRadial = normalizeRadialMenuConfig(
+          overlayRef.current.config.radialMenu ?? DEFAULT_RADIAL_MENU_CONFIG,
+        );
+        const matchedSlot = matchRadialShortcut(
+          { buttons: ev.pressedButtons },
+          currentRadial,
+        );
+        if (matchedSlot) {
+          executeRadialActionRef.current(matchedSlot);
+        }
+      }
+    });
+  }, [
+    applyReadAlongHighlight,
+    enterReadAlong,
+    exitReadAlong,
+    handleCloseAllPopups,
+    handlePopTopPopup,
+    openReadAlongLookup,
+    services,
+    triggerOcrScan,
+  ]);
+
+  // Native OS pointer feed: hit-test HookCardLayer first (z-index: 25) before OcrTextLayer (z-index: 10).
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller || !services.subscribePlayOverlayPointer) return;
+    return services.subscribePlayOverlayPointer((ev) => {
+      const el =
+        typeof document.elementFromPoint === "function"
+          ? document.elementFromPoint(ev.x, ev.y)
+          : null;
+      const overPopup = Boolean(el?.closest("[data-overlay-popup='true']"));
+
+      if (!overPopup) {
+        const hookHit =
+          hookCardLayerRef.current?.hitTestPoint(ev.x, ev.y) ?? null;
+        if (hookHit) {
+          ocrLayerRef.current?.setSyntheticPointerHover(null);
+          controller.handlePointerFeed(ev, hookHit.targetId, overPopup);
+          return;
+        }
+
+        const ocrHit = ocrLayerRef.current?.hitTestPoint(ev.x, ev.y) ?? null;
+        if (ocrHit) {
+          ocrLayerRef.current?.setSyntheticPointerHover(
+            ocrHit.boxIndex,
+            ocrHit.charOffset,
+          );
+          controller.handlePointerFeed(ev, ocrHit.targetId, overPopup);
+          return;
+        }
+      }
+
+      ocrLayerRef.current?.setSyntheticPointerHover(null);
+      const targetEl = el?.closest("[data-overlay-target-id]");
+      const targetId = targetEl?.getAttribute("data-overlay-target-id") ?? null;
+      controller.handlePointerFeed(ev, targetId, overPopup);
+    });
+  }, [services]);
   const handleHookHitLookup = useCallback(
     async (hit: HookCardHitTestResult, byHover = false) => {
       const cleaned = hit.query.trim();
@@ -1248,6 +2131,83 @@ export function OverlayWindowApp({
     }
   }, [services]);
 
+  const handlePopupLookupResolved = useCallback(
+    (response: DictionaryLookupResponse) => {
+      if (readAlongNavRef.current && readAlongStateRef.current) {
+        const len =
+          response.matchedLength > 0 ? response.matchedLength : null;
+        setReadAlongMatchedLength(len);
+        applyReadAlongHighlight(
+          readAlongNavRef.current,
+          readAlongStateRef.current,
+          len,
+        );
+      }
+    },
+    [applyReadAlongHighlight],
+  );
+
+  const handleSelectHookThread = useCallback(
+    (threadId: string) => {
+      if (typeof services.selectPlayHookThread !== "function") return;
+      void services
+        .selectPlayHookThread(threadId)
+        .then((snap) => {
+          setHookThreads(
+            snap.threads.map((t) => ({
+              id: t.key,
+              label: t.name || t.key,
+              sample: t.latestText || undefined,
+              active: t.key === snap.selectedThreadKey,
+            })),
+          );
+        })
+        .catch(() => {});
+    },
+    [services],
+  );
+
+  const handleChangeShowCard = useCallback(
+    (showCard: ShowCardMode) => {
+      void services
+        .updatePlayOverlayConfig({ showCard })
+        .then(setOverlay)
+        .catch(() => {});
+    },
+    [services],
+  );
+
+  const handleChangeCardLook = useCallback(
+    (cardLook: CardLook) => {
+      void services
+        .updatePlayOverlayConfig({ cardLook })
+        .then(setOverlay)
+        .catch(() => {});
+    },
+    [services],
+  );
+
+  const handleChangeAutoAlign = useCallback(
+    (autoAlign: boolean) => {
+      void services
+        .updatePlayOverlayConfig({ autoAlign })
+        .then(setOverlay)
+        .catch(() => {});
+    },
+    [services],
+  );
+
+  const handleCommitCardRectNorm = useCallback(
+    (cardRectNorm: NormalizedRect) => {
+      setPreviewCardRectNorm(null);
+      void services
+        .updatePlayOverlayConfig({ cardRectNorm })
+        .then(setOverlay)
+        .catch(() => {});
+    },
+    [services],
+  );
+
   const isVisible = Boolean(overlay && overlay.visible);
   const hasOpenPopups = popupStack.length > 0;
   const showCardMode = overlay?.config.showCard ?? "always";
@@ -1268,14 +2228,42 @@ export function OverlayWindowApp({
       (overlay?.ocrBlocks && overlay.ocrBlocks.length > 0) ||
       (overlay?.alignedSpans && overlay.alignedSpans.length > 0),
   );
+  const readAlongActive = Boolean(readAlongNav && readAlongState);
+  const showFullScreenLookup =
+    isVisible && readAlongActive && gameModeStyle === "fullscreen";
+  const showPopupLookup = isVisible && hasOpenPopups && !showFullScreenLookup;
   const hintVisible =
-    isVisible && overlay
+    isVisible && overlay && !radialMenuOpen && !readAlongActive && !recentTextOpen
       ? shouldShowHintBar(
           overlay.config,
           overlay.platform,
           Boolean(currentText || hasOcrContent),
         )
       : false;
+
+  const readAlongActiveUnit = useMemo(
+    () =>
+      readAlongNav && readAlongState
+        ? getActiveUnit(readAlongNav, readAlongState)
+        : null,
+    [readAlongNav, readAlongState],
+  );
+  const readAlongActiveLine =
+    readAlongNav && readAlongState
+      ? readAlongNav.lines[readAlongState.lineIndex] ?? null
+      : null;
+  const readAlongActiveLineUnits = useMemo(
+    () =>
+      readAlongNav && readAlongState
+        ? getLineUnits(readAlongNav, readAlongState.lineIndex, readAlongState.mode)
+        : [],
+    [readAlongNav, readAlongState],
+  );
+
+  const glyphs = useMemo(
+    () => getGamepadGlyphs(effectiveGamepadFamily),
+    [effectiveGamepadFamily],
+  );
 
   // Report active interactive hit regions to the native OS click-through mask
   // synchronously after DOM commit so every open popup rect is registered immediately.
@@ -1286,6 +2274,10 @@ export function OverlayWindowApp({
     popupStack,
     isCardVisible,
     hintVisible,
+    radialMenuOpen,
+    readAlongActive,
+    readAlongCheatSheetOpen,
+    recentTextOpen,
     inputSnap.lookupKeyHeld,
     inputSnap.cardOutsideGameBounds,
     syncHitRegions,
@@ -1296,6 +2288,9 @@ export function OverlayWindowApp({
   );
   const { width: viewportWidth, height: viewportHeight } =
     resolveOverlayViewportSize(rootRef.current);
+  const mainPointerAuto =
+    isVisible &&
+    (hasOpenPopups || radialMenuOpen || recentTextOpen || showFullScreenLookup);
 
   return (
     <main
@@ -1313,19 +2308,28 @@ export function OverlayWindowApp({
             : "false"
           : undefined
       }
+      data-read-along-active={
+        isVisible && readAlongActive ? "true" : undefined
+      }
       onClick={(e) => {
         if (popupStackRef.current.length === 0) return;
         const target = e.target as HTMLElement | null;
         if (target?.closest("[data-overlay-popup='true']")) return;
+        if (target?.closest("[data-overlay-hit='radial-menu']")) return;
+        if (target?.closest("[data-overlay-hit='read-along-bar']")) return;
+        if (target?.closest("[data-overlay-hit='recent-text']")) return;
         if (target?.closest("[data-overlay-target-id]")) {
           const outcome = controllerRef.current?.resolveClick("text");
           if (outcome !== "dismiss_popup") return;
         }
         e.stopPropagation();
+        if (readAlongActive) {
+          setReadAlongFocusZone("text");
+        }
         handleCloseAllPopups();
       }}
       className={`relative h-screen w-screen overflow-hidden bg-transparent select-none ${
-        isVisible && hasOpenPopups ? "pointer-events-auto" : "pointer-events-none"
+        mainPointerAuto ? "pointer-events-auto" : "pointer-events-none"
       }`}
     >
       {/* Imperative plain-DOM OCR stage (z-index: 10); kept stably mounted across all React re-renders */}
@@ -1350,6 +2354,45 @@ export function OverlayWindowApp({
         ref={vocabMarksStageRef}
         className="kyaru-vocab-marks-layer"
       />
+
+      {/* Phase O6 Read-Along active unit highlight & free-cursor dot in Pop-up Game Mode */}
+      {isVisible &&
+        readAlongActive &&
+        !showFullScreenLookup &&
+        readAlongActiveUnit && (
+          <div
+            data-testid="read-along-cursor-highlight"
+            className="kyaru-read-along-cursor"
+            style={
+              {
+                left: `${readAlongActiveUnit.rect.x}px`,
+                top: `${readAlongActiveUnit.rect.y}px`,
+                width: `${Math.max(12, readAlongActiveUnit.rect.width)}px`,
+                height: `${Math.max(16, readAlongActiveUnit.rect.height)}px`,
+                "--kyaru-highlight-color":
+                  overlay?.config.highlightColor ?? "#facc15",
+              } as CSSProperties
+            }
+          />
+        )}
+
+      {isVisible &&
+        readAlongActive &&
+        !showFullScreenLookup &&
+        readAlongState?.freeCursor && (
+          <div
+            data-testid="read-along-free-cursor"
+            className="kyaru-read-along-free-cursor"
+            style={
+              {
+                left: `${readAlongState.freeCursor.x}px`,
+                top: `${readAlongState.freeCursor.y}px`,
+                "--kyaru-highlight-color":
+                  overlay?.config.highlightColor ?? "#facc15",
+              } as CSSProperties
+            }
+          />
+        )}
 
       {isVisible && overlay?.lookupPaused && (
         <div className="pointer-events-auto absolute right-4 top-4 z-30 flex items-center gap-2">
@@ -1379,7 +2422,79 @@ export function OverlayWindowApp({
         </div>
       )}
 
-      {isVisible && hasOpenPopups && (
+      {/* Phase O6 Read-Along Floating Pill Bar (Pop-up Game Mode) */}
+      {isVisible &&
+        readAlongActive &&
+        !showFullScreenLookup &&
+        readAlongNav &&
+        readAlongState && (
+          <ReadAlongBar
+            visible
+            showReadAlongBar={overlay?.config.showReadAlongBar !== false}
+            gamepadFamily={effectiveGamepadFamily}
+            mode={readAlongState.mode}
+            lineIndex={Math.max(
+              0,
+              readAlongNav.readingOrder.indexOf(readAlongState.lineIndex),
+            )}
+            lineCount={readAlongNav.lines.length}
+            unitIndex={readAlongActiveUnit?.unitIndex ?? 0}
+            unitCount={readAlongActiveLineUnits.length}
+            vertical={Boolean(readAlongActiveLine?.vertical)}
+            popupFocused={readAlongFocusZone === "popup"}
+            activeLineRect={readAlongActiveLine?.rect ?? null}
+            viewportHeight={viewportHeight}
+            cheatSheetOpen={readAlongCheatSheetOpen}
+            onToggleCheatSheet={() =>
+              setReadAlongCheatSheetOpen((prev) => !prev)
+            }
+            onToggleMode={() => {
+              const next = toggleStepMode(readAlongNav, readAlongState);
+              setReadAlongState(next);
+              applyReadAlongHighlight(readAlongNav, next);
+            }}
+            onExit={exitReadAlong}
+          />
+        )}
+
+      {/* Phase O6 Full-Screen Lookup View (Full-Screen Game Mode) */}
+      {showFullScreenLookup && readAlongNav && readAlongState && (
+        <FullScreenLookupView
+          services={services}
+          nav={readAlongNav}
+          navState={readAlongState}
+          gamepadFamily={effectiveGamepadFamily}
+          focusZone={readAlongFocusZone}
+          popupRef={popupRef}
+          workUid={effectiveWorkUid}
+          matchedLength={readAlongMatchedLength}
+          cheatSheetOpen={readAlongCheatSheetOpen}
+          onToggleCheatSheet={() => setReadAlongCheatSheetOpen((prev) => !prev)}
+          onSelectCursor={(lineIndex, charOffset) => {
+            const next: WordNavState = {
+              ...readAlongState,
+              lineIndex,
+              charOffset,
+              freeCursor: null,
+            };
+            setReadAlongState(next);
+            setReadAlongMatchedLength(null);
+            applyReadAlongHighlight(readAlongNav, next);
+          }}
+          onToggleMode={() => {
+            const next = toggleStepMode(readAlongNav, readAlongState);
+            setReadAlongState(next);
+            setReadAlongMatchedLength(null);
+            applyReadAlongHighlight(readAlongNav, next);
+          }}
+          onFocusZoneChange={setReadAlongFocusZone}
+          onLookupResolved={handlePopupLookupResolved}
+          onClose={exitReadAlong}
+        />
+      )}
+
+      {/* Phase O5 + O6 Anchored Hachidori Dictionary Popup Stack */}
+      {showPopupLookup && (
         <OverlayDictionaryStack
           services={services}
           entries={popupStack}
@@ -1392,12 +2507,119 @@ export function OverlayWindowApp({
           hoverDelayMs={overlay?.config.hoverDelayMs}
           viewportWidth={viewportWidth}
           viewportHeight={viewportHeight}
+          topPopupRef={popupRef}
+          controller={
+            readAlongActive
+              ? {
+                  active: readAlongFocusZone === "popup",
+                  gamepadFamily: effectiveGamepadFamily,
+                }
+              : undefined
+          }
           onPushChild={handlePushChildPopup}
           onFocusLevel={handleFocusPopupLevel}
-          onPopTop={handlePopTopPopup}
-          onCloseAll={handleCloseAllPopups}
+          onPopTop={() => {
+            if (readAlongActive && popupStackRef.current.length <= 1) {
+              setReadAlongFocusZone("text");
+            }
+            handlePopTopPopup();
+          }}
+          onCloseAll={() => {
+            if (readAlongActive) {
+              setReadAlongFocusZone("text");
+            }
+            handleCloseAllPopups();
+          }}
           onPointerOverPopupChange={handlePointerOverPopupChange}
           onLayoutChange={syncHitRegions}
+        />
+      )}
+
+      {/* Phase O6 Recent Text History Selector */}
+      {isVisible && recentTextOpen && (
+        <div
+          role="dialog"
+          aria-label="Recent Text History"
+          data-overlay-hit="recent-text"
+          onClick={(e) => e.stopPropagation()}
+          className="pointer-events-auto fixed left-1/2 top-1/2 z-45 w-[min(92vw,540px)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/15 bg-neutral-950/94 p-4 text-neutral-100 shadow-2xl backdrop-blur-md"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+              <History className="h-4 w-4 text-[var(--m3-primary,#facc15)]" />
+              <span>Recent Text</span>
+            </span>
+            <span className="text-[10px] text-neutral-300">
+              {glyphs.confirm} Read-Along · {glyphs.cancel} Close
+            </span>
+          </div>
+
+          {recentTextItems.length === 0 ? (
+            <p className="py-6 text-center text-xs text-neutral-400">
+              No recent hooked or OCR text lines yet.
+            </p>
+          ) : (
+            <ul className="max-h-72 space-y-1.5 overflow-y-auto">
+              {recentTextItems.map((item, idx) => {
+                const selected = idx === recentTextIndex;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      data-recent-selected={selected ? "true" : undefined}
+                      onClick={() => {
+                        setRecentTextOpen(false);
+                        enterReadAlong(item.text);
+                      }}
+                      className={`w-full rounded-xl border px-3 py-2 text-left text-sm transition cursor-pointer ${
+                        selected
+                          ? "border-[var(--m3-primary,#facc15)] bg-white/12 text-white"
+                          : "border-white/10 bg-white/5 text-neutral-200 hover:bg-white/10"
+                      }`}
+                      lang="ja"
+                    >
+                      {item.text}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Phase O6 Customizable 8-Slot Radial Menu & Steam Deck Text Hooker Submenu */}
+      {isVisible && (
+        <RadialMenu
+          ref={radialMenuRef}
+          open={radialMenuOpen}
+          config={radialConfig}
+          sourceMode={overlay?.textSourceMode ?? "ocr"}
+          family={effectiveGamepadFamily}
+          deadzone={overlay?.config.gamepad?.deadzone}
+          initialView={radialInitialView}
+          autoOcrEnabled={autoOcrEnabled}
+          lookupPaused={Boolean(overlay?.lookupPaused)}
+          readAlongActive={readAlongActive}
+          openTextHookerInline
+          onSelectAction={({ slotId }) => executeRadialAction(slotId)}
+          onClose={() => {
+            setRadialMenuOpen(false);
+            setPreviewCardRectNorm(null);
+          }}
+          hookThreads={hookThreads}
+          onSelectHookThread={handleSelectHookThread}
+          showCard={overlay?.config.showCard ?? "always"}
+          onChangeShowCard={handleChangeShowCard}
+          cardLook={overlay?.config.cardLook ?? "theme"}
+          onChangeCardLook={handleChangeCardLook}
+          autoAlign={overlay?.config.autoAlign ?? true}
+          onChangeAutoAlign={handleChangeAutoAlign}
+          cardRectNorm={previewCardRectNorm ?? overlay?.config.cardRectNorm}
+          onPreviewCardRectNorm={setPreviewCardRectNorm}
+          onCommitCardRectNorm={handleCommitCardRectNorm}
+          onCancelCardRectNorm={() => setPreviewCardRectNorm(null)}
+          onOpenTextHookerSubmenu={() => void refreshHookThreads()}
         />
       )}
     </main>

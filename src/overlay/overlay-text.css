@@ -312,3 +312,33 @@
   border-right-style: dotted;
 }
 
+/* Phase O6 Read-Along active unit outline & left-stick free cursor */
+.kyaru-read-along-cursor {
+  position: fixed;
+  pointer-events: none;
+  z-index: 32;
+  border-radius: 4px;
+  border: 2px solid var(--kyaru-highlight-color, #facc15);
+  background: color-mix(
+    in srgb,
+    var(--kyaru-highlight-color, #facc15) 22%,
+    transparent
+  );
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 12px color-mix(in srgb, var(--kyaru-highlight-color, #facc15) 45%, transparent);
+  transition: left 90ms ease-out, top 90ms ease-out, width 90ms ease-out, height 90ms ease-out;
+}
+
+.kyaru-read-along-free-cursor {
+  position: fixed;
+  pointer-events: none;
+  z-index: 33;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: var(--kyaru-highlight-color, #facc15);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.6);
+  transform: translate(-50%, -50%);
+}
+
+

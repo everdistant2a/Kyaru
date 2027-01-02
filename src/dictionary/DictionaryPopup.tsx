@@ -1,17 +1,21 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type Ref,
 } from "react";
 import {
   AlertCircle,
   BookOpen,
   Check,
   Copy,
+  ExternalLink,
   Loader2,
   Plus,
+  Volume2,
   X,
 } from "lucide-react";
 import type {
@@ -21,6 +25,10 @@ import type {
   DictionaryMineResult,
   LookupKey,
 } from "../services/types";
+import {
+  getGamepadGlyphs,
+  type GamepadFamily,
+} from "../overlay/gamepadGlyphs";
 import { useHachidoriRuntime } from "./embeddedRuntime";
 
 export interface DictionaryPopupAnchor {
@@ -87,7 +95,57 @@ export interface ExtractedJapaneseLookup {
   anchorRect: NestedLookupAnchorRect;
 }
 
+export type DictionaryPopupActionKind = "mine" | "anki" | "audio" | "copy";
+
+export interface DictionaryPopupActionEvent {
+  action: DictionaryPopupActionKind;
+  entryIndex: number;
+  entry: DictionaryEntry;
+  mined?: DictionaryMineResult;
+}
+
+export interface DictionaryPopupControllerProps {
+  /** Whether controller focus is currently inside the popup actions. */
+  active: boolean;
+  /** Active controller family for rendering matching button glyph badges. */
+  gamepadFamily?: GamepadFamily;
+  /** Optional controlled active dictionary entry index (LB/RB). */
+  activeEntryIndex?: number;
+  /** Optional controlled focused action index (0=Mine/Anki, 1=Audio, 2=Copy). */
+  selectedActionIndex?: number;
+  /** Called when active entry changes via LB/RB or click. */
+  onActiveEntryChange?: (index: number, count: number) => void;
+  /** Called when focused action index changes via D-pad. */
+  onSelectedActionChange?: (index: number) => void;
+  /** Called after a controller-triggered or button-triggered action finishes. */
+  onActionExecuted?: (event: DictionaryPopupActionEvent) => void;
+  /** Optional custom pronunciation audio playback handler. */
+  onPlayAudio?: (entry: DictionaryEntry, index: number) => void | Promise<void>;
+}
+
+export interface DictionaryPopupHandle {
+  /** Steps focus across available actions (Mine/Anki, Audio, Copy). */
+  stepAction: (delta: -1 | 1) => void;
+  /** Switches active dictionary entry (LB = -1, RB = +1). */
+  switchEntry: (delta: -1 | 1) => void;
+  /** Activates the currently focused action (`A` button — defaults to Mine for `A, A` quick mine). */
+  activateFocusedAction: () => Promise<void>;
+  /** Plays pronunciation audio immediately for the active entry (`X` button). */
+  playActiveAudio: () => Promise<void>;
+  /** Scrolls the popup definitions body by `deltaY` pixels (right stick). */
+  scrollBody: (deltaY: number) => void;
+  /** Returns current controller navigation snapshot. */
+  getControllerState: () => {
+    activeEntryIndex: number;
+    entryCount: number;
+    selectedActionIndex: number;
+    focusedAction: DictionaryPopupActionKind;
+    loading: boolean;
+  };
+}
+
 export interface DictionaryPopupProps {
+  ref?: Ref<DictionaryPopupHandle>;
   services: AppServices;
   context: DictionaryPopupContext;
   onClose: () => void;
@@ -111,6 +169,12 @@ export interface DictionaryPopupProps {
   nestedHoverDelayMs?: number;
   /** Optional callback invoked when a dictionary lookup completes. */
   onLookupResult?: (result: DictionaryLookupResponse) => void;
+  /** Optional max-height utility class override when `inline` is true. */
+  inlineMaxHeightClass?: string;
+  /** Optional controller navigation state & callbacks for Game Mode. */
+  controller?: DictionaryPopupControllerProps;
+  /** Optional callback fired once lookup resolves with matched entries. */
+  onLookupResolved?: (response: DictionaryLookupResponse) => void;
 }
 
 const JAPANESE_LOOKUP_CHAR_RE =
@@ -388,6 +452,8 @@ export function extractJapaneseLookupAtPoint(
   };
 }
 
+const POPUP_ACTION_COUNT = 3;
+
 function formatPitchBadge(positions: number[]): string {
   return positions.map((p) => `[${p}]`).join(" ");
 }
@@ -402,6 +468,7 @@ function entryGlossaryPlainText(entry: DictionaryEntry): string {
 }
 
 export function DictionaryPopup({
+  ref,
   services,
   context,
   onClose,
@@ -415,6 +482,9 @@ export function DictionaryPopup({
   nestedHoverLookup = false,
   nestedHoverDelayMs = 180,
   onLookupResult,
+  inlineMaxHeightClass,
+  controller,
+  onLookupResolved,
 }: DictionaryPopupProps) {
   const embedded = useHachidoriRuntime();
   const useEmbedded = Boolean(embedded?.isEmbeddedMode);
@@ -429,6 +499,9 @@ export function DictionaryPopup({
   const [minedMap, setMinedMap] = useState<Record<number, DictionaryMineResult>>({});
   const [mineError, setMineError] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [playingAudioIdx, setPlayingAudioIdx] = useState<number | null>(null);
+  const [internalEntryIndex, setInternalEntryIndex] = useState(0);
+  const [internalActionIndex, setInternalActionIndex] = useState(0);
 
   const openedAtRef = useRef<number>(Date.now());
   const topEntryRef = useRef<DictionaryEntry | null>(null);
@@ -532,6 +605,35 @@ export function DictionaryPopup({
     };
   }, [clearHoverTimer, context.query]);
 
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const entryRefs = useRef<Array<HTMLElement | null>>([]);
+  const onLookupResolvedRef = useRef(onLookupResolved);
+  onLookupResolvedRef.current = onLookupResolved;
+
+  const entryCount = result?.entries.length ?? 0;
+  const rawEntryIndex = controller?.activeEntryIndex ?? internalEntryIndex;
+  const effectiveEntryIndex =
+    entryCount > 0
+      ? Math.max(0, Math.min(entryCount - 1, rawEntryIndex))
+      : 0;
+  const rawActionIndex = controller?.selectedActionIndex ?? internalActionIndex;
+  const effectiveActionIndex =
+    ((rawActionIndex % POPUP_ACTION_COUNT) + POPUP_ACTION_COUNT) %
+    POPUP_ACTION_COUNT;
+
+  const entryIndexRef = useRef(effectiveEntryIndex);
+  entryIndexRef.current = effectiveEntryIndex;
+  const actionIndexRef = useRef(effectiveActionIndex);
+  actionIndexRef.current = effectiveActionIndex;
+  const resultRef = useRef<DictionaryLookupResponse | null>(result);
+  resultRef.current = result;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const minedMapRef = useRef(minedMap);
+  minedMapRef.current = minedMap;
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
+
   // Fetch lookup from Embedded Hachidori (hoshidicts Wasm) or Hachidori Relay / Yomitan API
   useEffect(() => {
     let cancelled = false;
@@ -540,6 +642,10 @@ export function DictionaryPopup({
     setResult(null);
     setMinedMap({});
     setMineError(null);
+    setInternalEntryIndex(0);
+    setInternalActionIndex(0);
+    entryIndexRef.current = 0;
+    actionIndexRef.current = 0;
     openedAtRef.current = Date.now();
     topEntryRef.current = null;
 
@@ -685,8 +791,10 @@ export function DictionaryPopup({
       .then((res) => {
         if (!cancelled) {
           setResult(res);
+          resultRef.current = res;
           topEntryRef.current = res.entries[0] ?? null;
           onLookupResultRef.current?.(res);
+          onLookupResolvedRef.current?.(res);
         }
       })
       .catch((err) => {
@@ -695,7 +803,10 @@ export function DictionaryPopup({
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          loadingRef.current = false;
+        }
       });
 
     return cleanupTelemetry;
@@ -735,63 +846,86 @@ export function DictionaryPopup({
     };
   }, [inline, onClose]);
 
-  const handleMine = async (entry: DictionaryEntry, idx: number) => {
-    setMiningIdx(idx);
-    setMineError(null);
-    try {
-      const pitchStr = entry.pitchAccents
-        .map((p) => `${p.dictionary}: ${formatPitchBadge(p.positions)}`)
-        .join(" / ");
-      const glossary = entryGlossaryPlainText(entry);
-      const pitchAccent = pitchStr || null;
+  const handleMine = useCallback(
+    async (entry: DictionaryEntry, idx: number) => {
+      setMiningIdx(idx);
+      setMineError(null);
+      try {
+        const pitchStr = entry.pitchAccents
+          .map((p) => `${p.dictionary}: ${formatPitchBadge(p.positions)}`)
+          .join(" / ");
+        const glossary = entryGlossaryPlainText(entry);
+        const pitchAccent = pitchStr || null;
 
-      if (mineAction) {
-        const res = await mineAction(entry, idx, { glossary, pitchAccent });
-        const mined: DictionaryMineResult = res ?? {
-          ankiNoteId: 0,
-          deckName: "",
-          modelName: "",
-          headword: entry.headword,
-          hasAudio: false,
-          hasScreenshot: false,
-        };
-        setMinedMap((prev) => ({ ...prev, [idx]: mined }));
-        return;
-      }
-
-      let screenshotDataUrl = context.screenshotDataUrl || null;
-      if (!screenshotDataUrl && context.captureScreenshot) {
-        try {
-          screenshotDataUrl = await context.captureScreenshot();
-        } catch {
-          screenshotDataUrl = null;
+        if (mineAction) {
+          const res = await mineAction(entry, idx, { glossary, pitchAccent });
+          const mined: DictionaryMineResult = res ?? {
+            ankiNoteId: 0,
+            deckName: "",
+            modelName: "",
+            headword: entry.headword,
+            hasAudio: false,
+            hasScreenshot: false,
+          };
+          setMinedMap((prev) => {
+            const next = { ...prev, [idx]: mined };
+            minedMapRef.current = next;
+            return next;
+          });
+          controllerRef.current?.onActionExecuted?.({
+            action: "mine",
+            entryIndex: idx,
+            entry,
+            mined,
+          });
+          return;
         }
+
+        let screenshotDataUrl = context.screenshotDataUrl || null;
+        if (!screenshotDataUrl && context.captureScreenshot) {
+          try {
+            screenshotDataUrl = await context.captureScreenshot();
+          } catch {
+            screenshotDataUrl = null;
+          }
+        }
+        const mined = await services.mineDictionaryEntry({
+          headword: entry.headword,
+          reading: entry.reading || null,
+          glossary,
+          sentence: context.sentence || null,
+          pitchAccent,
+          workUid: context.workUid || null,
+          unitUid: context.unitUid || null,
+          sourceTitle: context.sourceTitle || null,
+          screenshotDataUrl,
+          screenshotFilename: context.screenshotFilename || null,
+          audioDataUrl: context.audioDataUrl || null,
+          audioFilename: context.audioFilename || null,
+          pictureField: context.pictureField || null,
+          sentenceAudioField: context.sentenceAudioField || null,
+          sentenceField: context.sentenceField || null,
+          mediaKind: context.mediaKind ?? null,
+        });
+        setMinedMap((prev) => {
+          const next = { ...prev, [idx]: mined };
+          minedMapRef.current = next;
+          return next;
+        });
+        controllerRef.current?.onActionExecuted?.({
+          action: "mine",
+          entryIndex: idx,
+          entry,
+          mined,
+        });
+      } catch (err) {
+        setMineError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setMiningIdx(null);
       }
-      const mined = await services.mineDictionaryEntry({
-        headword: entry.headword,
-        reading: entry.reading || null,
-        glossary,
-        sentence: context.sentence || null,
-        pitchAccent,
-        workUid: context.workUid || null,
-        unitUid: context.unitUid || null,
-        sourceTitle: context.sourceTitle || null,
-        screenshotDataUrl,
-        screenshotFilename: context.screenshotFilename || null,
-        audioDataUrl: context.audioDataUrl || null,
-        audioFilename: context.audioFilename || null,
-        pictureField: context.pictureField || null,
-        sentenceAudioField: context.sentenceAudioField || null,
-        sentenceField: context.sentenceField || null,
-        mediaKind: context.mediaKind ?? null,
-      });
-      setMinedMap((prev) => ({ ...prev, [idx]: mined }));
-    } catch (err) {
-      setMineError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMiningIdx(null);
-    }
-  };
+    },
+    [context, mineAction, services],
+  );
 
   const handleGlossClick = (e: ReactMouseEvent<HTMLLIElement>) => {
     if (!onNestedLookupRef.current) return;
@@ -850,17 +984,171 @@ export function DictionaryPopup({
     lastTriggeredHoverKeyRef.current = null;
   };
 
-  const handleCopy = (entry: DictionaryEntry, idx: number) => {
-    const text = entry.reading && entry.reading !== entry.headword
-      ? `${entry.headword} (${entry.reading})`
-      : entry.headword;
+  const handleOpenInAnki = useCallback(
+    async (entry: DictionaryEntry, idx: number, mined: DictionaryMineResult) => {
+      try {
+        if (typeof services.browseAnkiNote === "function") {
+          await services.browseAnkiNote(mined.ankiNoteId);
+        }
+        controllerRef.current?.onActionExecuted?.({
+          action: "anki",
+          entryIndex: idx,
+          entry,
+          mined,
+        });
+      } catch (err) {
+        setMineError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [services],
+  );
+
+  const handlePlayAudio = useCallback(
+    async (entry: DictionaryEntry, idx: number) => {
+      setPlayingAudioIdx(idx);
+      try {
+        if (controllerRef.current?.onPlayAudio) {
+          await controllerRef.current.onPlayAudio(entry, idx);
+        } else if (context.audioDataUrl && typeof Audio !== "undefined") {
+          const audio = new Audio(context.audioDataUrl);
+          await audio.play().catch(() => {});
+        } else if (
+          typeof window !== "undefined" &&
+          "speechSynthesis" in window &&
+          typeof window.speechSynthesis?.speak === "function" &&
+          typeof SpeechSynthesisUtterance !== "undefined"
+        ) {
+          const utterance = new SpeechSynthesisUtterance(
+            entry.reading || entry.headword,
+          );
+          utterance.lang = "ja-JP";
+          window.speechSynthesis.cancel?.();
+          window.speechSynthesis.speak(utterance);
+        }
+        controllerRef.current?.onActionExecuted?.({
+          action: "audio",
+          entryIndex: idx,
+          entry,
+        });
+      } finally {
+        window.setTimeout(() => {
+          setPlayingAudioIdx((cur) => (cur === idx ? null : cur));
+        }, 500);
+      }
+    },
+    [context.audioDataUrl],
+  );
+
+  const handleCopy = useCallback((entry: DictionaryEntry, idx: number) => {
+    const text =
+      entry.reading && entry.reading !== entry.headword
+        ? `${entry.headword} (${entry.reading})`
+        : entry.headword;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(() => {
         setCopiedIdx(idx);
         window.setTimeout(() => setCopiedIdx(null), 1400);
       });
     }
-  };
+    controllerRef.current?.onActionExecuted?.({
+      action: "copy",
+      entryIndex: idx,
+      entry,
+    });
+  }, []);
+
+  const selectEntry = useCallback((nextIndex: number) => {
+    const entries = resultRef.current?.entries ?? [];
+    if (entries.length === 0) return;
+    const clamped =
+      ((nextIndex % entries.length) + entries.length) % entries.length;
+    entryIndexRef.current = clamped;
+    setInternalEntryIndex(clamped);
+    controllerRef.current?.onActiveEntryChange?.(clamped, entries.length);
+    const el = entryRefs.current[clamped];
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      stepAction(delta: -1 | 1) {
+        const next =
+          ((actionIndexRef.current + delta) % POPUP_ACTION_COUNT +
+            POPUP_ACTION_COUNT) %
+          POPUP_ACTION_COUNT;
+        actionIndexRef.current = next;
+        setInternalActionIndex(next);
+        controllerRef.current?.onSelectedActionChange?.(next);
+      },
+      switchEntry(delta: -1 | 1) {
+        const entries = resultRef.current?.entries ?? [];
+        if (entries.length === 0) return;
+        selectEntry(entryIndexRef.current + delta);
+      },
+      async activateFocusedAction() {
+        const entries = resultRef.current?.entries ?? [];
+        const idx = entryIndexRef.current;
+        const entry = entries[idx];
+        if (!entry) return;
+
+        const actionIdx = actionIndexRef.current;
+        if (actionIdx === 0) {
+          const mined = minedMapRef.current[idx];
+          if (mined) {
+            await handleOpenInAnki(entry, idx, mined);
+          } else {
+            await handleMine(entry, idx);
+          }
+          return;
+        }
+        if (actionIdx === 1) {
+          await handlePlayAudio(entry, idx);
+          return;
+        }
+        handleCopy(entry, idx);
+      },
+      async playActiveAudio() {
+        const entries = resultRef.current?.entries ?? [];
+        const idx = entryIndexRef.current;
+        const entry = entries[idx];
+        if (!entry) return;
+        await handlePlayAudio(entry, idx);
+      },
+      scrollBody(deltaY: number) {
+        const el = bodyRef.current;
+        if (!el || !Number.isFinite(deltaY) || deltaY === 0) return;
+        if (typeof el.scrollBy === "function") {
+          el.scrollBy({ top: deltaY });
+        } else {
+          el.scrollTop = Math.max(0, el.scrollTop + deltaY);
+        }
+      },
+      getControllerState() {
+        const entries = resultRef.current?.entries ?? [];
+        const idx = entryIndexRef.current;
+        const actionIdx = actionIndexRef.current;
+        const focusedAction: DictionaryPopupActionKind =
+          actionIdx === 0
+            ? minedMapRef.current[idx]
+              ? "anki"
+              : "mine"
+            : actionIdx === 1
+              ? "audio"
+              : "copy";
+        return {
+          activeEntryIndex: idx,
+          entryCount: entries.length,
+          selectedActionIndex: actionIdx,
+          focusedAction,
+          loading: loadingRef.current,
+        };
+      },
+    }),
+    [handleCopy, handleMine, handleOpenInAnki, handlePlayAudio, selectEntry],
+  );
 
   // Clamp popup inside viewport (floating mode)
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
@@ -875,16 +1163,31 @@ export function DictionaryPopup({
       ? Math.max(12, rawY - Math.min(popupMaxH, 320) - 12)
       : Math.max(12, rawY + 14);
 
+  const controllerActive = Boolean(controller?.active);
+  const glyphs = controller
+    ? getGamepadGlyphs(controller.gamepadFamily ?? "xbox")
+    : null;
+  const inlineHeightCls = inlineMaxHeightClass ?? "max-h-60";
+
   return (
     <div
       ref={popupRef}
       role={inline ? "region" : "dialog"}
       aria-label="Hachidori Dictionary Popup"
+      data-controller-focus={controllerActive ? "true" : undefined}
       style={inline ? undefined : { top, left, width: Math.min(popupW, vw - 24) }}
       className={
         inline
-          ? "flex max-h-60 flex-col overflow-hidden rounded-xl border border-[var(--m3-outline-variant)]/70 bg-[var(--m3-surface)]"
-          : "fixed z-[80] flex max-h-[420px] flex-col overflow-hidden rounded-2xl border border-[var(--m3-outline-variant)] bg-[var(--m3-surface)] shadow-2xl"
+          ? `flex ${inlineHeightCls} flex-col overflow-hidden rounded-xl border bg-[var(--m3-surface)] ${
+              controllerActive
+                ? "border-[var(--m3-primary)] ring-1 ring-[var(--m3-primary)]/40"
+                : "border-[var(--m3-outline-variant)]/70"
+            }`
+          : `fixed z-[80] flex max-h-[420px] flex-col overflow-hidden rounded-2xl border bg-[var(--m3-surface)] shadow-2xl ${
+              controllerActive
+                ? "border-[var(--m3-primary)] ring-2 ring-[var(--m3-primary)]/40"
+                : "border-[var(--m3-outline-variant)]"
+            }`
       }
     >
       {/* Header */}
@@ -908,8 +1211,46 @@ export function DictionaryPopup({
         </div>
       )}
 
+      {/* Controller entry switcher when multiple definitions exist */}
+      {controller && glyphs && !loading && entryCount > 1 && (
+        <div
+          data-dictionary-entry-switcher="true"
+          className="flex items-center justify-between border-b border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] px-3 py-1.5 text-[11px] text-[var(--m3-on-surface-variant)]"
+        >
+          <button
+            type="button"
+            onClick={() => selectEntry(effectiveEntryIndex - 1)}
+            aria-label="Previous definition entry"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--m3-surface-high)] cursor-pointer"
+          >
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono text-[10px] font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.prevDef}
+            </kbd>
+            <span>Prev</span>
+          </button>
+          <span className="font-medium text-[var(--m3-on-surface)]">
+            Entry {effectiveEntryIndex + 1} / {entryCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => selectEntry(effectiveEntryIndex + 1)}
+            aria-label="Next definition entry"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--m3-surface-high)] cursor-pointer"
+          >
+            <span>Next</span>
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono text-[10px] font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.nextDef}
+            </kbd>
+          </button>
+        </div>
+      )}
+
       {/* Body */}
-      <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs">
+      <div
+        ref={bodyRef}
+        data-dictionary-body="true"
+        className="flex-1 space-y-3 overflow-y-auto p-3.5 text-xs"
+      >
         {mineError && (
           <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -947,11 +1288,27 @@ export function DictionaryPopup({
           result.entries.map((entry, idx) => {
             const mined = minedMap[idx];
             const isMining = miningIdx === idx;
+            const isActiveEntry = Boolean(controller) && idx === effectiveEntryIndex;
+            const focusMine = controllerActive && isActiveEntry && effectiveActionIndex === 0;
+            const focusAudio = controllerActive && isActiveEntry && effectiveActionIndex === 1;
+            const focusCopy = controllerActive && isActiveEntry && effectiveActionIndex === 2;
+            const focusRing =
+              "ring-2 ring-[var(--m3-primary)] ring-offset-2 ring-offset-[var(--m3-surface)]";
             return (
               <article
                 key={`${entry.headword}-${entry.reading}-${idx}`}
+                ref={(el) => {
+                  entryRefs.current[idx] = el;
+                }}
                 lang="ja"
-                className="space-y-2 rounded-xl border border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] p-3"
+                data-entry-index={idx}
+                data-controller-active-entry={isActiveEntry ? "true" : undefined}
+                onClick={controller ? () => selectEntry(idx) : undefined}
+                className={`space-y-2 rounded-xl border p-3 transition ${
+                  isActiveEntry
+                    ? "border-[var(--m3-primary)] bg-[var(--m3-surface-low)] shadow-sm"
+                    : "border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)]"
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -992,29 +1349,31 @@ export function DictionaryPopup({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(entry, idx)}
-                      title="Copy word"
-                      className="rounded-full border border-[var(--m3-outline-variant)] p-1.5 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
-                    >
-                      {copiedIdx === idx ? (
-                        <Check className="h-3 w-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="h-3 w-3" />
-                      )}
-                    </button>
                     {mined ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-300">
+                      <button
+                        type="button"
+                        data-controller-action="anki"
+                        data-controller-focused={focusMine ? "true" : undefined}
+                        onClick={() => void handleOpenInAnki(entry, idx, mined)}
+                        title="Open mined note in Anki"
+                        className={`inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30 cursor-pointer ${
+                          focusMine ? focusRing : ""
+                        }`}
+                      >
                         <Check className="h-3 w-3" />
-                        Mined
-                      </span>
+                        <span>Mined</span>
+                        {focusMine && <ExternalLink className="h-2.5 w-2.5" />}
+                      </button>
                     ) : (
                       <button
                         type="button"
                         disabled={isMining}
+                        data-controller-action="mine"
+                        data-controller-focused={focusMine ? "true" : undefined}
                         onClick={() => void handleMine(entry, idx)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary)] px-2.5 py-1 text-[10px] font-semibold text-[var(--m3-on-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        className={`inline-flex items-center gap-1 rounded-full bg-[var(--m3-primary)] px-2.5 py-1 text-[10px] font-semibold text-[var(--m3-on-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer ${
+                          focusMine ? focusRing : ""
+                        }`}
                       >
                         {isMining ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1024,6 +1383,38 @@ export function DictionaryPopup({
                         {mineButtonLabel}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      data-controller-action="audio"
+                      data-controller-focused={focusAudio ? "true" : undefined}
+                      onClick={() => void handlePlayAudio(entry, idx)}
+                      aria-label="Play pronunciation audio"
+                      title="Play audio"
+                      className={`rounded-full border border-[var(--m3-outline-variant)] p-1.5 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer ${
+                        playingAudioIdx === idx
+                          ? "border-[var(--m3-primary)] text-[var(--m3-primary)]"
+                          : ""
+                      } ${focusAudio ? focusRing : ""}`}
+                    >
+                      <Volume2 className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-controller-action="copy"
+                      data-controller-focused={focusCopy ? "true" : undefined}
+                      onClick={() => handleCopy(entry, idx)}
+                      aria-label="Copy word"
+                      title="Copy word"
+                      className={`rounded-full border border-[var(--m3-outline-variant)] p-1.5 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer ${
+                        focusCopy ? focusRing : ""
+                      }`}
+                    >
+                      {copiedIdx === idx ? (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
                   </div>
                 </div>
 
@@ -1068,6 +1459,62 @@ export function DictionaryPopup({
           })
         )}
       </div>
+
+      {/* Compact controller footer bar when focused by gamepad */}
+      {controllerActive && glyphs && !loading && entryCount > 0 && (
+        <div
+          data-dictionary-controller-bar="true"
+          className="flex flex-wrap items-center gap-2 border-t border-[var(--m3-outline-variant)]/60 bg-[var(--m3-surface-low)] px-3 py-1.5 text-[10px] text-[var(--m3-on-surface-variant)]"
+        >
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.dpadHorizontal}
+            </kbd>
+            <span>Action</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.confirm}
+            </kbd>
+            <span>
+              {effectiveActionIndex === 0
+                ? minedMap[effectiveEntryIndex]
+                  ? "Anki"
+                  : "Mine"
+                : effectiveActionIndex === 1
+                  ? "Audio"
+                  : "Copy"}
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.audio}
+            </kbd>
+            <span>Audio</span>
+          </span>
+          {entryCount > 1 && (
+            <span className="inline-flex items-center gap-1">
+              <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+                {glyphs.prevDef}/{glyphs.nextDef}
+              </kbd>
+              <span>Entry</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1">
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.rightStick}
+            </kbd>
+            <span>Scroll</span>
+          </span>
+          <span className="ml-auto inline-flex items-center gap-1">
+            <kbd className="rounded bg-[var(--m3-surface-high)] px-1 py-0.5 font-mono font-semibold text-[var(--m3-on-surface)]">
+              {glyphs.cancel}
+            </kbd>
+            <span>Back</span>
+          </span>
+        </div>
+      )}
     </div>
   );
 }
+

@@ -5,6 +5,7 @@ pub mod capture_bridge;
 pub mod config_io;
 pub mod emulator;
 pub mod env_presets;
+pub mod gamepad;
 pub mod launcher;
 pub mod ocr;
 pub mod overlay;
@@ -27,6 +28,13 @@ pub use capture_bridge::{
     CapturePlatform, CapturePreviewSnapshot, CaptureRect, CaptureRequest, CaptureSource,
     CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview, CapturedFrame,
     LocalTextObserverStatus, NormalizedRect, PixelRect,
+};
+pub use gamepad::{
+    detect_gamepad_family, parse_dualsense_hid_report, parse_steam_deck_hid_report,
+    GameModeStyle, GamepadButton, GamepadFamily, GamepadGlyphSet, GamepadManager,
+    PlayGamepadConfig, PlayGamepadDevice, PlayGamepadEvent, PlayGamepadEventKind,
+    PlayGamepadStatus, RadialMenuConfig, RadialSlotId, StickAxis, MAX_RADIAL_SLOTS,
+    PLAY_GAMEPAD_EVENT_NAME,
 };
 pub use ocr::{
     attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines, sample_box_surface,

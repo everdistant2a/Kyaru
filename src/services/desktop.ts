@@ -1463,6 +1463,12 @@ export function createDesktopServices(): AppServices {
         appKey: appKey ?? null,
       });
     },
+    getPlayGamepadStatus() {
+      return invoke("get_play_gamepad_status_cmd");
+    },
+    showKyaruMainWindow() {
+      return invoke<void>("show_kyaru_main_window_cmd");
+    },
     listRemotePlayCatalog() {
       return invoke("list_remote_play_catalog_cmd");
     },
@@ -1738,6 +1744,23 @@ export function createDesktopServices(): AppServices {
       let unlisten: (() => void) | null = null;
       void listen<import("./types").OverlayPointerEvent>(
         "kyaru://play-overlay-pointer",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayGamepad(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").PlayGamepadEvent>(
+        "kyaru://play-gamepad-event",
         (event) => {
           if (active) cb(event.payload);
         },

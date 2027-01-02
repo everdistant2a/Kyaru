@@ -238,6 +238,8 @@ pub struct OverlayInputManager {
     allow_click_through: bool,
     lookup_key: LookupKey,
     keep_cursor_visible: bool,
+    os_lookup_key_held: bool,
+    gamepad_lookup_held: bool,
     bounds: Option<CaptureRect>,
     raw_rects: Vec<OverlayPixelRect>,
     last_pointer: OverlayPointerEvent,
@@ -278,6 +280,8 @@ impl OverlayInputManager {
             allow_click_through: true,
             lookup_key: LookupKey::Shift,
             keep_cursor_visible: false,
+            os_lookup_key_held: false,
+            gamepad_lookup_held: false,
             bounds: None,
             raw_rects: Vec::new(),
             last_pointer: OverlayPointerEvent {
@@ -315,6 +319,23 @@ impl OverlayInputManager {
         self.lookup_key = lookup_key;
         self.keep_cursor_visible = keep_cursor_visible;
         let _ = self.apply_now();
+    }
+
+    /// Updates the gamepad lookup-button hold state (e.g. holding `L4` on Steam Deck),
+    /// combining it with the OS keyboard/mouse lookup key, re-applying OS hit masks,
+    /// and broadcasting an [`OverlayPointerEvent`] on change.
+    pub fn set_gamepad_lookup_held(&mut self, held: bool) -> Option<OverlayPointerEvent> {
+        self.gamepad_lookup_held = held;
+        let effective_held = self.os_lookup_key_held || self.gamepad_lookup_held;
+        if effective_held == self.last_pointer.lookup_key_held {
+            return None;
+        }
+        self.last_pointer.lookup_key_held = effective_held;
+        if self.visible {
+            let _ = self.apply_now();
+        }
+        let _ = self.pointer_tx.send(self.last_pointer);
+        Some(self.last_pointer)
     }
 
     pub fn set_hit_regions(
@@ -361,10 +382,12 @@ impl OverlayInputManager {
         }
         let state = self.current_state();
         let ev = self.backend.poll_pointer(&state)?;
+        self.os_lookup_key_held = ev.lookup_key_held;
         let sanitized_rects = sanitize_and_clip_rects(&self.raw_rects, self.bounds);
         let hovering = point_in_rects(ev.x, ev.y, &sanitized_rects);
         let next = OverlayPointerEvent {
             hovering,
+            lookup_key_held: self.os_lookup_key_held || self.gamepad_lookup_held,
             ..ev
         };
         let key_changed = next.lookup_key_held != self.last_pointer.lookup_key_held;
@@ -579,5 +602,57 @@ mod tests {
         assert!(emitted.hovering);
         assert!(emitted.lookup_key_held);
         assert_eq!(applied.lock().unwrap().last().unwrap().effective_rects.len(), 1);
+    }
+
+    #[test]
+    fn gamepad_lookup_hold_opens_hit_regions_and_emits_pointer_updates() {
+        let applied = Arc::new(Mutex::new(Vec::new()));
+        let next_pointer = Arc::new(Mutex::new(Some(OverlayPointerEvent {
+            x: 250.0,
+            y: 450.0,
+            lookup_key_held: false,
+            hovering: false,
+            button_down: false,
+        })));
+        let mut mgr = OverlayInputManager::with_backend(Box::new(FakeInputBackend {
+            applied: Arc::clone(&applied),
+            next_pointer: Arc::clone(&next_pointer),
+        }));
+        mgr.set_visible(
+            true,
+            Some(CaptureRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1280.0,
+                height: 720.0,
+            }),
+        );
+        mgr.set_hit_regions(
+            vec![OverlayPixelRect {
+                x: 200.0,
+                y: 400.0,
+                width: 300.0,
+                height: 100.0,
+            }],
+            true,
+        )
+        .unwrap();
+        assert!(applied.lock().unwrap().last().unwrap().effective_rects.is_empty());
+
+        let held_ev = mgr
+            .set_gamepad_lookup_held(true)
+            .expect("gamepad lookup press should emit pointer event");
+        assert!(held_ev.lookup_key_held);
+        assert_eq!(applied.lock().unwrap().last().unwrap().effective_rects.len(), 1);
+
+        // OS poll with keyboard Shift not held must preserve gamepad lookup hold
+        let polled = mgr.poll_and_emit().expect("pointer coordinates updated");
+        assert!(polled.lookup_key_held);
+
+        let released_ev = mgr
+            .set_gamepad_lookup_held(false)
+            .expect("gamepad lookup release should emit pointer event");
+        assert!(!released_ev.lookup_key_held);
+        assert!(applied.lock().unwrap().last().unwrap().effective_rects.is_empty());
     }
 }

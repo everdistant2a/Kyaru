@@ -1,4 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockServices } from "../services/mock";
 import type { DictionaryLookupResponse } from "../services/types";
@@ -6,6 +14,7 @@ import {
   DictionaryPopup,
   extractJapaneseLookupAtPoint,
   extractJapaneseQueryFromOffset,
+  type DictionaryPopupHandle,
 } from "./DictionaryPopup";
 
 afterEach(() => {
@@ -513,6 +522,149 @@ describe("DictionaryPopup (Hachidori Relay Bridge)", () => {
       byHover: true,
     });
   });
+
+  it("supports controller-driven quick mining (A, A), Anki browse, D-pad action focus, X audio, LB/RB entry switching, and right-stick scroll", async () => {
+    const services = createMockServices();
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "製紙",
+      matchedLength: 2,
+      entries: [
+        {
+          headword: "製紙",
+          reading: "せいし",
+          deinflectionTrace: [],
+          tags: ["n"],
+          pitchAccents: [{ dictionary: "Kanjium", positions: [0] }],
+          frequencies: [{ dictionary: "JPDB", displayValue: "14,200" }],
+          definitions: [
+            {
+              dictionary: "Jitendex.org",
+              tags: ["noun"],
+              glosses: ["papermaking; paper manufacturing"],
+            },
+          ],
+        },
+        {
+          headword: "静止",
+          reading: "せいし",
+          deinflectionTrace: [],
+          tags: ["n", "vs"],
+          pitchAccents: [{ dictionary: "Kanjium", positions: [0] }],
+          frequencies: [],
+          definitions: [
+            {
+              dictionary: "Jitendex.org",
+              tags: ["noun"],
+              glosses: ["stillness; repose; standing still"],
+            },
+          ],
+        },
+      ],
+    });
+    const mineSpy = vi.spyOn(services, "mineDictionaryEntry");
+    const browseSpy = vi.spyOn(services, "browseAnkiNote");
+    const onPlayAudio = vi.fn();
+    const onActionExecuted = vi.fn();
+    const handleRef = createRef<DictionaryPopupHandle>();
+
+    render(
+      <DictionaryPopup
+        ref={handleRef}
+        services={services}
+        inline
+        recordTelemetry={false}
+        context={{
+          query: "製紙",
+          sentence: "製紙工場を見学した。",
+          workUid: "work-bookworm",
+        }}
+        controller={{
+          active: true,
+          gamepadFamily: "xbox",
+          onPlayAudio,
+          onActionExecuted,
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("stillness; repose; standing still")).toBeTruthy();
+
+    // Default focus is entry 0, Mine action (enabling A, A quick mine)
+    expect(handleRef.current?.getControllerState()).toMatchObject({
+      activeEntryIndex: 0,
+      entryCount: 2,
+      selectedActionIndex: 0,
+      focusedAction: "mine",
+      loading: false,
+    });
+    const initialFocused = document.querySelector("[data-controller-focused='true']");
+    expect(initialFocused?.getAttribute("data-controller-action")).toBe("mine");
+
+    // X plays audio immediately for the active entry (entry 0) without moving focus
+    await act(async () => {
+      await handleRef.current?.playActiveAudio();
+    });
+    expect(onPlayAudio).toHaveBeenCalledWith(
+      expect.objectContaining({ headword: "製紙" }),
+      0,
+    );
+
+    // RB switches to entry 1 (静止) and LB switches back
+    act(() => {
+      handleRef.current?.switchEntry(1);
+    });
+    expect(screen.getByText("Entry 2 / 2")).toBeTruthy();
+    expect(handleRef.current?.getControllerState().activeEntryIndex).toBe(1);
+
+    // Activating focused action (`A`) quick-mines entry 1 (静止)
+    await act(async () => {
+      await handleRef.current?.activateFocusedAction();
+    });
+    await waitFor(() => {
+      expect(mineSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ headword: "静止", reading: "せいし" }),
+      );
+    });
+    expect(handleRef.current?.getControllerState().focusedAction).toBe("anki");
+
+    // Pressing `A` again on the mined entry opens it in Anki Browser
+    await act(async () => {
+      await handleRef.current?.activateFocusedAction();
+    });
+    expect(browseSpy).toHaveBeenCalledTimes(1);
+
+    // D-pad right moves focus to Audio action on entry 1, and `A` triggers audio
+    act(() => {
+      handleRef.current?.stepAction(1);
+    });
+    expect(handleRef.current?.getControllerState().focusedAction).toBe("audio");
+    await act(async () => {
+      await handleRef.current?.activateFocusedAction();
+    });
+    expect(onPlayAudio).toHaveBeenLastCalledWith(
+      expect.objectContaining({ headword: "静止" }),
+      1,
+    );
+
+    // Right stick scrolls definitions body smoothly
+    const body = document.querySelector(
+      "[data-dictionary-body='true']",
+    ) as HTMLDivElement;
+    act(() => {
+      handleRef.current?.scrollBody(84);
+    });
+    expect(body.scrollTop).toBe(84);
+
+    // LB returns to entry 0
+    act(() => {
+      handleRef.current?.switchEntry(-1);
+    });
+    expect(screen.getByText("Entry 1 / 2")).toBeTruthy();
+    expect(onActionExecuted).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "mine", entryIndex: 1 }),
+    );
+  });
 });
 
 describe("extractJapaneseQueryFromOffset & extractJapaneseLookupAtPoint", () => {
@@ -562,4 +714,3 @@ describe("extractJapaneseQueryFromOffset & extractJapaneseLookupAtPoint", () => 
     });
   });
 });
-

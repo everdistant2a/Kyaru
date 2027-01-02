@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::capture_bridge::{CaptureRect, NormalizedRect};
+use super::gamepad::{GameModeStyle, PlayGamepadConfig, RadialMenuConfig};
 use super::ocr::{BoxSurface, OcrBlock, OcrEngineId, OcrLine};
 use super::text_hook::pick::normalize as normalize_for_match;
 
@@ -263,6 +264,14 @@ pub struct OverlayConfig {
     pub debug_overlay: bool,
     #[serde(default = "default_true")]
     pub show_vocab_marks: bool,
+    #[serde(default)]
+    pub game_mode_style: GameModeStyle,
+    #[serde(default = "default_true")]
+    pub show_read_along_bar: bool,
+    #[serde(default)]
+    pub gamepad: PlayGamepadConfig,
+    #[serde(default)]
+    pub radial_menu: RadialMenuConfig,
 }
 
 impl Default for OverlayConfig {
@@ -300,6 +309,10 @@ impl Default for OverlayConfig {
             group_text_regions: false,
             debug_overlay: false,
             show_vocab_marks: true,
+            game_mode_style: GameModeStyle::Popup,
+            show_read_along_bar: true,
+            gamepad: PlayGamepadConfig::default(),
+            radial_menu: RadialMenuConfig::default(),
         }
     }
 }
@@ -361,6 +374,14 @@ pub struct UpdateOverlayConfigInput {
     pub debug_overlay: Option<bool>,
     #[serde(default)]
     pub show_vocab_marks: Option<bool>,
+    #[serde(default)]
+    pub game_mode_style: Option<GameModeStyle>,
+    #[serde(default)]
+    pub show_read_along_bar: Option<bool>,
+    #[serde(default)]
+    pub gamepad: Option<PlayGamepadConfig>,
+    #[serde(default)]
+    pub radial_menu: Option<RadialMenuConfig>,
 }
 
 impl OverlayConfig {
@@ -446,6 +467,22 @@ impl OverlayConfig {
         if let Some(svm) = patch.show_vocab_marks {
             self.show_vocab_marks = svm;
         }
+        if let Some(gms) = patch.game_mode_style {
+            self.game_mode_style = gms;
+        }
+        if let Some(srab) = patch.show_read_along_bar {
+            self.show_read_along_bar = srab;
+        }
+        if let Some(mut gp) = patch.gamepad {
+            gp.normalize();
+            self.gamepad = gp;
+        }
+        if let Some(mut rm) = patch.radial_menu {
+            rm.normalize();
+            self.radial_menu = rm;
+        }
+        self.gamepad.normalize();
+        self.radial_menu.normalize();
         // Independence invariant: ONLY Transparent card_look locks auto_align and InPlaceAligned mode.
         // ocr_look stays independent of card_look, auto_align, and mode.
         if self.card_look == CardLook::Transparent {
@@ -1240,5 +1277,79 @@ mod tests {
         legacy.as_object_mut().unwrap().remove("showVocabMarks");
         let parsed: OverlayConfig = serde_json::from_value(legacy).unwrap();
         assert!(parsed.show_vocab_marks);
+    }
+
+    #[test]
+    fn gamepad_and_radial_overlay_config_patch_clamps_and_deserializes_legacy_json() {
+        use crate::play::gamepad::{GamepadButton, GamepadFamily, RadialSlotId};
+
+        let mut cfg = OverlayConfig::default();
+        assert_eq!(cfg.game_mode_style, GameModeStyle::Popup);
+        assert!(cfg.show_read_along_bar);
+        assert!(cfg.gamepad.enabled);
+        assert_eq!(cfg.radial_menu.slots.len(), 8);
+
+        let custom_gp = PlayGamepadConfig {
+            lookup_gamepad_button: Some(GamepadButton::L4),
+            scan_after_button_press: true,
+            scan_after_delay_ms: 10, // clamps to 50
+            deadzone: 0.01,          // clamps to 0.05
+            family_override: Some(GamepadFamily::Playstation),
+            ..Default::default()
+        };
+
+        let custom_radial = RadialMenuConfig {
+            slots: vec![
+                RadialSlotId::Scan,
+                RadialSlotId::ReadAlong,
+                RadialSlotId::Scan, // deduped
+            ],
+            base_color: "  #111827 ".into(),
+            accent_color: "  ".into(), // falls back to #facc15
+            opacity: 1.9,              // clamps to 1.0
+            ..Default::default()
+        };
+
+        cfg.apply_patch(UpdateOverlayConfigInput {
+            game_mode_style: Some(GameModeStyle::Fullscreen),
+            show_read_along_bar: Some(false),
+            gamepad: Some(custom_gp),
+            radial_menu: Some(custom_radial),
+            ..Default::default()
+        });
+
+        assert_eq!(cfg.game_mode_style, GameModeStyle::Fullscreen);
+        assert!(!cfg.show_read_along_bar);
+        assert_eq!(cfg.gamepad.lookup_gamepad_button, Some(GamepadButton::L4));
+        assert_eq!(cfg.gamepad.scan_after_delay_ms, 50);
+        assert!((cfg.gamepad.deadzone - 0.05).abs() < 1e-6);
+        assert_eq!(cfg.gamepad.family_override, Some(GamepadFamily::Playstation));
+        assert_eq!(
+            cfg.radial_menu.slots,
+            vec![RadialSlotId::Scan, RadialSlotId::ReadAlong]
+        );
+        assert_eq!(cfg.radial_menu.base_color, "#111827");
+        assert_eq!(cfg.radial_menu.accent_color, "#facc15");
+        assert!((cfg.radial_menu.opacity - 1.0).abs() < 1e-6);
+
+        // Legacy JSON missing all Phase O6 fields deserializes cleanly with defaults
+        let mut legacy = serde_json::to_value(OverlayConfig::default()).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("gameModeStyle");
+        obj.remove("showReadAlongBar");
+        obj.remove("gamepad");
+        obj.remove("radialMenu");
+
+        let parsed: OverlayConfig =
+            serde_json::from_value(legacy).expect("legacy overlay config should deserialize");
+        assert_eq!(parsed.game_mode_style, GameModeStyle::Popup);
+        assert!(parsed.show_read_along_bar);
+        assert_eq!(
+            parsed.gamepad.menu_chord,
+            vec![GamepadButton::Ls, GamepadButton::Rs]
+        );
+        assert_eq!(parsed.gamepad.steam_deck_menu_button, Some(GamepadButton::R4));
+        assert_eq!(parsed.gamepad.keyboard_fallback, "Shift+F9");
+        assert_eq!(parsed.radial_menu.slots.len(), 8);
     }
 }

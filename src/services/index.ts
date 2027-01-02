@@ -1356,6 +1356,29 @@ export function createAutoWebServices(options?: {
           ? s.openPlayTexthookerSettings(appKey)
           : Promise.resolve();
       }),
+    getPlayGamepadStatus: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayGamepadStatus
+          ? s.getPlayGamepadStatus()
+          : Promise.resolve({
+              supported: false,
+              running: false,
+              devices: [],
+              activeFamily: "xbox" as const,
+              pressedButtons: [],
+              leftStick: { x: 0, y: 0 },
+              rightStick: { x: 0, y: 0 },
+              lastEventAtMs: null,
+            });
+      }),
+    showKyaruMainWindow: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.showKyaruMainWindow
+          ? s.showKyaruMainWindow()
+          : Promise.resolve();
+      }),
     listRemotePlayCatalog: () =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
@@ -1816,6 +1839,23 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         if (!active) return;
         const fn = s.subscribePlayOverlayPointer?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayGamepad: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayGamepad?.(cb);
         if (fn) {
           if (active) unsub = fn;
           else fn();

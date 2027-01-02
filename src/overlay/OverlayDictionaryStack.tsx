@@ -3,9 +3,14 @@ import {
   useEffect,
   useRef,
   type CSSProperties,
+  type Ref,
 } from "react";
 import { BookOpen, X } from "lucide-react";
-import { DictionaryPopup } from "../dictionary/DictionaryPopup";
+import {
+  DictionaryPopup,
+  type DictionaryPopupControllerProps,
+  type DictionaryPopupHandle,
+} from "../dictionary/DictionaryPopup";
 import type {
   AppServices,
   DictionaryEntry,
@@ -43,6 +48,10 @@ export interface OverlayDictionaryStackProps {
   onCloseAll: () => void;
   onPointerOverPopupChange?: (over: boolean) => void;
   onLayoutChange?: () => void;
+  /** Optional imperative handle forwarded to the top-most DictionaryPopup for O6 controller navigation. */
+  topPopupRef?: Ref<DictionaryPopupHandle>;
+  /** Optional O6 controller navigation props forwarded to the top-most DictionaryPopup. */
+  controller?: DictionaryPopupControllerProps;
 }
 
 export type PopupPlacement = "below" | "above" | "right" | "left";
@@ -411,6 +420,8 @@ export function OverlayDictionaryStack({
   onCloseAll,
   onPointerOverPopupChange,
   onLayoutChange,
+  topPopupRef,
+  controller,
 }: OverlayDictionaryStackProps) {
   const popupNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const hoveredIdsRef = useRef<Set<string>>(new Set());
@@ -649,9 +660,11 @@ export function OverlayDictionaryStack({
 
             <div className="kyaru-overlay-popup-body">
               <DictionaryPopup
+                ref={isTop ? topPopupRef : undefined}
                 services={services}
                 inline
                 recordTelemetry
+                controller={isTop ? controller : undefined}
                 context={{
                   query: entry.query,
                   sentence: entry.sentence,

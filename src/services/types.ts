@@ -1132,6 +1132,8 @@ export interface AppServices {
     workUid?: string | null,
   ): Promise<OverlayVocabMark[]>;
   openPlayTexthookerSettings?(appKey?: string | null): Promise<void>;
+  getPlayGamepadStatus?(): Promise<PlayGamepadStatus>;
+  showKyaruMainWindow?(): Promise<void>;
   listRemotePlayCatalog(): Promise<RemotePlayCatalogItem[]>;
   getRemotePlayStatus(): Promise<RemotePlaySessionState>;
   startRemotePlaySession(
@@ -1151,6 +1153,7 @@ export interface AppServices {
   subscribePlayOverlayPointer?(
     cb: (ev: OverlayPointerEvent) => void,
   ): () => void;
+  subscribePlayGamepad?(cb: (ev: PlayGamepadEvent) => void): () => void;
   subscribePlayEngineProgress?(
     cb: (ev: EngineDownloadProgressEvent) => void,
   ): () => void;
@@ -4947,6 +4950,114 @@ export interface OverlayPointerEvent {
   buttonDown: boolean;
 }
 
+export type GamepadFamily = "xbox" | "playstation" | "nintendo" | "steam_deck";
+
+export type GamepadButton =
+  | "a"
+  | "b"
+  | "x"
+  | "y"
+  | "lb"
+  | "rb"
+  | "lt"
+  | "rt"
+  | "ls"
+  | "rs"
+  | "dpad_up"
+  | "dpad_down"
+  | "dpad_left"
+  | "dpad_right"
+  | "view"
+  | "menu"
+  | "l4"
+  | "r4"
+  | "l5"
+  | "r5"
+  | "touchpad";
+
+export type GameModeStyle = "popup" | "fullscreen";
+
+export type RadialSlotId =
+  | "scan"
+  | "read_along"
+  | "auto_ocr"
+  | "text_hooker"
+  | "recent_text"
+  | "mine_latest"
+  | "pause_game"
+  | "show_kyaru"
+  | "settings";
+
+export interface RadialMenuConfig {
+  slots: RadialSlotId[];
+  baseColor: string;
+  accentColor: string;
+  opacity: number;
+  shortcuts?: Partial<Record<RadialSlotId, string>>;
+}
+
+export interface PlayGamepadConfig {
+  enabled: boolean;
+  menuChord: GamepadButton[];
+  steamDeckMenuButton: GamepadButton | null;
+  keyboardFallback: string;
+  lookupGamepadButton: GamepadButton | null;
+  scanAfterButtonPress: boolean;
+  scanTriggerButton: GamepadButton | null;
+  scanAfterDelayMs: number;
+  familyOverride: GamepadFamily | null;
+  deadzone: number;
+}
+
+export type PlayGamepadEventKind =
+  | "button_down"
+  | "button_up"
+  | "stick_move"
+  | "chord_triggered"
+  | "lookup_hold_change"
+  | "scan_after_press"
+  | "device_connected"
+  | "device_disconnected";
+
+export interface StickAxis {
+  x: number;
+  y: number;
+}
+
+export interface PlayGamepadDevice {
+  id: string;
+  name: string;
+  vendorId: number;
+  productId: number;
+  family: GamepadFamily;
+  backend: string;
+  connected: boolean;
+}
+
+export interface PlayGamepadStatus {
+  supported: boolean;
+  running: boolean;
+  devices: PlayGamepadDevice[];
+  activeFamily: GamepadFamily;
+  pressedButtons: GamepadButton[];
+  leftStick: StickAxis;
+  rightStick: StickAxis;
+  lastEventAtMs: number | null;
+}
+
+export interface PlayGamepadEvent {
+  kind: PlayGamepadEventKind;
+  deviceId: string;
+  deviceName: string;
+  family: GamepadFamily;
+  button?: GamepadButton | null;
+  pressedButtons: GamepadButton[];
+  leftStick: StickAxis;
+  rightStick: StickAxis;
+  lookupHeld: boolean;
+  timestampMs: number;
+}
+
 export interface OverlayConfig {
   mode: OverlayMode;
   opacity: number;
@@ -4975,6 +5086,10 @@ export interface OverlayConfig {
   hoverDelayMs?: number;
   showHintBar?: boolean;
   keepCursorVisible?: boolean;
+  gameModeStyle?: GameModeStyle;
+  showReadAlongBar?: boolean;
+  gamepad?: PlayGamepadConfig;
+  radialMenu?: RadialMenuConfig;
 }
 
 export interface UpdateOverlayConfigInput {
@@ -5005,6 +5120,10 @@ export interface UpdateOverlayConfigInput {
   hoverDelayMs?: number;
   showHintBar?: boolean;
   keepCursorVisible?: boolean;
+  gameModeStyle?: GameModeStyle;
+  showReadAlongBar?: boolean;
+  gamepad?: PlayGamepadConfig;
+  radialMenu?: RadialMenuConfig;
 }
 
 export interface GlyphAlignmentSpan {

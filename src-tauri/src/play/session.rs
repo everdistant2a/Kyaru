@@ -36,6 +36,7 @@ use super::capture_bridge::{
     CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
     LocalTextObserverStatus, NormalizedRect,
 };
+use super::gamepad::{GamepadManager, PlayGamepadEvent, PlayGamepadStatus};
 use super::ocr::{
     attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines,
     group_ocr_lines_into_blocks, list_ocr_engines, resolve_auto_ocr_watcher_label, run_ocr_engine,
@@ -551,6 +552,7 @@ struct PlayControllerInner {
     runtime: Mutex<ActiveRuntime>,
     overlay_platform: Mutex<OverlayPlatformManager>,
     overlay_input: Mutex<OverlayInputManager>,
+    gamepad: GamepadManager,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     launch_logs: super::launcher::LaunchLogManager,
     active_launches: super::launcher::ActiveLaunchTracker,
@@ -632,6 +634,7 @@ impl PlayController {
         let mut initial_overlay_config: OverlayConfig =
             load_json_or_default(&app_data_dir.join("play").join("overlay_config.json"));
         initial_overlay_config.apply_patch(UpdateOverlayConfigInput::default());
+        let initial_gamepad_config = initial_overlay_config.gamepad.clone();
         let initial_runtime = ActiveRuntime {
             overlay_config: initial_overlay_config,
             ocr_engine: Some(ocr_settings.active_engine),
@@ -681,41 +684,53 @@ impl PlayController {
             let _ = log_tx_clone.send(ev);
         }));
 
-        Self {
-            inner: Arc::new(PlayControllerInner {
-                app_data_dir,
-                resource_dirs,
-                db,
-                telemetry,
-                capture: CaptureManager::new(),
-                profiles: Mutex::new(profiles),
-                custom_hook_processes: Mutex::new(custom_hook_processes),
-                replacements: Mutex::new(replacements),
-                texthooker_settings: Mutex::new(texthooker_settings),
-                ocr_ctx,
-                ocr_observers: Mutex::new(ocr_observers),
-                ocr_settings: Mutex::new(ocr_settings),
-                ocr_last_cache: Mutex::new(VecDeque::with_capacity(8)),
-                ocr_auto_status: Mutex::new(ocr_auto_status),
-                ocr_auto_cancel: Mutex::new(None),
-                ocr_hover_paused: AtomicBool::new(false),
-                ocr_hover_notify: tokio::sync::Notify::new(),
-                runtime: Mutex::new(initial_runtime),
-                overlay_platform: Mutex::new(OverlayPlatformManager::new()),
-                overlay_input: Mutex::new(OverlayInputManager::new()),
-                engine_cancel: Mutex::new(None),
-                launch_logs,
-                active_launches: super::launcher::ActiveLaunchTracker::default(),
-                runtime_tasks: super::runtime::tasks::RuntimeTaskManager::new(),
-                state_tx,
-                line_tx,
-                overlay_tx,
-                engine_progress_tx,
-                ocr_model_progress_tx,
-                launch_log_tx,
-                runtime_task_tx,
-            }),
-        }
+        let inner = Arc::new(PlayControllerInner {
+            app_data_dir,
+            resource_dirs,
+            db,
+            telemetry,
+            capture: CaptureManager::new(),
+            profiles: Mutex::new(profiles),
+            custom_hook_processes: Mutex::new(custom_hook_processes),
+            replacements: Mutex::new(replacements),
+            texthooker_settings: Mutex::new(texthooker_settings),
+            ocr_ctx,
+            ocr_observers: Mutex::new(ocr_observers),
+            ocr_settings: Mutex::new(ocr_settings),
+            ocr_last_cache: Mutex::new(VecDeque::with_capacity(8)),
+            ocr_auto_status: Mutex::new(ocr_auto_status),
+            ocr_auto_cancel: Mutex::new(None),
+            ocr_hover_paused: AtomicBool::new(false),
+            ocr_hover_notify: tokio::sync::Notify::new(),
+            runtime: Mutex::new(initial_runtime),
+            overlay_platform: Mutex::new(OverlayPlatformManager::new()),
+            overlay_input: Mutex::new(OverlayInputManager::new()),
+            gamepad: GamepadManager::new(initial_gamepad_config),
+            engine_cancel: Mutex::new(None),
+            launch_logs,
+            active_launches: super::launcher::ActiveLaunchTracker::default(),
+            runtime_tasks: super::runtime::tasks::RuntimeTaskManager::new(),
+            state_tx,
+            line_tx,
+            overlay_tx,
+            engine_progress_tx,
+            ocr_model_progress_tx,
+            launch_log_tx,
+            runtime_task_tx,
+        });
+
+        let weak_inner = Arc::downgrade(&inner);
+        inner.gamepad.set_lookup_hold_callback(Arc::new(move |held| {
+            if let Some(strong) = weak_inner.upgrade() {
+                let mut input = strong
+                    .overlay_input
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let _ = input.set_gamepad_lookup_held(held);
+            }
+        }));
+
+        Self { inner }
     }
 
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
@@ -724,11 +739,31 @@ impl PlayController {
             .overlay_platform
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        mgr.set_app_handle(handle);
+        mgr.set_app_handle(handle.clone());
         let status = mgr.status();
         drop(mgr);
+        {
+            let mut input = self
+                .inner
+                .overlay_input
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            input.set_app_handle(handle);
+        }
         let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.overlay_platform_status = status;
+    }
+
+    pub fn start_gamepad_monitor(&self) {
+        self.inner.gamepad.start();
+    }
+
+    pub fn get_gamepad_status(&self) -> PlayGamepadStatus {
+        self.inner.gamepad.status()
+    }
+
+    pub fn subscribe_gamepad(&self) -> broadcast::Receiver<PlayGamepadEvent> {
+        self.inner.gamepad.subscribe()
     }
 
     pub fn ocr_context(&self) -> Arc<OcrContext> {
@@ -4020,6 +4055,7 @@ impl PlayController {
                 .join("overlay_config.json"),
             &saved_cfg,
         );
+        self.inner.gamepad.update_config(saved_cfg.gamepad.clone());
         self.cancel_auto_ocr_if_disabled();
         let now = chrono::Utc::now().timestamp_millis();
         self.sync_overlay_platform(None, now)

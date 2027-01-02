@@ -14,6 +14,7 @@ import type {
   OverlayStateSnapshot,
   UpdateOverlayConfigInput,
 } from "../services/types";
+import { PlayControllerSettings } from "./PlayControllerSettings";
 
 export interface OverlayAppearanceSettingsProps {
   services: AppServices;
@@ -640,6 +641,13 @@ export function OverlayAppearanceSettings({
           />
         </label>
       </div>
+
+      <PlayControllerSettings
+        services={services}
+        config={config}
+        disabled={disabled}
+        onOverlayUpdated={onOverlayUpdated}
+      />
     </div>
   );
 }

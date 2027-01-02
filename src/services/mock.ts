@@ -741,6 +741,36 @@ export function createMockServices(): AppServices {
       hoverDelayMs: 220,
       showHintBar: true,
       keepCursorVisible: false,
+      gameModeStyle: "popup",
+      showReadAlongBar: true,
+      gamepad: {
+        enabled: true,
+        menuChord: ["ls", "rs"],
+        steamDeckMenuButton: "r4",
+        keyboardFallback: "Shift+F9",
+        lookupGamepadButton: null,
+        scanAfterButtonPress: false,
+        scanTriggerButton: "a",
+        scanAfterDelayMs: 350,
+        familyOverride: null,
+        deadzone: 0.22,
+      },
+      radialMenu: {
+        slots: [
+          "scan",
+          "read_along",
+          "auto_ocr",
+          "recent_text",
+          "mine_latest",
+          "pause_game",
+          "show_kyaru",
+          "settings",
+        ],
+        baseColor: "#18181b",
+        accentColor: "#facc15",
+        opacity: 0.92,
+        shortcuts: {},
+      },
     },
     currentLineId: null,
     currentText: "",
@@ -777,6 +807,19 @@ export function createMockServices(): AppServices {
   const mockPlayOverlayListeners = new Set<
     (snap: import("./types").OverlayStateSnapshot) => void
   >();
+  const mockPlayGamepadListeners = new Set<
+    (ev: import("./types").PlayGamepadEvent) => void
+  >();
+  const mockPlayGamepadStatus: import("./types").PlayGamepadStatus = {
+    supported: true,
+    running: true,
+    devices: [],
+    activeFamily: "xbox",
+    pressedButtons: [],
+    leftStick: { x: 0, y: 0 },
+    rightStick: { x: 0, y: 0 },
+    lastEventAtMs: null,
+  };
   const mockPlayOpenSettingsListeners = new Set<
     (appKey: string | null) => void
   >();
@@ -11376,6 +11419,33 @@ export function createMockServices(): AppServices {
         ...(patch.keepCursorVisible !== undefined
           ? { keepCursorVisible: patch.keepCursorVisible }
           : {}),
+        ...(patch.gameModeStyle !== undefined
+          ? { gameModeStyle: patch.gameModeStyle }
+          : {}),
+        ...(patch.showReadAlongBar !== undefined
+          ? { showReadAlongBar: patch.showReadAlongBar }
+          : {}),
+        ...(patch.gamepad !== undefined
+          ? {
+              gamepad: {
+                ...patch.gamepad,
+                scanAfterDelayMs: Math.min(
+                  3000,
+                  Math.max(50, Math.round(patch.gamepad.scanAfterDelayMs)),
+                ),
+                deadzone: clampOpacity(patch.gamepad.deadzone, 0.05, 0.6),
+              },
+            }
+          : {}),
+        ...(patch.radialMenu !== undefined
+          ? {
+              radialMenu: {
+                ...patch.radialMenu,
+                slots: patch.radialMenu.slots.slice(0, 8),
+                opacity: clampOpacity(patch.radialMenu.opacity, 0.2, 1),
+              },
+            }
+          : {}),
       };
       if (patch.groupTextRegions !== undefined) {
         mockOcrSettings = {
@@ -11498,6 +11568,17 @@ export function createMockServices(): AppServices {
         cb(key);
       }
     },
+    async getPlayGamepadStatus() {
+      return {
+        ...mockPlayGamepadStatus,
+        activeFamily:
+          mockPlayOverlay.config.gamepad?.familyOverride ??
+          mockPlayGamepadStatus.activeFamily,
+      };
+    },
+    async showKyaruMainWindow() {
+      // No-op in browser mock
+    },
     async listRemotePlayCatalog() {
       return Array.from(works.values())
         .filter((w) => w.category === "Playing" && w.status === "Active")
@@ -11589,6 +11670,12 @@ export function createMockServices(): AppServices {
       mockPlayOverlayListeners.add(cb);
       return () => {
         mockPlayOverlayListeners.delete(cb);
+      };
+    },
+    subscribePlayGamepad(cb) {
+      mockPlayGamepadListeners.add(cb);
+      return () => {
+        mockPlayGamepadListeners.delete(cb);
       };
     },
     subscribePlayOpenTexthookerSettings(cb) {

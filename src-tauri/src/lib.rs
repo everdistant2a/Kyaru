@@ -1027,6 +1027,21 @@ pub fn run() {
                     let _ = play_for_ptr_poll.poll_overlay_pointer();
                 }
             });
+            play.start_gamepad_monitor();
+            let play_gamepad_events = app.handle().clone();
+            let mut play_gamepad_rx = play.subscribe_gamepad();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_gamepad_rx.recv().await {
+                        Ok(ev) => {
+                            let _ = play_gamepad_events
+                                .emit(crate::play::PLAY_GAMEPAD_EVENT_NAME, &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
             let play_engine_progress_events = app.handle().clone();
             let mut play_engine_progress_rx = play.subscribe_engine_progress();
             tauri::async_runtime::spawn(async move {
@@ -1396,6 +1411,8 @@ pub fn run() {
             commands::set_play_lookup_pause_cmd,
             commands::get_play_overlay_vocab_marks_cmd,
             commands::open_play_texthooker_settings_cmd,
+            commands::get_play_gamepad_status_cmd,
+            commands::show_kyaru_main_window_cmd,
             commands::get_desktop_qol_settings_cmd,
             commands::save_desktop_qol_settings_cmd,
             commands::set_discord_activity_cmd,
