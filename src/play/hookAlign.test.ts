@@ -30,6 +30,10 @@ function makeOverlayState(
       gamescopeDetected: false,
       nonActivatingSupported: true,
       windowTitle: "Kyaru — Overlay",
+      overlaySupported: true,
+      nativeWindowActive: false,
+      excludeFromCapture: true,
+      bounds: { x: 0, y: 0, width: 1280, height: 720 },
     },
     ...overrides,
   };

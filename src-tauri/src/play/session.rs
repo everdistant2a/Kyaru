@@ -32,8 +32,9 @@ use super::audio_ring::{
     LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
 };
 use super::capture_bridge::{
-    CaptureFrame, CaptureManager, CapturePreviewSnapshot, CaptureRequest, CaptureSource,
-    CaptureSourceInfo, CaptureStatusOverview, LocalTextObserverStatus, NormalizedRect,
+    CaptureFrame, CaptureManager, CapturePreviewSnapshot, CaptureRect, CaptureRequest,
+    CaptureSource, CaptureSourceInfo, CaptureStatusOverview, LocalTextObserverStatus,
+    NormalizedRect,
 };
 use super::ocr::{
     filter_furigana_lines, group_ocr_lines_into_blocks, list_ocr_engines,
@@ -43,9 +44,10 @@ use super::ocr::{
 };
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayStateSnapshot, ShowCardMode, UpdateOverlayConfigInput,
-    GAMESCOPE_LEASE_MS,
+    OverlayConfig, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,
+    UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
 };
+use super::overlay_platform::OverlayPlatformManager;
 use super::pause_guard::PauseGuard;
 use super::profiles::{
     apply_profile_update, load_profiles, save_profiles, GameLaunchProfile, HookEngineKind,
@@ -230,6 +232,7 @@ struct ActiveRuntime {
     auto_pick_note: Option<String>,
     overlay_visible: bool,
     overlay_config: OverlayConfig,
+    overlay_platform_status: OverlayPlatformStatus,
     aligned_spans: Vec<GlyphAlignmentSpan>,
     gamescope_lease_until_ms: Option<i64>,
     line_ring: LineSnapshotRing,
@@ -267,6 +270,7 @@ impl Default for ActiveRuntime {
             auto_pick_note: None,
             overlay_visible: false,
             overlay_config: OverlayConfig::default(),
+            overlay_platform_status: detect_overlay_platform(),
             aligned_spans: Vec::new(),
             gamescope_lease_until_ms: None,
             line_ring: LineSnapshotRing::default(),
@@ -322,7 +326,7 @@ impl ActiveRuntime {
             aligned_spans: self.aligned_spans.clone(),
             lookup_paused: self.pause_guard.is_paused(),
             gamescope_lease_until_ms: self.gamescope_lease_until_ms,
-            platform: detect_overlay_platform(),
+            platform: self.overlay_platform_status.clone(),
         }
     }
 }
@@ -495,6 +499,7 @@ struct PlayInner {
     ocr_auto_status: Mutex<OcrAutoStatus>,
     ocr_auto_cancel: Mutex<Option<Arc<AtomicBool>>>,
     runtime: Mutex<ActiveRuntime>,
+    overlay_platform: Mutex<OverlayPlatformManager>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     launch_logs: super::launcher::LaunchLogManager,
     active_launches: super::launcher::ActiveLaunchTracker,
@@ -601,6 +606,7 @@ impl PlayController {
                 ocr_auto_status: Mutex::new(ocr_auto_status),
                 ocr_auto_cancel: Mutex::new(None),
                 runtime: Mutex::new(ActiveRuntime::default()),
+                overlay_platform: Mutex::new(OverlayPlatformManager::new()),
                 engine_cancel: Mutex::new(None),
                 launch_logs,
                 active_launches: super::launcher::ActiveLaunchTracker::default(),
@@ -614,6 +620,19 @@ impl PlayController {
                 runtime_task_tx,
             }),
         }
+    }
+
+    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+        let mut mgr = self
+            .inner
+            .overlay_platform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        mgr.set_app_handle(handle);
+        let status = mgr.status();
+        drop(mgr);
+        let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.overlay_platform_status = status;
     }
 
     pub fn ocr_context(&self) -> Arc<OcrContext> {
@@ -3284,6 +3303,42 @@ impl PlayController {
         line_event
     }
 
+    fn sync_overlay_platform(
+        &self,
+        target_bounds: Option<CaptureRect>,
+        now_ms: i64,
+    ) -> OverlayStateSnapshot {
+        let (visible, config, source_id, lease_until) = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                rt.overlay_visible,
+                rt.overlay_config.clone(),
+                rt.capture_source_id.clone(),
+                rt.gamescope_lease_until_ms,
+            )
+        };
+        let status = self
+            .inner
+            .overlay_platform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sync(
+                visible,
+                &config,
+                source_id.as_deref(),
+                target_bounds,
+                lease_until,
+                now_ms,
+            );
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.overlay_platform_status = status;
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        snap
+    }
+
     pub fn get_overlay_state(&self) -> OverlayStateSnapshot {
         self.inner
             .runtime
@@ -3293,36 +3348,60 @@ impl PlayController {
     }
 
     pub fn update_overlay_config(&self, patch: UpdateOverlayConfigInput) -> OverlayStateSnapshot {
-        let snap = {
+        {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.overlay_config.apply_patch(patch);
             if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
                 let _ = rt.pause_guard.resume_all();
             }
-            rt.overlay_snapshot()
-        };
-        let _ = self.inner.overlay_tx.send(snap.clone());
-        snap
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        self.sync_overlay_platform(None, now)
     }
 
     pub fn toggle_overlay(&self, visible: Option<bool>) -> OverlayStateSnapshot {
         let now = chrono::Utc::now().timestamp_millis();
-        let snap = {
+        let source_id = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             let next = visible.unwrap_or(!rt.overlay_visible);
             rt.overlay_visible = next;
             if next {
-                if detect_overlay_platform().gamescope_detected {
+                if rt.overlay_platform_status.gamescope_detected {
                     rt.gamescope_lease_until_ms = Some(now + GAMESCOPE_LEASE_MS);
                 }
             } else {
                 rt.gamescope_lease_until_ms = None;
                 let _ = rt.pause_guard.resume_all();
             }
-            rt.overlay_snapshot()
+            rt.capture_source_id.clone()
         };
-        let _ = self.inner.overlay_tx.send(snap.clone());
-        snap
+        let target_bounds = source_id.and_then(|sid| {
+            self.inner
+                .capture
+                .enumerate()
+                .ok()
+                .and_then(|sources| sources.into_iter().find(|s| s.id == sid))
+                .and_then(|s| s.bounds)
+        });
+        self.sync_overlay_platform(target_bounds, now)
+    }
+
+    pub fn update_overlay_source_bounds(&self, bounds: Option<CaptureRect>) -> OverlayStateSnapshot {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.sync_overlay_platform(bounds, now)
+    }
+
+    pub fn set_overlay_game_focused(&self, focused: bool) -> OverlayStateSnapshot {
+        {
+            let mut mgr = self
+                .inner
+                .overlay_platform
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            mgr.set_game_focused(focused);
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        self.sync_overlay_platform(None, now)
     }
 
     pub fn set_gamepad_mode(&self, mode: GamepadMode) -> OverlayStateSnapshot {
@@ -3530,6 +3609,11 @@ impl PlayController {
             .ocr_ctx
             .model_store
             .shutdown(std::time::Duration::from_secs(2));
+        self.inner
+            .overlay_platform
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutdown();
         let _ = self.stop_hook_session().await;
     }
 }
@@ -4248,7 +4332,7 @@ mod tests {
 
         // 1-LSB noise across pixels with same dHash is ignored.
         let mut noisy = base_rgba.clone();
-        for p in noisy.chunks_exact_mut(4).take(500) {
+        for p in noisy.as_chunks_mut::<4>().0.iter_mut().take(500) {
             p[0] = 21;
             p[1] = 21;
             p[2] = 21;
@@ -4258,7 +4342,7 @@ mod tests {
 
         // A small bright text change (~0.4% of pixels) is detected even when dHash is unchanged.
         let mut text_changed = base_rgba;
-        for p in text_changed.chunks_exact_mut(4).take(40) {
+        for p in text_changed.as_chunks_mut::<4>().0.iter_mut().take(40) {
             p[0] = 240;
             p[1] = 240;
             p[2] = 240;

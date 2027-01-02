@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::capture_bridge::NormalizedRect;
+use super::capture_bridge::{CaptureRect, NormalizedRect};
 use super::ocr::OcrLine;
 use super::text_hook::pick::normalize as normalize_for_match;
 
@@ -81,6 +81,8 @@ pub struct OverlayConfig {
     pub auto_align: bool,
     #[serde(default = "default_true")]
     pub separate_speaker_names: bool,
+    #[serde(default = "default_true")]
+    pub exclude_from_capture: bool,
 }
 
 impl Default for OverlayConfig {
@@ -104,6 +106,7 @@ impl Default for OverlayConfig {
             card_look: CardLook::Theme,
             auto_align: true,
             separate_speaker_names: true,
+            exclude_from_capture: true,
         }
     }
 }
@@ -137,6 +140,8 @@ pub struct UpdateOverlayConfigInput {
     pub auto_align: Option<bool>,
     #[serde(default)]
     pub separate_speaker_names: Option<bool>,
+    #[serde(default)]
+    pub exclude_from_capture: Option<bool>,
 }
 
 impl OverlayConfig {
@@ -180,6 +185,9 @@ impl OverlayConfig {
         if let Some(sep) = patch.separate_speaker_names {
             self.separate_speaker_names = sep;
         }
+        if let Some(efc) = patch.exclude_from_capture {
+            self.exclude_from_capture = efc;
+        }
         // Kimochi invariant: Transparent card look always keeps Auto align locked on.
         if self.card_look == CardLook::Transparent {
             self.auto_align = true;
@@ -209,6 +217,10 @@ pub struct OverlayPlatformStatus {
     pub gamescope_detected: bool,
     pub non_activating_supported: bool,
     pub window_title: String,
+    pub overlay_supported: bool,
+    pub native_window_active: bool,
+    pub exclude_from_capture: bool,
+    pub bounds: Option<CaptureRect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,10 +245,19 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
         let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
         let gamescope = std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
+        let niri = std::env::var_os("NIRI_SOCKET").is_some();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let kwin = std::env::var_os("KDE_FULL_SESSION").is_some() || desktop.contains("kde");
         let compositor = if gamescope {
             "gamescope".to_string()
         } else if hypr {
             "hyprland".to_string()
+        } else if niri {
+            "niri".to_string()
+        } else if kwin && wayland {
+            "kwin".to_string()
         } else if wayland {
             "wayland".to_string()
         } else {
@@ -247,9 +268,11 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
                 "/usr/lib/libgtk-layer-shell.so.0",
                 "/usr/lib64/libgtk-layer-shell.so.0",
                 "/usr/lib/x86_64-linux-gnu/libgtk-layer-shell.so.0",
+                "/usr/lib/aarch64-linux-gnu/libgtk-layer-shell.so.0",
             ]
             .iter()
             .any(|p| std::path::Path::new(p).exists());
+        let overlay_supported = !wayland || layer_shell_available || gamescope;
         OverlayPlatformStatus {
             os,
             compositor,
@@ -257,6 +280,10 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
             gamescope_detected: gamescope,
             non_activating_supported: layer_shell_available || hypr || !wayland,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
+            overlay_supported,
+            native_window_active: false,
+            exclude_from_capture: false,
+            bounds: None,
         }
     }
     #[cfg(target_os = "windows")]
@@ -268,17 +295,25 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
             gamescope_detected: false,
             non_activating_supported: true,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
+            overlay_supported: true,
+            native_window_active: false,
+            exclude_from_capture: true,
+            bounds: None,
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         OverlayPlatformStatus {
             os,
-            compositor: "native".to_string(),
+            compositor: "unsupported".to_string(),
             layer_shell_available: false,
             gamescope_detected: false,
-            non_activating_supported: true,
+            non_activating_supported: false,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
+            overlay_supported: false,
+            native_window_active: false,
+            exclude_from_capture: false,
+            bounds: None,
         }
     }
 }

@@ -68,7 +68,6 @@ import { HookProcessDialog } from "./HookProcessDialog";
 import { OcrCropModal } from "./OcrCropModal";
 import { OcrModelMenu } from "./OcrModelMenu";
 import { OcrSettingsModal } from "./OcrSettingsModal";
-import { PlayOverlayView } from "./PlayOverlayView";
 import { SourcePickerModal } from "./SourcePickerModal";
 import { TexthookerSettingsModal } from "./TexthookerSettingsModal";
 
@@ -1012,6 +1011,7 @@ export function HookWorkbench({
   const handleToggleOverlay = useCallback(
     async (visible?: boolean) => {
       if (overlayBusy) return;
+      if (overlay?.platform.overlaySupported === false) return;
       setOverlayBusy(true);
       setError(null);
       try {
@@ -1023,7 +1023,7 @@ export function HookWorkbench({
         setOverlayBusy(false);
       }
     },
-    [overlayBusy, services],
+    [overlay?.platform.overlaySupported, overlayBusy, services],
   );
 
   const handleToggleGamepadMode = useCallback(async () => {
@@ -1062,9 +1062,8 @@ export function HookWorkbench({
     [miningBusy, services, showMinedConfirmation],
   );
 
-  // Shift+M shortcut when overlay is NOT visible (PlayOverlayView owns Shift+M while mounted)
+  // Shift+M shortcut owned by HookWorkbench when focused
   useEffect(() => {
-    if (overlay?.visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         isEditableTarget(event.target) ||
@@ -1085,7 +1084,7 @@ export function HookWorkbench({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleMineLine, overlay?.visible]);
+  }, [handleMineLine]);
 
   const handleScanOcr = useCallback(async () => {
     if (!selectedSource || scanningOcr) return;
@@ -1744,9 +1743,11 @@ export function HookWorkbench({
             <button
               type="button"
               aria-pressed={isOverlayVisible}
-              disabled={overlayBusy}
+              disabled={
+                overlayBusy || overlay?.platform.overlaySupported === false
+              }
               onClick={() => void handleToggleOverlay()}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                 isOverlayVisible
                   ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
                   : "border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] text-[var(--m3-on-surface)] hover:bg-[var(--m3-surface-high)]"
@@ -1783,6 +1784,15 @@ export function HookWorkbench({
               </span>
             </button>
           </div>
+
+          {overlay?.platform.overlaySupported === false && (
+            <p
+              role="status"
+              className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-200"
+            >
+              Overlay unavailable
+            </p>
+          )}
 
           <div className="border-t border-[var(--border-subtle)] pt-2.5">
             <button
@@ -2262,17 +2272,6 @@ export function HookWorkbench({
                 </span>
               )}
             </div>
-          )}
-
-          {overlay?.visible && (
-            <PlayOverlayView
-              services={services}
-              overlay={overlay}
-              workUid={snapshot.workUid ?? boundGame?.workUid ?? null}
-              onOverlayChange={setOverlay}
-              onMineLatest={() => void handleMineLine()}
-              onClose={() => void handleToggleOverlay(false)}
-            />
           )}
 
           {logLookup && (

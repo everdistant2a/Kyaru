@@ -726,6 +726,7 @@ export function createMockServices(): AppServices {
       cardLook: "theme",
       autoAlign: true,
       separateSpeakerNames: true,
+      excludeFromCapture: true,
     },
     currentLineId: null,
     currentText: "",
@@ -739,6 +740,10 @@ export function createMockServices(): AppServices {
       gamescopeDetected: false,
       nonActivatingSupported: true,
       windowTitle: "Kyaru — Overlay",
+      overlaySupported: true,
+      nativeWindowActive: false,
+      excludeFromCapture: true,
+      bounds: { x: 0, y: 0, width: 1280, height: 720 },
     },
   };
   const mockPlayOverlayListeners = new Set<
@@ -11244,6 +11249,9 @@ export function createMockServices(): AppServices {
         ...(patch.separateSpeakerNames !== undefined
           ? { separateSpeakerNames: patch.separateSpeakerNames }
           : {}),
+        ...(patch.excludeFromCapture !== undefined
+          ? { excludeFromCapture: patch.excludeFromCapture }
+          : {}),
       };
       if (nextConfig.cardLook === "transparent") {
         nextConfig.autoAlign = true;
@@ -11256,6 +11264,10 @@ export function createMockServices(): AppServices {
           patch.autoPauseOnLookup === false
             ? false
             : mockPlayOverlay.lookupPaused,
+        platform: {
+          ...mockPlayOverlay.platform,
+          excludeFromCapture: nextConfig.excludeFromCapture ?? true,
+        },
       };
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
       return { ...mockPlayOverlay };
@@ -11266,6 +11278,10 @@ export function createMockServices(): AppServices {
         ...mockPlayOverlay,
         visible: next,
         lookupPaused: next ? mockPlayOverlay.lookupPaused : false,
+        platform: {
+          ...mockPlayOverlay.platform,
+          nativeWindowActive: next && mockPlayOverlay.platform.overlaySupported,
+        },
       };
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
       return { ...mockPlayOverlay };

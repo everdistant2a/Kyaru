@@ -963,6 +963,7 @@ pub fn run() {
                 db.clone(),
                 telemetry.clone(),
             );
+            play.set_app_handle(app.handle().clone());
             app.state::<crate::connect::ConnectController>()
                 .attach_play_controller(play.clone());
             let play_state_events = app.handle().clone();

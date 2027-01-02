@@ -8,6 +8,7 @@ pub mod env_presets;
 pub mod launcher;
 pub mod ocr;
 pub mod overlay;
+pub mod overlay_platform;
 pub mod pause_guard;
 pub mod profiles;
 pub mod regedit;
@@ -37,6 +38,7 @@ pub use overlay::{
     OverlayConfig, OverlayMode, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,
     UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
 };
+pub use overlay_platform::{OverlayPlatformManager, OVERLAY_PAGE_PATH, OVERLAY_WINDOW_LABEL};
 pub use pause_guard::PauseGuard;
 pub use profiles::{
     GameLaunchProfile, GameLauncherKind, HookEngineKind, HookSignature, PlayShelfGame,

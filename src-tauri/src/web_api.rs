@@ -6248,31 +6248,39 @@ struct SetPauseBody {
     paused: bool,
 }
 
+fn mark_web_overlay_status(
+    mut snap: crate::play::OverlayStateSnapshot,
+) -> crate::play::OverlayStateSnapshot {
+    snap.platform.overlay_supported = false;
+    snap.platform.native_window_active = false;
+    snap
+}
+
 async fn get_play_overlay_state_handler(
     State(state): State<AppState>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(state.play.get_overlay_state())
+    Json(mark_web_overlay_status(state.play.get_overlay_state()))
 }
 
 async fn update_play_overlay_config_handler(
     State(state): State<AppState>,
     Json(patch): Json<crate::play::UpdateOverlayConfigInput>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(state.play.update_overlay_config(patch))
+    Json(mark_web_overlay_status(state.play.update_overlay_config(patch)))
 }
 
 async fn toggle_play_overlay_handler(
     State(state): State<AppState>,
     Json(body): Json<ToggleOverlayBody>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(state.play.toggle_overlay(body.visible))
+    Json(mark_web_overlay_status(state.play.toggle_overlay(body.visible)))
 }
 
 async fn align_play_overlay_ocr_handler(
     State(state): State<AppState>,
     Json(body): Json<OcrLinesBody>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(state.play.align_overlay_with_ocr(body.lines))
+    Json(mark_web_overlay_status(state.play.align_overlay_with_ocr(body.lines)))
 }
 
 async fn list_play_line_snapshots_handler(

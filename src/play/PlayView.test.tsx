@@ -904,12 +904,10 @@ describe("PlayView", () => {
     });
   });
 
-  it("opens Play Overlay, toggles Overlay & Gamepad from Overlay Card, switches Floating Card vs In-Place Aligned, and triggers Auto-pause on lookup", async () => {
+  it("toggles OS overlay and Gamepad mode from Overlay Card without rendering an inline overlay stage", async () => {
     const services = createMockServices();
     const toggleOverlaySpy = vi.spyOn(services, "togglePlayOverlay");
     const updateConfigSpy = vi.spyOn(services, "updatePlayOverlayConfig");
-    const alignSpy = vi.spyOn(services, "alignPlayOverlayOcr");
-    const lookupPauseSpy = vi.spyOn(services, "setPlayLookupPause");
 
     render(<PlayView services={services} />);
 
@@ -942,64 +940,23 @@ describe("PlayView", () => {
       expect(within(workbench).getByText(/Attached via luna/i)).toBeTruthy();
     });
 
-    // Open Tools footer to ingest a Japanese dialogue line
-    fireEvent.click(
-      within(workbench).getByRole("button", {
-        name: /Tools \/ Manual H-Code & Test Line/i,
-      }),
-    );
-
-    const ingestInput = within(workbench).getByLabelText(
-      /Test \/ External Dialogue Line/i,
-    );
-    const dialogueLine = "今日は本当にいい天気だね";
-    fireEvent.change(ingestInput, { target: { value: dialogueLine } });
-    fireEvent.click(
-      within(workbench).getByRole("button", { name: /Ingest Line/i }),
-    );
-    await waitFor(() => {
-      expect(within(workbench).getByText(dialogueLine)).toBeTruthy();
-    });
-
-    // Toggle Overlay & Gamepad from Overlay Card
+    // Toggle OS Overlay from Overlay Card
     const overlayCard = within(workbench).getByLabelText(/^Overlay Card$/i);
     fireEvent.click(
       within(overlayCard).getByRole("button", { name: /Show Overlay/i }),
     );
 
-    const overlay = await within(workbench).findByRole("region", {
-      name: /Play Overlay/i,
-    });
-    expect(toggleOverlaySpy).toHaveBeenCalledWith(undefined);
-    expect(within(overlay).getByText("Kyaru — Overlay")).toBeTruthy();
-    expect(within(overlay).getByText("hyprland")).toBeTruthy();
-    expect(
-      overlay.querySelector('[data-overlay-mode="floating_card"]'),
-    ).toBeTruthy();
-
-    fireEvent.click(
-      within(overlay).getByLabelText(/Auto-pause on lookup/i),
-    );
     await waitFor(() => {
-      expect(updateConfigSpy).toHaveBeenCalledWith({
-        autoPauseOnLookup: true,
-      });
-    });
-
-    const floatingCard = overlay.querySelector(
-      '[data-overlay-mode="floating_card"]',
-    ) as HTMLElement;
-    const clickableSeg = within(floatingCard).getAllByRole("button")[0];
-    fireEvent.click(clickableSeg);
-
-    await waitFor(() => {
-      expect(lookupPauseSpy).toHaveBeenCalledWith(true);
+      expect(toggleOverlaySpy).toHaveBeenCalledWith(undefined);
       expect(
-        within(overlay).getByRole("region", {
-          name: /Overlay Lookup Trigger/i,
-        }),
+        within(overlayCard).getByRole("button", { name: /Hide Overlay/i }),
       ).toBeTruthy();
     });
+
+    // No legacy inline PlayOverlayView stage should exist in HookWorkbench
+    expect(
+      within(workbench).queryByRole("region", { name: /Play Overlay/i }),
+    ).toBeNull();
 
     // Toggle Gamepad Mode from Overlay Card
     fireEvent.click(
@@ -1014,29 +971,56 @@ describe("PlayView", () => {
       ).toBeTruthy();
     });
 
-    // Switch to In-Place Aligned and trigger Align with OCR
-    fireEvent.click(
-      within(overlay).getByRole("button", { name: /In-Place Aligned/i }),
+    // Quick options popover controls still update overlay config
+    fireEvent.change(
+      within(overlayCard).getByLabelText(/Overlay card look/i),
+      { target: { value: "dark" } },
     );
     await waitFor(() => {
-      expect(updateConfigSpy).toHaveBeenCalledWith({
-        mode: "in_place_aligned",
-      });
-      expect(
-        overlay.querySelector('[data-overlay-mode="in_place_aligned"]'),
-      ).toBeTruthy();
+      expect(updateConfigSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ cardLook: "dark" }),
+      );
+    });
+  });
+
+  it("disables Overlay toggle and displays 'Overlay unavailable' when overlaySupported is false", async () => {
+    const services = createMockServices();
+    const baseGetOverlay = services.getPlayOverlayState.bind(services);
+    vi.spyOn(services, "getPlayOverlayState").mockImplementation(async () => {
+      const snap = await baseGetOverlay();
+      return {
+        ...snap,
+        platform: {
+          ...snap.platform,
+          overlaySupported: false,
+          nativeWindowActive: false,
+        },
+      };
+    });
+    const toggleSpy = vi.spyOn(services, "togglePlayOverlay");
+
+    render(<PlayView services={services} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("STEINS;GATE")).toBeTruthy();
     });
 
-    fireEvent.click(
-      within(overlay).getByRole("button", { name: /Align with OCR/i }),
-    );
-    await waitFor(() => {
-      expect(alignSpy).toHaveBeenCalled();
-      const alignedStage = overlay.querySelector(
-        '[data-overlay-mode="in_place_aligned"]',
-      ) as HTMLElement;
-      expect(within(alignedStage).getByText(dialogueLine)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Hook Workbench/i }));
+    const workbench = await screen.findByRole("region", {
+      name: /Hook Workbench/i,
     });
+
+    const overlayCard = within(workbench).getByLabelText(/^Overlay Card$/i);
+    await waitFor(() => {
+      expect(within(overlayCard).getByText("Overlay unavailable")).toBeTruthy();
+    });
+
+    const showBtn = within(overlayCard).getByRole("button", {
+      name: /Show Overlay/i,
+    }) as HTMLButtonElement;
+    expect(showBtn.disabled).toBe(true);
+    fireEvent.click(showBtn);
+    expect(toggleSpy).not.toHaveBeenCalled();
   });
 
   it("mines a line from the snapshot ring via the per-line Mine button and Shift+M and shows confirmation toast", async () => {

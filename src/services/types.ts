@@ -4901,6 +4901,7 @@ export interface OverlayConfig {
   cardLook?: CardLook;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
+  excludeFromCapture?: boolean;
 }
 
 export interface UpdateOverlayConfigInput {
@@ -4917,6 +4918,7 @@ export interface UpdateOverlayConfigInput {
   cardLook?: CardLook;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
+  excludeFromCapture?: boolean;
 }
 
 export interface GlyphAlignmentSpan {
@@ -4936,6 +4938,10 @@ export interface OverlayPlatformStatus {
   gamescopeDetected: boolean;
   nonActivatingSupported: boolean;
   windowTitle: string;
+  overlaySupported: boolean;
+  nativeWindowActive: boolean;
+  excludeFromCapture: boolean;
+  bounds: CaptureRect | null;
 }
 
 export interface OverlayStateSnapshot {
