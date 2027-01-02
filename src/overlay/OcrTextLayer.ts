@@ -1,3 +1,4 @@
+import { normalizeForMatch } from "../play/hookAlign";
 import {
   computeLetterboxViewport,
   mapNormalizedRectToViewport,
@@ -20,6 +21,7 @@ import type {
 
 export const OCR_LOOKAHEAD_BOX_COUNT = 10;
 export const DEFAULT_OCR_SCAN_SLICE_CHARS = 32;
+export const HOOK_CARD_OVERLAP_THRESHOLD = 0.35;
 
 export type OcrBoxOrientation = "horizontal" | "vertical";
 
@@ -40,6 +42,40 @@ export interface OcrHitTestResult {
   range: Range | null;
 }
 
+export interface OcrReconcileBoxInput {
+  text: string;
+  rect?: Rect;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  sourceLineIndex?: number | null;
+  sourceLineIndices?: number[];
+}
+
+export interface ReconcileOcrBoxesInput<
+  T extends OcrReconcileBoxInput = OcrReconcileBoxInput,
+> {
+  boxes: T[];
+  hookText: string;
+  hookSessionActive: boolean;
+  ocrOtherText: boolean;
+  autoAlign: boolean;
+  cardVisible: boolean;
+  hookCardRect?: Rect | null;
+  alignedSpans?: GlyphAlignmentSpan[];
+}
+
+export interface ReconciledOcrBox<
+  T extends OcrReconcileBoxInput = OcrReconcileBoxInput,
+> {
+  item: T;
+  text: string;
+  rect: Rect;
+  hookEnhanced: boolean;
+  isDialogue: boolean;
+}
+
 export interface OcrTextLayerUpdateInput {
   snapshot: OverlayStateSnapshot;
   /** Whether to fall back to `snapshot.alignedSpans` when `ocrLines` is empty. */
@@ -47,6 +83,16 @@ export interface OcrTextLayerUpdateInput {
   /** Optional explicit container dimensions (useful for tests & resize observers). */
   viewportWidth?: number;
   viewportHeight?: number;
+  /** Whether a texthooker/clipboard/websocket hook session is active (not pure OCR). */
+  hookSessionActive?: boolean;
+  /** Whether OCR of non-dialogue on-screen text (menus, choices, HUDs) is enabled alongside hooking. */
+  ocrOtherText?: boolean;
+  /** Exact hooked dialogue text (defaults to `snapshot.currentText`). */
+  hookText?: string;
+  /** Whether the Hook Card is currently visible on screen. */
+  hookCardVisible?: boolean;
+  /** Current Hook Card rect in viewport pixels (for overlap suppression vs enhancement). */
+  hookCardRect?: Rect | null;
 }
 
 export interface OcrTextLayerCallbacks {
@@ -68,6 +114,7 @@ interface CandidateOcrItem {
   confidence: number;
   surface: BoxSurface | null;
   constituentLines?: OcrLine[];
+  sourceLineIndices?: number[];
 }
 
 interface RenderedOcrBox {
@@ -184,7 +231,10 @@ function unionLinesRect(lines: OcrLine[]): Rect {
   };
 }
 
-function blockToCandidate(block: OcrBlock): CandidateOcrItem | null {
+function blockToCandidate(
+  block: OcrBlock,
+  lineIndexLookup?: Map<OcrLine, number>,
+): CandidateOcrItem | null {
   const cleanText = block.text.replace(/\r?\n/g, "").trim();
   if (!cleanText) return null;
 
@@ -205,6 +255,14 @@ function blockToCandidate(block: OcrBlock): CandidateOcrItem | null {
   const surface =
     block.surface ?? block.lines.find((l) => l.surface)?.surface ?? null;
 
+  const sourceLineIndices: number[] = [];
+  if (lineIndexLookup) {
+    for (const line of block.lines) {
+      const idx = lineIndexLookup.get(line);
+      if (idx !== undefined) sourceLineIndices.push(idx);
+    }
+  }
+
   return {
     text: cleanText,
     x,
@@ -218,14 +276,21 @@ function blockToCandidate(block: OcrBlock): CandidateOcrItem | null {
         : 1,
     surface,
     constituentLines: block.lines.length > 0 ? block.lines : undefined,
+    sourceLineIndices:
+      sourceLineIndices.length > 0 ? sourceLineIndices : undefined,
   };
 }
 
 function lineToCandidate(
   line: OcrLine | GlyphAlignmentSpan,
+  fallbackIndex?: number,
 ): CandidateOcrItem | null {
   const cleanText = line.text.replace(/\r?\n/g, "").trim();
   if (!cleanText || line.width <= 0 || line.height <= 0) return null;
+  const sourceIdx =
+    "sourceLineIndex" in line && typeof line.sourceLineIndex === "number"
+      ? line.sourceLineIndex
+      : fallbackIndex;
   return {
     text: cleanText,
     x: line.x,
@@ -234,6 +299,7 @@ function lineToCandidate(
     height: line.height,
     confidence: line.confidence,
     surface: line.surface ?? null,
+    sourceLineIndices: sourceIdx !== undefined ? [sourceIdx] : undefined,
   };
 }
 
@@ -243,10 +309,17 @@ function extractCandidates(
 ): CandidateOcrItem[] {
   if (!snapshot.visible) return [];
 
+  const lineIndexLookup = new Map<OcrLine, number>();
+  if (snapshot.ocrLines) {
+    snapshot.ocrLines.forEach((line, idx) => {
+      lineIndexLookup.set(line, idx);
+    });
+  }
+
   if (snapshot.config.groupTextRegions) {
     if (snapshot.ocrBlocks && snapshot.ocrBlocks.length > 0) {
       return snapshot.ocrBlocks
-        .map(blockToCandidate)
+        .map((block) => blockToCandidate(block, lineIndexLookup))
         .filter((b): b is CandidateOcrItem => b !== null);
     }
     if (snapshot.ocrLines && snapshot.ocrLines.length > 0) {
@@ -258,6 +331,9 @@ function extractCandidates(
             return null;
           }
           const surface = g.lines.find((l) => l.surface)?.surface ?? null;
+          const sourceLineIndices = g.lines
+            .map((l) => lineIndexLookup.get(l))
+            .filter((idx): idx is number => idx !== undefined);
           return {
             text: cleanText,
             x: g.bounds.x,
@@ -267,6 +343,8 @@ function extractCandidates(
             confidence: 1,
             surface,
             constituentLines: g.lines,
+            sourceLineIndices:
+              sourceLineIndices.length > 0 ? sourceLineIndices : undefined,
           };
         })
         .filter((b): b is CandidateOcrItem => b !== null);
@@ -275,17 +353,367 @@ function extractCandidates(
 
   if (snapshot.ocrLines && snapshot.ocrLines.length > 0) {
     return snapshot.ocrLines
-      .map(lineToCandidate)
+      .map((line, idx) => lineToCandidate(line, idx))
       .filter((b): b is CandidateOcrItem => b !== null);
   }
 
   if (allowAlignedFallback && snapshot.alignedSpans.length > 0) {
     return snapshot.alignedSpans
-      .map(lineToCandidate)
+      .map((span) => lineToCandidate(span))
       .filter((b): b is CandidateOcrItem => b !== null);
   }
 
   return [];
+}
+
+function getReconcileBoxRect(box: OcrReconcileBoxInput): Rect {
+  if (box.rect) {
+    return box.rect;
+  }
+  return {
+    x: box.x ?? 0,
+    y: box.y ?? 0,
+    width: box.width ?? 0,
+    height: box.height ?? 0,
+  };
+}
+
+function computeIntersectionArea(a: Rect, b: Rect): number {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  if (x2 <= x1 || y2 <= y1) return 0;
+  return (x2 - x1) * (y2 - y1);
+}
+
+function computeBoxOverlapFraction(box: Rect, cover: Rect): number {
+  const area = box.width * box.height;
+  if (area <= 0 || cover.width <= 0 || cover.height <= 0) return 0;
+  return computeIntersectionArea(box, cover) / area;
+}
+
+function computeLcsLength(a: string[], b: string[]): number {
+  const n = Math.min(a.length, 400);
+  const m = Math.min(b.length, 400);
+  if (n === 0 || m === 0) return 0;
+  let prev = new Uint16Array(m + 1);
+  let curr = new Uint16Array(m + 1);
+  for (let i = 1; i <= n; i += 1) {
+    const ch = a[i - 1];
+    for (let j = 1; j <= m; j += 1) {
+      if (ch === b[j - 1]) {
+        curr[j] = prev[j - 1] + 1;
+      } else {
+        curr[j] = prev[j] >= curr[j - 1] ? prev[j] : curr[j - 1];
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+  return prev[m];
+}
+
+function hasHighDialogueTextOverlap(
+  ocrText: string,
+  normHook: string,
+  hookChars: string[],
+): boolean {
+  if (!normHook) return false;
+  const normBox = normalizeForMatch(ocrText);
+  if (!normBox) return false;
+  if (normBox === normHook) return true;
+
+  const boxChars = Array.from(normBox);
+  if (boxChars.length >= 2) {
+    if (normHook.includes(normBox) || normBox.includes(normHook)) {
+      return true;
+    }
+  } else {
+    return false;
+  }
+
+  if (boxChars.length < 3) {
+    return false;
+  }
+
+  const lcs = computeLcsLength(boxChars, hookChars);
+  if (lcs >= 3 && lcs / boxChars.length >= 0.6) {
+    return true;
+  }
+  if (boxChars.length === 3 && lcs === 2 && hookChars.length <= 5) {
+    return true;
+  }
+  return false;
+}
+
+function matchAlignedSpan(
+  box: OcrReconcileBoxInput,
+  rect: Rect,
+  alignedSpans: GlyphAlignmentSpan[],
+): GlyphAlignmentSpan | null {
+  if (alignedSpans.length === 0) return null;
+
+  const indices = new Set<number>();
+  if (typeof box.sourceLineIndex === "number") {
+    indices.add(box.sourceLineIndex);
+  }
+  if (box.sourceLineIndices) {
+    for (const idx of box.sourceLineIndices) {
+      indices.add(idx);
+    }
+  }
+
+  if (indices.size > 0) {
+    for (const span of alignedSpans) {
+      if (indices.has(span.sourceLineIndex)) {
+        return span;
+      }
+    }
+  }
+
+  for (const span of alignedSpans) {
+    if (span.width <= 0 || span.height <= 0) continue;
+    const spanRect: Rect = {
+      x: span.x,
+      y: span.y,
+      width: span.width,
+      height: span.height,
+    };
+    const boxRatio = computeBoxOverlapFraction(rect, spanRect);
+    const spanRatio = computeBoxOverlapFraction(spanRect, rect);
+    if (boxRatio >= 0.45 || spanRatio >= 0.45) {
+      return span;
+    }
+  }
+
+  return null;
+}
+
+function distributeHookTextAcrossBoxes(
+  hookText: string,
+  dialogueEntries: Array<{
+    text: string;
+    matchedSpan: GlyphAlignmentSpan | null;
+  }>,
+): string[] {
+  const count = dialogueEntries.length;
+  if (count === 0) return [];
+
+  const trimmedHook = hookText.trim();
+  const compactHook = trimmedHook.replace(/\r?\n/g, "");
+  if (!compactHook) {
+    return dialogueEntries.map((entry) => entry.text);
+  }
+
+  if (count === 1) {
+    return [compactHook];
+  }
+
+  const explicitLines = trimmedHook
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (explicitLines.length === count) {
+    return explicitLines;
+  }
+
+  // If every dialogue box mapped cleanly to an aligned span whose combined text
+  // matches the exact hooked text, preserve those exact aligned line splits.
+  const allMatchedSpans = dialogueEntries.every(
+    (entry) => entry.matchedSpan !== null && entry.matchedSpan.text.length > 0,
+  );
+  if (allMatchedSpans) {
+    const spanTexts = dialogueEntries.map((entry) =>
+      entry.matchedSpan!.text.replace(/\r?\n/g, "").trim(),
+    );
+    if (spanTexts.join("") === compactHook) {
+      return spanTexts;
+    }
+  }
+
+  const hookChars = Array.from(compactHook);
+  const totalChars = hookChars.length;
+  const weights = dialogueEntries.map((entry) =>
+    Math.max(1, Array.from(entry.text.trim()).length),
+  );
+  const totalWeight = Math.max(
+    1,
+    weights.reduce((acc, w) => acc + w, 0),
+  );
+
+  const distributed: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i += 1) {
+    const isLast = i + 1 === count;
+    const remaining = Math.max(0, totalChars - cursor);
+    let take: number;
+    if (isLast) {
+      take = remaining;
+    } else if (remaining === 0) {
+      take = 0;
+    } else {
+      take = Math.min(
+        remaining,
+        Math.max(1, Math.round((totalChars * weights[i]) / totalWeight)),
+      );
+    }
+    distributed.push(hookChars.slice(cursor, cursor + take).join(""));
+    cursor += take;
+  }
+  return distributed;
+}
+
+/**
+ * Pure reconciliation helper for "OCR Other Text" layering & hooked dialogue substitution.
+ *
+ * - Pure OCR (`!hookSessionActive`): returns all boxes untouched (`hookEnhanced: false`).
+ * - Hook session with `!ocrOtherText`: suppresses all OCR boxes (`[]`) so only the Hook Card renders.
+ * - Hook session with `ocrOtherText`:
+ *   - Keeps non-dialogue OCR boxes (menus, choices, HUDs) visible beneath the Hook Card.
+ *   - Identifies dialogue OCR boxes via `alignedSpans` (`sourceLineIndex` or geometric overlap)
+ *     or high normalized text overlap with `hookText`.
+ *   - Suppresses duplicate dialogue OCR boxes covered by a visible Hook Card (`autoAlign` ON or
+ *     overlapping `hookCardRect`).
+ *   - When `autoAlign` is OFF (or the Hook Card is hidden / moved away so `hookCardRect` does not
+ *     substantially overlap the dialogue OCR boxes), substitutes exact `hookText` characters
+ *     across those dialogue OCR boxes while preserving their original screen rects and marking
+ *     `hookEnhanced: true`.
+ */
+export function reconcileOcrBoxesWithHook<
+  T extends OcrReconcileBoxInput = OcrReconcileBoxInput,
+>(input: ReconcileOcrBoxesInput<T>): ReconciledOcrBox<T>[] {
+  const {
+    boxes,
+    hookText,
+    hookSessionActive,
+    ocrOtherText,
+    autoAlign,
+    cardVisible,
+    hookCardRect = null,
+    alignedSpans = [],
+  } = input;
+
+  if (!hookSessionActive) {
+    return boxes.map((item) => ({
+      item,
+      text: item.text,
+      rect: getReconcileBoxRect(item),
+      hookEnhanced: false,
+      isDialogue: false,
+    }));
+  }
+
+  if (!ocrOtherText) {
+    return [];
+  }
+
+  if (boxes.length === 0) {
+    return [];
+  }
+
+  const trimmedHook = hookText.trim();
+  const normHook = normalizeForMatch(trimmedHook);
+  const hookChars = Array.from(normHook);
+
+  const annotated = boxes.map((item) => {
+    const rect = getReconcileBoxRect(item);
+    const matchedSpan = matchAlignedSpan(item, rect, alignedSpans);
+    const textMatches = hasHighDialogueTextOverlap(
+      item.text,
+      normHook,
+      hookChars,
+    );
+    const isDialogue = matchedSpan !== null || textMatches;
+
+    let coveredByCard = false;
+    if (isDialogue && cardVisible) {
+      if (hookCardRect && hookCardRect.width > 0 && hookCardRect.height > 0) {
+        coveredByCard =
+          computeBoxOverlapFraction(rect, hookCardRect) >=
+          HOOK_CARD_OVERLAP_THRESHOLD;
+      } else {
+        // When card rect is not explicitly supplied, autoAlign ON means the visible
+        // Hook Card sits directly over the dialogue boxes; autoAlign OFF means it is
+        // parked elsewhere by the user.
+        coveredByCard = autoAlign;
+      }
+    }
+
+    return {
+      item,
+      rect,
+      matchedSpan,
+      isDialogue,
+      coveredByCard,
+    };
+  });
+
+  const dialogueIndices: number[] = [];
+  let anyDialogueCovered = false;
+  for (let i = 0; i < annotated.length; i += 1) {
+    if (annotated[i].isDialogue) {
+      dialogueIndices.push(i);
+      if (annotated[i].coveredByCard) {
+        anyDialogueCovered = true;
+      }
+    }
+  }
+
+  const shouldEnhanceDialogue =
+    dialogueIndices.length > 0 &&
+    !anyDialogueCovered &&
+    trimmedHook.length > 0 &&
+    (!autoAlign || !cardVisible);
+
+  const enhancedTextByIndex = new Map<number, string>();
+  if (shouldEnhanceDialogue) {
+    const distributed = distributeHookTextAcrossBoxes(
+      trimmedHook,
+      dialogueIndices.map((idx) => ({
+        text: annotated[idx].item.text,
+        matchedSpan: annotated[idx].matchedSpan,
+      })),
+    );
+    dialogueIndices.forEach((boxIdx, i) => {
+      enhancedTextByIndex.set(boxIdx, distributed[i] ?? "");
+    });
+  }
+
+  const out: ReconciledOcrBox<T>[] = [];
+  for (let i = 0; i < annotated.length; i += 1) {
+    const entry = annotated[i];
+    if (entry.isDialogue && entry.coveredByCard) {
+      continue;
+    }
+
+    if (shouldEnhanceDialogue && enhancedTextByIndex.has(i)) {
+      const enhancedText = enhancedTextByIndex.get(i) ?? "";
+      if (!enhancedText) {
+        continue;
+      }
+      out.push({
+        item: entry.item,
+        text: enhancedText,
+        rect: entry.rect,
+        hookEnhanced: true,
+        isDialogue: true,
+      });
+      continue;
+    }
+
+    out.push({
+      item: entry.item,
+      text: entry.item.text,
+      rect: entry.rect,
+      hookEnhanced: false,
+      isDialogue: entry.isDialogue,
+    });
+  }
+
+  return out;
 }
 
 function utf16OffsetToCodePointOffset(str: string, utf16Offset: number): number {
@@ -821,26 +1249,86 @@ export class OcrTextLayer {
       .filter((m) => m.rect.width > 0 && m.rect.height > 0);
 
     const ordered = sortCandidatesInReadingOrder(mapped);
+    const snapshotExt = snapshot as OverlayStateSnapshot & {
+      textSourceMode?: string;
+      ocrOtherText?: boolean;
+    };
+    const hookSessionActive =
+      input.hookSessionActive ??
+      (snapshotExt.textSourceMode !== undefined
+        ? snapshotExt.textSourceMode !== "ocr"
+        : false);
+    const ocrOtherText = input.ocrOtherText ?? snapshotExt.ocrOtherText ?? false;
+    const hookText = input.hookText ?? snapshot.currentText ?? "";
+    const autoAlign =
+      snapshot.config.cardLook === "transparent"
+        ? true
+        : (snapshot.config.autoAlign ?? true);
+    const cardVisible =
+      input.hookCardVisible ?? snapshot.config.showCard !== "never";
+    const hookCardRect = input.hookCardRect ?? null;
+
+    const viewportAlignedSpans: GlyphAlignmentSpan[] = (
+      snapshot.alignedSpans ?? []
+    ).map((span) => {
+      const r = mapOcrLineToViewport(span, viewport);
+      return {
+        ...span,
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+      };
+    });
+
+    const reconciled = reconcileOcrBoxesWithHook({
+      boxes: ordered.map((entry) => ({
+        ...entry,
+        text: entry.item.text,
+        sourceLineIndex:
+          entry.item.sourceLineIndices?.length === 1
+            ? entry.item.sourceLineIndices[0]
+            : null,
+        sourceLineIndices: entry.item.sourceLineIndices,
+      })),
+      hookText,
+      hookSessionActive,
+      ocrOtherText,
+      autoAlign,
+      cardVisible,
+      hookCardRect,
+      alignedSpans: viewportAlignedSpans,
+    });
+
     const medianFontSize = computeLowerMedian(
-      ordered.map((entry) => entry.fontSizePx),
+      reconciled.map((entry) => entry.item.fontSizePx),
     );
 
-    const prepared = ordered.map((entry, idx) => {
+    const prepared = reconciled.map((entry, idx) => {
+      const { orientation, fontSizePx } = entry.item;
+      const item =
+        entry.text === entry.item.item.text
+          ? entry.item.item
+          : { ...entry.item.item, text: entry.text };
       const autoBold =
-        entry.fontSizePx >= 56 &&
+        fontSizePx >= 56 &&
         medianFontSize > 0 &&
-        entry.fontSizePx >= 1.8 * medianFontSize;
-      const baseLookaheadText = ordered
+        fontSizePx >= 1.8 * medianFontSize;
+      const baseLookaheadText = reconciled
         .slice(idx + 1, idx + 1 + OCR_LOOKAHEAD_BOX_COUNT)
-        .map((n) => n.item.text)
+        .map((n) => n.text)
         .join("");
-      const tone: "light" | "dark" = entry.item.surface?.textTone ?? "light";
+      const tone: "light" | "dark" = item.surface?.textTone ?? "light";
       return {
-        ...entry,
+        item,
+        rect: entry.rect,
+        orientation,
+        fontSizePx,
         boxIndex: idx,
         autoBold,
         baseLookaheadText,
         tone,
+        hookEnhanced: entry.hookEnhanced,
       };
     });
 
@@ -870,6 +1358,7 @@ export class OcrTextLayer {
         p.item.surface?.topHex ?? "",
         p.item.surface?.bottomHex ?? "",
         p.tone,
+        p.hookEnhanced,
       ]),
     );
 
@@ -898,6 +1387,9 @@ export class OcrTextLayer {
       boxEl.setAttribute("data-orientation", p.orientation);
       boxEl.setAttribute("data-tone", p.tone);
       boxEl.setAttribute("data-auto-bold", p.autoBold ? "true" : "false");
+      if (p.hookEnhanced) {
+        boxEl.setAttribute("data-hook-enhanced", "true");
+      }
 
       boxEl.style.left = `${p.rect.x}px`;
       boxEl.style.top = `${p.rect.y}px`;

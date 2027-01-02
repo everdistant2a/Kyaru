@@ -1,15 +1,63 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { createMockServices } from "../services/mock";
-import type { OverlayStateSnapshot } from "../services/types";
+import type {
+  OverlayPointerEvent,
+  OverlayStateSnapshot,
+} from "../services/types";
 import { OverlayWindowApp } from "./OverlayWindowApp";
+
+function dispatchPointer(
+  target: EventTarget,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  init: { clientX: number; clientY: number; button?: number; pointerId?: number },
+): void {
+  const EventCtor =
+    typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+  const ev = new EventCtor(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX,
+    clientY: init.clientY,
+    button: init.button ?? 0,
+  });
+  if (init.pointerId !== undefined && !("pointerId" in ev)) {
+    Object.defineProperty(ev, "pointerId", { value: init.pointerId });
+  }
+  target.dispatchEvent(ev);
+}
+
+function mockElementRect(
+  el: Element,
+  rect: { left: number; top: number; width: number; height: number },
+): void {
+  vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+    x: rect.left,
+    y: rect.top,
+    left: rect.left,
+    top: rect.top,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    width: rect.width,
+    height: rect.height,
+    toJSON: () => ({}),
+  } as DOMRect);
+}
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 describe("OverlayWindowApp", () => {
-  it("subscribes to overlay state updates, renders floating card text, and triggers Hachidori lookup with auto-pause", async () => {
+  it("mounts #kyaru-hook-card, #kyaru-ocr-words, and #kyaru-vocab-marks, renders separated speaker + dialogue, and triggers lookup with match highlight + auto-pause", async () => {
     const services = createMockServices();
     let listener: ((snap: OverlayStateSnapshot) => void) | null = null;
     services.subscribePlayOverlay = vi.fn((cb) => {
@@ -19,24 +67,36 @@ describe("OverlayWindowApp", () => {
       };
     });
     const pauseSpy = vi.spyOn(services, "setPlayLookupPause");
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "今日はいい天気だね",
+      matchedLength: 2,
+      entries: [],
+    });
 
     render(<OverlayWindowApp services={services} />);
 
     const main = await screen.findByLabelText("Play Overlay Window");
     expect(main.getAttribute("data-overlay-visible")).toBe("false");
+    expect(main.querySelector("#kyaru-ocr-words")).toBeTruthy();
+    expect(main.querySelector("#kyaru-hook-card")).toBeTruthy();
+    expect(main.querySelector("#kyaru-vocab-marks")).toBeTruthy();
 
     const base = await services.getPlayOverlayState();
     act(() => {
       listener?.({
         ...base,
         visible: true,
+        textSourceMode: "hook",
         currentLineId: "line-1",
+        currentSpeaker: "キャル",
         currentText: "今日はいい天気だね",
         config: {
           ...base.config,
           mode: "floating_card",
           autoPauseOnLookup: true,
           showCard: "always",
+          separateSpeakerNames: true,
+          clickThrough: true,
         },
       });
     });
@@ -46,41 +106,64 @@ describe("OverlayWindowApp", () => {
       expect(main.getAttribute("data-overlay-mode")).toBe("floating_card");
     });
 
-    const card = main.querySelector('[data-overlay-card="floating"]') as HTMLElement;
+    const hookStage = main.querySelector("#kyaru-hook-card") as HTMLElement;
+    const card = hookStage.querySelector('[data-overlay-card="hook"]') as HTMLElement;
     expect(card).toBeTruthy();
+    expect(card.querySelector(".hook-card-speaker")?.textContent).toBe("キャル");
+    expect(card.querySelector(".hook-card-text")?.textContent).toBe(
+      "今日はいい天気だね",
+    );
 
-    const firstWordBtn = card.querySelector("button") as HTMLButtonElement;
-    fireEvent.click(firstWordBtn);
+    const row = card.querySelector(".hook-card-row") as HTMLElement;
+    // Hold Shift (lookup key) to click text inside game bounds with clickThrough enabled.
+    fireEvent.keyDown(window, { key: "Shift" });
+    fireEvent.click(row);
 
     await waitFor(() => {
       expect(pauseSpy).toHaveBeenCalledWith(true);
       expect(
         screen.getByRole("region", { name: /Overlay Dictionary Lookup/i }),
       ).toBeTruthy();
+      expect(card.querySelector(".hook-card-match")?.textContent).toBe("今日");
     });
   });
 
-  it("renders aligned OCR spans in in_place_aligned mode", async () => {
+  it("feeds DP glyph geometry margins into HookCardLayer when alignedSpans are present and separates speaker names", async () => {
     const services = createMockServices();
     const base = await services.getPlayOverlayState();
     vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
       ...base,
       visible: true,
+      textSourceMode: "hook",
       currentLineId: "line-2",
-      currentText: "エル・プサイ・コングルゥ",
+      currentText: "岡部\n「エル・プサイ・コングルゥ」",
+      ocrFrameWidth: 1280,
+      ocrFrameHeight: 720,
       config: {
         ...base.config,
         mode: "in_place_aligned",
+        autoAlign: true,
+        separateSpeakerNames: true,
       },
       alignedSpans: [
         {
-          text: "エル・プサイ・コングルゥ",
-          x: 0.1,
-          y: 0.75,
-          width: 0.8,
-          height: 0.1,
+          text: "「エル・プサイ・コングルゥ」",
+          x: 120,
+          y: 540,
+          width: 480,
+          height: 36,
           confidence: 0.96,
           sourceLineIndex: 0,
+        },
+      ],
+      ocrLines: [
+        {
+          text: "「エル・プサイ・コングルゥ」",
+          x: 120,
+          y: 540,
+          width: 480,
+          height: 36,
+          confidence: 0.96,
         },
       ],
     });
@@ -90,11 +173,113 @@ describe("OverlayWindowApp", () => {
     const main = await screen.findByLabelText("Play Overlay Window");
     await waitFor(() => {
       expect(main.getAttribute("data-overlay-mode")).toBe("in_place_aligned");
-      expect(
-        main.querySelector('[data-overlay-card="aligned"]'),
-      ).toBeTruthy();
-      expect(screen.getByText("エル・プサイ・コングルゥ")).toBeTruthy();
+      const card = main.querySelector('[data-overlay-card="hook"]') as HTMLElement;
+      expect(card.querySelector(".hook-card-speaker")?.textContent).toBe("岡部");
+      expect(card.querySelector(".hook-card-text")?.textContent).toBe(
+        "「エル・プサイ・コングルゥ」",
+      );
     });
+
+    // DP alignment wraps curly quotes / adjusted cells in `.hook-card-cell`.
+    const cells = main.querySelectorAll("#kyaru-hook-card .hook-card-cell");
+    expect(cells.length).toBeGreaterThanOrEqual(2);
+    expect(cells[0].textContent).toBe("「");
+  });
+
+  it("enforces showCard modes including while_holding_lookup Shift toggle, shiftGateSupported=false fallback, and never", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-show",
+      currentText: "シフトを押した時だけ表示",
+      config: {
+        ...base.config,
+        showCard: "while_holding_lookup",
+      },
+      platform: {
+        ...base.platform,
+        shiftGateSupported: true,
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    const hookStage = main.querySelector("#kyaru-hook-card") as HTMLElement;
+
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+    expect(hookStage.style.display).toBe("none");
+
+    fireEvent.keyDown(window, { key: "Shift" });
+    await waitFor(() => {
+      expect(hookStage.style.display).toBe("block");
+    });
+
+    fireEvent.keyUp(window, { key: "Shift" });
+    await waitFor(() => {
+      expect(hookStage.style.display).toBe("none");
+    });
+
+    cleanup();
+
+    // shiftGateSupported === false falls back to visible for while_holding_lookup.
+    const servicesNoShift = createMockServices();
+    const baseNoShift = await servicesNoShift.getPlayOverlayState();
+    vi.spyOn(servicesNoShift, "getPlayOverlayState").mockResolvedValue({
+      ...baseNoShift,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-noshift",
+      currentText: "常に表示フォールバック",
+      config: {
+        ...baseNoShift.config,
+        showCard: "while_holding_lookup",
+      },
+      platform: {
+        ...baseNoShift.platform,
+        shiftGateSupported: false,
+      },
+    });
+
+    render(<OverlayWindowApp services={servicesNoShift} />);
+    const mainNoShift = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(
+        (mainNoShift.querySelector("#kyaru-hook-card") as HTMLElement).style
+          .display,
+      ).toBe("block");
+    });
+
+    cleanup();
+
+    // showCard === "never" keeps Hook Card hidden even while holding Shift.
+    const servicesNever = createMockServices();
+    const baseNever = await servicesNever.getPlayOverlayState();
+    vi.spyOn(servicesNever, "getPlayOverlayState").mockResolvedValue({
+      ...baseNever,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-never",
+      currentText: "カード非表示",
+      config: {
+        ...baseNever.config,
+        showCard: "never",
+      },
+    });
+
+    render(<OverlayWindowApp services={servicesNever} />);
+    const mainNever = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(mainNever.getAttribute("data-overlay-visible")).toBe("true");
+    });
+    fireEvent.keyDown(window, { key: "Shift" });
+    expect(
+      (mainNever.querySelector("#kyaru-hook-card") as HTMLElement).style.display,
+    ).toBe("none");
   });
 
   it("shows Shift hint bar, persists dismissal, and suppresses it when shiftGateSupported is false", async () => {
@@ -158,14 +343,18 @@ describe("OverlayWindowApp", () => {
     ).toBeNull();
   });
 
-  it("keeps ocrLook on #kyaru-ocr-words independent from floating cardLook and applies dictionaryOpacity to popup", async () => {
+  it("keeps ocrLook independent from Hook Card cardLook, reconciles ocrOtherText dialogue enhancement, and applies dictionaryOpacity", async () => {
     const services = createMockServices();
     const base = await services.getPlayOverlayState();
     vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
       ...base,
       visible: true,
+      textSourceMode: "hook",
+      ocrOtherText: true,
       currentLineId: "line-look",
-      currentText: "フック台詞",
+      currentText: "フック台詞だよ",
+      ocrFrameWidth: 1280,
+      ocrFrameHeight: 720,
       ocrLines: [
         {
           text: "背景看板",
@@ -180,11 +369,22 @@ describe("OverlayWindowApp", () => {
             textTone: "light",
           },
         },
+        {
+          // Dialogue OCR line with a slight OCR typo; uncovered because Hook Card is at top-right (autoAlign: false).
+          text: "フック台詞だょ",
+          x: 120,
+          y: 560,
+          width: 420,
+          height: 36,
+          confidence: 0.91,
+        },
       ],
       config: {
         ...base.config,
         mode: "floating_card",
         showCard: "always",
+        autoAlign: false,
+        cardRectNorm: { x: 0.55, y: 0.05, width: 0.4, height: 0.15 },
         cardLook: "light",
         ocrLook: "blend",
         dictionaryOpacity: 0.78,
@@ -198,26 +398,263 @@ describe("OverlayWindowApp", () => {
       expect(main.getAttribute("data-overlay-visible")).toBe("true");
     });
 
-    const floatingCard = main.querySelector(
-      '[data-overlay-card="floating"]',
+    const hookCard = main.querySelector(
+      '#kyaru-hook-card [data-overlay-card="hook"]',
     ) as HTMLElement;
     const ocrStage = main.querySelector("#kyaru-ocr-words") as HTMLElement;
-    expect(floatingCard.getAttribute("data-card-look")).toBe("light");
-    expect(floatingCard.innerHTML).toContain("bg-white");
+    expect(hookCard.getAttribute("data-card-look")).toBe("light");
     expect(ocrStage.getAttribute("data-ocr-look")).toBe("blend");
 
-    const ocrBox = ocrStage.querySelector(".kyaru-ocr-box") as HTMLElement;
-    expect(ocrBox.style.getPropertyValue("--surface-top")).toBe("#0f172a");
-    expect(ocrBox.getAttribute("data-tone")).toBe("light");
+    const ocrBoxes = Array.from(
+      ocrStage.querySelectorAll<HTMLElement>(".kyaru-ocr-box"),
+    );
+    expect(ocrBoxes).toHaveLength(2);
+    // Menu/HUD OCR box preserved with blend surface tokens.
+    expect(ocrBoxes[0].querySelector(".kyaru-ocr-text")?.textContent).toBe(
+      "背景看板",
+    );
+    expect(ocrBoxes[0].style.getPropertyValue("--surface-top")).toBe("#0f172a");
+    expect(ocrBoxes[0].getAttribute("data-tone")).toBe("light");
+    // Uncovered dialogue OCR box enhanced with exact hooked text!
+    expect(ocrBoxes[1].getAttribute("data-hook-enhanced")).toBe("true");
+    expect(ocrBoxes[1].querySelector(".kyaru-ocr-text")?.textContent).toBe(
+      "フック台詞だよ",
+    );
 
     // Click OCR box to open dictionary popup and verify dictionaryOpacity is applied.
-    fireEvent.click(ocrBox, { clientX: 140, clientY: 95 });
+    fireEvent.click(ocrBoxes[0], { clientX: 140, clientY: 95 });
 
     const popup = await screen.findByRole("region", {
       name: /Overlay Dictionary Lookup/i,
     });
     expect(popup.style.getPropertyValue("--kyaru-dict-opacity")).toBe("0.78");
     expect(popup.style.opacity).toBe("0.78");
+  });
+
+  it("wires Hook Card chrome callbacks (text size, opacity, open settings) and Shift+M one-key mining", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    let currentSnap: OverlayStateSnapshot = {
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      activeAppKey: "steins_gate.exe",
+      currentLineId: "line-chrome",
+      currentText: "クローム操作テスト",
+      config: {
+        ...base.config,
+        autoAlign: true,
+        fontSizePx: 24,
+        opacity: 0.9,
+      },
+    };
+    const updateSpy = vi
+      .spyOn(services, "updatePlayOverlayConfig")
+      .mockImplementation(async (patch) => {
+        currentSnap = {
+          ...currentSnap,
+          config: { ...currentSnap.config, ...patch },
+        };
+        return currentSnap;
+      });
+    const openSettingsSpy = vi.fn().mockResolvedValue(undefined);
+    services.openPlayTexthookerSettings = openSettingsSpy;
+    const mineSpy = vi.spyOn(services, "minePlayLine");
+
+    vi.spyOn(services, "getPlayOverlayState").mockImplementation(
+      async () => currentSnap,
+    );
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const card = main.querySelector('[data-overlay-card="hook"]') as HTMLElement;
+
+    // Click + text-size button -> persists autoAlign: false + fontSizePx: 32.
+    fireEvent.click(
+      card.querySelector('[data-hook-action="text-larger"]') as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        autoAlign: false,
+        fontSizePx: 32,
+      });
+    });
+
+    // Open ⋯ menu, click 60% opacity preset, then click "Text Hooker Settings…".
+    fireEvent.click(
+      card.querySelector('[data-hook-action="menu"]') as HTMLButtonElement,
+    );
+    fireEvent.click(
+      card.querySelector('[data-hook-opacity="0.6"]') as HTMLButtonElement,
+    );
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ opacity: 0.6 });
+    });
+
+    fireEvent.click(
+      card.querySelector('[data-hook-action="open-settings"]') as HTMLButtonElement,
+    );
+    expect(openSettingsSpy).toHaveBeenCalledWith("steins_gate.exe");
+
+    // Shift+M one-key mining directly from overlay window.
+    fireEvent.keyDown(window, { key: "M", shiftKey: true });
+    expect(mineSpy).toHaveBeenCalledWith({});
+  });
+
+  it("loads Kyaru vocab marks for activeWorkUid and respects showVocabMarks toggle", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    const vocabSpy = vi
+      .spyOn(services, "getPlayOverlayVocabMarks")
+      .mockResolvedValue([
+        { term: "図書館", reading: "としょかん", kind: "lookup_leech", count: 5 },
+      ]);
+
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      activeWorkUid: "work-42",
+      currentLineId: "line-vocab",
+      currentText: "放課後に図書館へ行った",
+      config: {
+        ...base.config,
+        showVocabMarks: true,
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+
+    await waitFor(() => {
+      expect(vocabSpy).toHaveBeenCalledWith("work-42");
+    });
+
+    const vocabLayer = main.querySelector("#kyaru-vocab-marks") as HTMLElement;
+    expect(vocabLayer.getAttribute("data-enabled")).toBe("true");
+    expect(vocabLayer.getAttribute("data-no-scan")).toBe("true");
+  });
+
+  it("accepts normal clicks without Shift when Hook Card is dragged outside game bounds and prioritizes HookCardLayer in pointer feed", async () => {
+    const services = createMockServices();
+    let pointerListener: ((ev: OverlayPointerEvent) => void) | null = null;
+    services.subscribePlayOverlayPointer = vi.fn((cb) => {
+      pointerListener = cb;
+      return () => {
+        if (pointerListener === cb) pointerListener = null;
+      };
+    });
+    const hitRegionsSpy = vi.spyOn(services, "setPlayOverlayHitRegions");
+
+    const base = await services.getPlayOverlayState();
+    let currentSnap: OverlayStateSnapshot = {
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      ocrOtherText: true,
+      currentLineId: "line-outside",
+      currentText: "ウィンドウ外の台詞",
+      ocrFrameWidth: 1920,
+      ocrFrameHeight: 1080,
+      ocrLines: [
+        { text: "背景メニュー", x: 120, y: 120, width: 160, height: 32, confidence: 0.99 },
+      ],
+      config: {
+        ...base.config,
+        autoAlign: false,
+        clickThrough: true,
+        hoverLookup: false,
+        cardRectNorm: { x: 0.1, y: 0.5, width: 0.25, height: 0.15 },
+      },
+      platform: {
+        ...base.platform,
+        bounds: { x: 0, y: 0, width: 1000, height: 700 },
+      },
+    };
+    vi.spyOn(services, "getPlayOverlayState").mockImplementation(
+      async () => currentSnap,
+    );
+    vi.spyOn(services, "updatePlayOverlayConfig").mockImplementation(
+      async (patch) => {
+        currentSnap = {
+          ...currentSnap,
+          config: { ...currentSnap.config, ...patch },
+        };
+        return currentSnap;
+      },
+    );
+
+    // Simulate a wider overlay viewport (1600x900) than the game window (1000x700).
+    Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, configurable: true });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    const card = main.querySelector('[data-overlay-card="hook"]') as HTMLElement;
+    const rowEl = card.querySelector(".hook-card-row") as HTMLElement;
+    const ocrBox = main.querySelector(".kyaru-ocr-box") as HTMLElement;
+
+    // Pointer feed prioritizes HookCardLayer over OcrTextLayer when both overlap a point.
+    mockElementRect(rowEl, { left: 100, top: 100, width: 200, height: 36 });
+    mockElementRect(ocrBox, { left: 100, top: 100, width: 200, height: 36 });
+    act(() => {
+      pointerListener?.({
+        x: 150,
+        y: 115,
+        lookupKeyHeld: true,
+        hovering: true,
+        buttonDown: false,
+      });
+    });
+    expect(rowEl.getAttribute("data-hover")).toBe("true");
+    expect(ocrBox.getAttribute("data-hover")).toBeNull();
+
+    // Release Shift. Inside game bounds, clicking Hook Card text does not open lookup.
+    act(() => {
+      pointerListener?.({
+        x: 150,
+        y: 115,
+        lookupKeyHeld: false,
+        hovering: false,
+        buttonDown: false,
+      });
+    });
+    fireEvent.click(rowEl);
+    expect(
+      screen.queryByRole("region", { name: /Overlay Dictionary Lookup/i }),
+    ).toBeNull();
+
+    // Drag Hook Card outside game bounds (x > 1000).
+    const bar = card.querySelector(".hook-card-bar") as HTMLElement;
+    act(() => {
+      dispatchPointer(bar, "pointerdown", { clientX: 200, clientY: 460, pointerId: 1 });
+      dispatchPointer(window, "pointermove", { clientX: 1200, clientY: 460, pointerId: 1 });
+      dispatchPointer(window, "pointerup", { clientX: 1200, clientY: 460, pointerId: 1 });
+    });
+
+    await waitFor(() => {
+      expect(main.getAttribute("data-card-outside-game")).toBe("true");
+      expect(card.getAttribute("data-outside-game")).toBe("true");
+    });
+
+    // Hit region sync disables Shift click-through gating for the outside card.
+    const lastHitCall =
+      hitRegionsSpy.mock.calls[hitRegionsSpy.mock.calls.length - 1];
+    expect(lastHitCall[1]).toBe(false);
+
+    // Clicking the card now opens lookup WITHOUT holding Shift!
+    fireEvent.click(rowEl);
+    expect(
+      await screen.findByRole("region", { name: /Overlay Dictionary Lookup/i }),
+    ).toBeTruthy();
   });
 
   it("preserves #kyaru-ocr-words live DOM nodes & Ranges across React re-renders and Auto-OCR hover pause, then flushes on leave + popup close", async () => {
@@ -241,6 +678,7 @@ describe("OverlayWindowApp", () => {
     const initialSnap: OverlayStateSnapshot = {
       ...base,
       visible: true,
+      textSourceMode: "ocr",
       currentLineId: "line-ocr-1",
       currentText: "",
       ocrFrameWidth: 1920,
@@ -332,5 +770,53 @@ describe("OverlayWindowApp", () => {
         flushedBoxes[0].querySelector(".kyaru-ocr-text")?.textContent,
       ).toBe("次の場面");
     });
+  });
+
+  it("keeps #kyaru-hook-card hidden and renders all OCR boxes untouched in pure OCR mode even when currentText is non-empty and ocrOtherText is false", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      textSourceMode: "ocr",
+      ocrOtherText: false,
+      currentLineId: "ocr-line-1",
+      currentText: "メニュー開始",
+      ocrFrameWidth: 1280,
+      ocrFrameHeight: 720,
+      ocrLines: [
+        { text: "メニュー開始", x: 100, y: 120, width: 220, height: 36, confidence: 0.98 },
+        { text: "設定", x: 100, y: 180, width: 96, height: 36, confidence: 0.97 },
+      ],
+      config: {
+        ...base.config,
+        showCard: "always",
+        autoAlign: true,
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+
+    const main = await screen.findByLabelText("Play Overlay Window");
+    const hookStage = main.querySelector("#kyaru-hook-card") as HTMLElement;
+    const ocrStage = main.querySelector("#kyaru-ocr-words") as HTMLElement;
+
+    await waitFor(() => {
+      expect(ocrStage.querySelectorAll(".kyaru-ocr-box")).toHaveLength(2);
+    });
+
+    expect(hookStage.style.display).toBe("none");
+    expect(hookStage.querySelector(".hook-card-text")?.textContent).toBe("");
+
+    const boxes = Array.from(
+      ocrStage.querySelectorAll<HTMLElement>(".kyaru-ocr-box"),
+    );
+    expect(boxes.map((b) => b.querySelector(".kyaru-ocr-text")?.textContent)).toEqual([
+      "メニュー開始",
+      "設定",
+    ]);
+    for (const box of boxes) {
+      expect(box.getAttribute("data-hook-enhanced")).toBeNull();
+    }
   });
 });

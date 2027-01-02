@@ -3,6 +3,7 @@ import {
   OverlayInputController,
   resolveEffectiveClickThrough,
   resolveHoverLookupEnabled,
+  resolveOverlayAllowClickThrough,
   shouldShowHintBar,
   type OverlayInputTimerAdapter,
 } from "./inputController";
@@ -133,5 +134,83 @@ describe("OverlayInputController", () => {
     expect(
       shouldShowHintBar({ showHintBar: false }, { shiftGateSupported: true }, true),
     ).toBe(false);
+  });
+
+  it("accepts normal clicks without Shift when Hook Card is dragged outside game bounds", () => {
+    const controller = new OverlayInputController();
+    controller.configure(
+      {
+        clickThrough: true,
+        cardLook: "theme",
+        hoverLookup: false,
+        hoverDelayMs: 220,
+      },
+      { shiftGateSupported: true },
+    );
+
+    controller.handlePointerTarget("hook-card-row-0");
+    expect(controller.getSnapshot().cardOutsideGameBounds).toBe(false);
+    expect(controller.getSnapshot().interactiveTextActive).toBe(false);
+    expect(controller.resolveClick("text")).toBe("pass_through");
+    expect(
+      controller.resolveClick("text", { outsideGameBounds: true }),
+    ).toBe("lookup");
+
+    controller.setCardOutsideGameBounds(true);
+    expect(controller.getSnapshot().cardOutsideGameBounds).toBe(true);
+    expect(controller.getSnapshot().interactiveTextActive).toBe(true);
+    expect(controller.getSnapshot().hoveredTargetId).toBe("hook-card-row-0");
+    expect(controller.resolveClick("text")).toBe("lookup");
+
+    expect(
+      resolveOverlayAllowClickThrough(
+        { clickThrough: true, cardLook: "theme" },
+        { popupOpen: false, cardOutsideGameBounds: false },
+      ),
+    ).toBe(true);
+    expect(
+      resolveOverlayAllowClickThrough(
+        { clickThrough: true, cardLook: "theme" },
+        { popupOpen: false, cardOutsideGameBounds: true },
+      ),
+    ).toBe(false);
+    expect(
+      resolveOverlayAllowClickThrough(
+        { clickThrough: true, cardLook: "theme" },
+        { popupOpen: true, cardOutsideGameBounds: false },
+      ),
+    ).toBe(false);
+  });
+
+  it("emits change from handlePointerFeed when lookupKeyHeld toggles while hovering the same target", () => {
+    const onChange = vi.fn();
+    const controller = new OverlayInputController({ onChange });
+    controller.configure(
+      {
+        clickThrough: true,
+        cardLook: "theme",
+        hoverLookup: false,
+        hoverDelayMs: 220,
+      },
+      { shiftGateSupported: true },
+    );
+
+    controller.handlePointerFeed(
+      { x: 100, y: 100, lookupKeyHeld: true, hovering: true, buttonDown: false },
+      "hook-card-row-0",
+      false,
+    );
+    expect(controller.getSnapshot().lookupKeyHeld).toBe(true);
+    expect(controller.getSnapshot().hoveredTargetId).toBe("hook-card-row-0");
+
+    onChange.mockClear();
+    controller.handlePointerFeed(
+      { x: 100, y: 100, lookupKeyHeld: false, hovering: true, buttonDown: false },
+      "hook-card-row-0",
+      false,
+    );
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0].lookupKeyHeld).toBe(false);
+    expect(onChange.mock.calls[0][0].hoveredTargetId).toBeNull();
   });
 });

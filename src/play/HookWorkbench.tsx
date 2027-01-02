@@ -257,6 +257,7 @@ export function HookWorkbench({
   const [settingsModalInitialKey, setSettingsModalInitialKey] = useState<
     string | null
   >(null);
+  const [settingsModalOpenNonce, setSettingsModalOpenNonce] = useState(0);
   const [showProcessDialog, setShowProcessDialog] = useState(false);
   const [logLookup, setLogLookup] = useState<{
     query: string;
@@ -362,9 +363,20 @@ export function HookWorkbench({
       if (active) setOverlay(snap);
     });
 
+    const unsubOpenSettings = services.subscribePlayOpenTexthookerSettings?.(
+      (appKey) => {
+        if (!active) return;
+        const normalizedKey = appKey?.trim() || null;
+        setSettingsModalInitialKey(normalizedKey);
+        setSettingsModalOpenNonce((prev) => prev + 1);
+        setShowSettingsModal(true);
+      },
+    );
+
     return () => {
       active = false;
       unsubOverlay?.();
+      unsubOpenSettings?.();
     };
   }, [services]);
 
@@ -2907,6 +2919,7 @@ export function HookWorkbench({
         open={showSettingsModal}
         services={services}
         initialSelectedAppKey={settingsModalInitialKey}
+        openRequestNonce={settingsModalOpenNonce}
         sessionActive={isSessionActive}
         currentSource={selectedSource}
         onClose={() => setShowSettingsModal(false)}

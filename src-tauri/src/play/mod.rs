@@ -36,10 +36,11 @@ pub use ocr::{
     OcrSettings, TextTone,
 };
 pub use overlay::{
-    align_hook_to_ocr_boxes, detect_overlay_platform, resolve_input_gate_capabilities, CardLook,
-    GamepadMode, GlyphAlignmentSpan, LookupKey, OverlayConfig, OverlayMode, OverlayPixelRect,
-    OverlayPlatformStatus, OverlayPointerEvent, OverlayStateSnapshot, ShowCardMode,
-    UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
+    align_hook_to_ocr_boxes, align_hook_to_ocr_boxes_with_options, detect_overlay_platform,
+    resolve_input_gate_capabilities, split_speaker_name, CardLook, GamepadMode, GlyphAlignmentSpan,
+    LookupKey, OverlayConfig, OverlayMode, OverlayPixelRect, OverlayPlatformStatus,
+    OverlayPointerEvent, OverlayStateSnapshot, OverlayVocabMark, OverlayVocabMarkKind,
+    ShowCardMode, TextSourceMode, UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
 };
 pub use overlay_input::OverlayInputManager;
 pub use overlay_platform::{OverlayPlatformManager, OVERLAY_PAGE_PATH, OVERLAY_WINDOW_LABEL};
@@ -50,7 +51,7 @@ pub use profiles::{
 };
 pub use session::{
     HookTargetInfo, PerGameTexthookerSettings, PlayController, PlayHookThread, PlayLineEvent,
-    PlaySessionPhase, PlaySessionSnapshot, StartPlayHookInput, TextSourceMode, TexthookerDefaults,
+    PlaySessionPhase, PlaySessionSnapshot, StartPlayHookInput, TexthookerDefaults,
     TexthookerSettingsSnapshot,
 };
 pub use text_hook::bridge::{

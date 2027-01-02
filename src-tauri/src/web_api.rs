@@ -1142,6 +1142,10 @@ pub fn build_router_with_connect(
                 post(set_play_auto_ocr_hover_paused_handler),
             )
             .route(
+                "/api/v1/play/overlay/vocab-marks",
+                get(get_play_overlay_vocab_marks_handler),
+            )
+            .route(
                 "/api/v1/play/snapshots",
                 get(list_play_line_snapshots_handler),
             )
@@ -6316,6 +6320,24 @@ async fn set_play_auto_ocr_hover_paused_handler(
 ) -> StatusCode {
     state.play.set_auto_ocr_hover_paused(body.paused);
     StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayVocabMarksQuery {
+    #[serde(default)]
+    work_uid: Option<String>,
+}
+
+async fn get_play_overlay_vocab_marks_handler(
+    State(state): State<AppState>,
+    Query(q): Query<OverlayVocabMarksQuery>,
+) -> Result<Json<Vec<crate::play::OverlayVocabMark>>, ApiError> {
+    let marks = state
+        .play
+        .get_overlay_vocab_marks(q.work_uid.as_deref())
+        .await?;
+    Ok(Json(marks))
 }
 
 async fn list_play_line_snapshots_handler(

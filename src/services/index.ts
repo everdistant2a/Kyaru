@@ -1344,6 +1344,18 @@ export function createAutoWebServices(options?: {
           ? s.setPlayAutoOcrHoverPaused(paused)
           : Promise.resolve();
       }),
+    getPlayOverlayVocabMarks: (workUid) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayOverlayVocabMarks(workUid);
+      }),
+    openPlayTexthookerSettings: (appKey) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.openPlayTexthookerSettings
+          ? s.openPlayTexthookerSettings(appKey)
+          : Promise.resolve();
+      }),
     listRemotePlayCatalog: () =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
@@ -1770,6 +1782,23 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         if (!active) return;
         const fn = s.subscribePlayOverlay?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayOpenTexthookerSettings: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayOpenTexthookerSettings?.(cb);
         if (fn) {
           if (active) unsub = fn;
           else fn();

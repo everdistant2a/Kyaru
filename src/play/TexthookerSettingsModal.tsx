@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
 } from "react";
 import {
@@ -18,10 +19,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import "../overlay/hook-card.css";
+import { getHookCardPreviewProps } from "../overlay/HookCardLayer";
 import type {
   AppServices,
+  BoxSurface,
   CaptureSourceInfo,
   CardLook,
+  NormalizedRect,
   PerGameTexthookerSettings,
   RepeatHandling,
   ShowCardMode,
@@ -35,12 +40,30 @@ export interface TexthookerSettingsModalProps {
   open: boolean;
   services: AppServices;
   initialSelectedAppKey?: string | null;
+  openRequestNonce?: number;
   sessionActive?: boolean;
   currentSource?: CaptureSourceInfo | null;
   onClose: () => void;
   onSaved?: (settings: TexthookerSettingsSnapshot) => void;
   onHookProcessChanged?: () => void;
   onForgetThread?: () => Promise<void> | void;
+}
+
+const PREVIEW_SPEAKER = "紅莉栖";
+const PREVIEW_BLEND_SURFACE: BoxSurface = {
+  topHex: "#2c3e58",
+  bottomHex: "#182232",
+  textTone: "light",
+};
+const PREVIEW_AUTO_ALIGN_FONT_PX = 18;
+
+function formatCardPosition(rect: NormalizedRect | null | undefined): string {
+  if (!rect) return "Automatic (default)";
+  const x = Math.round(rect.x * 100);
+  const y = Math.round(rect.y * 100);
+  const w = Math.round(rect.width * 100);
+  const h = Math.round(rect.height * 100);
+  return `Custom (${x}%, ${y}% · ${w}% × ${h}%)`;
 }
 
 const DEFAULT_SETTINGS_SNAPSHOT: TexthookerSettingsSnapshot = {
@@ -69,6 +92,7 @@ export function TexthookerSettingsModal({
   open,
   services,
   initialSelectedAppKey = null,
+  openRequestNonce = 0,
   sessionActive = false,
   currentSource = null,
   onClose,
@@ -91,6 +115,7 @@ export function TexthookerSettingsModal({
   const [showReplacementsModal, setShowReplacementsModal] = useState(false);
 
   const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -99,11 +124,12 @@ export function TexthookerSettingsModal({
   }, []);
 
   const loadSettings = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const snap = await services.getPlayTexthookerSettings();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const cloned = structuredClone(snap);
       setDraft(cloned);
       if (initialSelectedAppKey && cloned.perGame[initialSelectedAppKey]) {
@@ -112,11 +138,11 @@ export function TexthookerSettingsModal({
         setSelectedKey("defaults");
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
@@ -127,7 +153,7 @@ export function TexthookerSettingsModal({
     setNewHookCode("");
     setHookCodeNote(null);
     void loadSettings();
-  }, [open, loadSettings]);
+  }, [open, openRequestNonce, loadSettings]);
 
   useEffect(() => {
     if (!open || saving || showProcessDialog || showReplacementsModal) return;
@@ -181,6 +207,19 @@ export function TexthookerSettingsModal({
     });
   };
 
+  const handleResetCardPosition = (game: PerGameTexthookerSettings) => {
+    updatePerGame(game.appKey, (entry) => {
+      const nextOverrides = { ...entry.overrides };
+      delete nextOverrides.autoAlign;
+      delete nextOverrides.cardRectNorm;
+      return {
+        ...entry,
+        cardRectNorm: null,
+        overrides: nextOverrides,
+      };
+    });
+  };
+
   const handleResetGameToDefaults = async (game: PerGameTexthookerSettings) => {
     if (game.customHookProcess) {
       try {
@@ -198,6 +237,7 @@ export function TexthookerSettingsModal({
       hookCodes: [],
       replacements: [],
       overrides: {},
+      cardRectNorm: null,
     }));
   };
 
@@ -310,6 +350,22 @@ export function TexthookerSettingsModal({
   const effectiveAutoAlign = isTransparent ? true : d.autoAlign;
   const showTextSize = !effectiveAutoAlign && !isTransparent;
   const showOpacity = !isTransparent;
+
+  const previewProps = getHookCardPreviewProps({
+    cardLook: d.cardLook,
+    backgroundOpacity: d.backgroundOpacity,
+    textSize: d.textSize,
+    fontSizePx: effectiveAutoAlign ? PREVIEW_AUTO_ALIGN_FONT_PX : undefined,
+    surface: PREVIEW_BLEND_SURFACE,
+  });
+  const previewStageStyle = {
+    ...previewProps.cssVars,
+    background:
+      "linear-gradient(155deg, #2c3e58 0%, #1f2d42 52%, #182232 100%)",
+  } as CSSProperties;
+  const previewCardStyle = {
+    ...previewProps.cssVars,
+  } as CSSProperties;
 
   return (
     <div
@@ -514,6 +570,33 @@ export function TexthookerSettingsModal({
                   </div>
                 </div>
 
+                {/* Card Position */}
+                <section
+                  aria-label="Card position"
+                  data-testid="per-game-card-position"
+                  className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3.5"
+                >
+                  <div className="font-semibold text-[var(--m3-on-surface)]">
+                    Card position
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span
+                      data-testid="per-game-card-position-value"
+                      className="truncate rounded-lg bg-[var(--m3-surface)] px-2.5 py-1 font-mono text-[11px] text-[var(--m3-on-surface)]"
+                    >
+                      {formatCardPosition(selectedGame.cardRectNorm)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!selectedGame.cardRectNorm}
+                      onClick={() => handleResetCardPosition(selectedGame)}
+                      className="inline-flex h-8 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-3 text-[11px] font-medium text-[var(--m3-on-surface)] transition hover:bg-[var(--m3-surface-high)] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </section>
+
                 {/* Persistent Hook Codes */}
                 <div className="space-y-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-3.5">
                   <div className="font-semibold text-[var(--m3-on-surface)]">
@@ -597,6 +680,117 @@ export function TexthookerSettingsModal({
                   </h3>
 
                   <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] p-4">
+                    {/* Static Hook Card Appearance Preview (shared hook-card.css) */}
+                    <div
+                      data-testid="hook-card-appearance-preview"
+                      aria-label="Hook card appearance preview"
+                      className={`${previewProps.stageClassName} overflow-hidden rounded-xl border border-[var(--border-subtle)] p-3 shadow-inner`}
+                      data-outline-word={previewProps.dataOutlineWord}
+                      data-highlight-off={previewProps.dataHighlightOff}
+                      style={previewStageStyle}
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2 text-[10px] text-white/75 select-none">
+                        <span className="font-semibold uppercase tracking-wider">
+                          Preview
+                        </span>
+                        <span
+                          data-testid="hook-card-preview-status"
+                          className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] text-white/85"
+                        >
+                          {d.showCard === "never"
+                            ? "Card hidden (Never)"
+                            : isTransparent
+                              ? "Game text visible underneath"
+                              : d.cardLook === "blend"
+                                ? "Blends with game backdrop"
+                                : effectiveAutoAlign
+                                  ? "Auto-aligned to game text"
+                                  : `Manual size · ${previewProps.fontSizePx}px`}
+                        </span>
+                      </div>
+
+                      <div className="relative">
+                        {/* Simulated game dialogue rendered underneath (shows through transparent & semi-opaque cards) */}
+                        <div
+                          aria-hidden="true"
+                          data-testid="hook-card-preview-game-underlay"
+                          className="pointer-events-none absolute inset-0 flex flex-col justify-start text-[#e8eef7]/90 select-none"
+                          style={{
+                            padding: isTransparent
+                              ? "0"
+                              : effectiveAutoAlign
+                                ? "4px 8px"
+                                : "12px 16px",
+                          }}
+                        >
+                          {d.separateSpeakerNames && (
+                            <div
+                              className="mb-1 self-start rounded-full border border-white/15 bg-white/10 px-[9px] py-[2px] font-bold tracking-[0.02em] text-white/90"
+                              style={{
+                                fontSize: `${Math.round(previewProps.fontSizePx * 0.62)}px`,
+                                lineHeight: 1.3,
+                              }}
+                            >
+                              {PREVIEW_SPEAKER}
+                            </div>
+                          )}
+                          <div
+                            className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]"
+                            lang="ja"
+                            style={{
+                              fontSize: `${previewProps.fontSizePx}px`,
+                              lineHeight: effectiveAutoAlign ? 1.15 : 1.35,
+                            }}
+                          >
+                            {d.separateSpeakerNames
+                              ? "「放課後に図書館で不思議な物語を読んだ。」"
+                              : `${PREVIEW_SPEAKER}「放課後に図書館で不思議な物語を読んだ。」`}
+                          </div>
+                        </div>
+
+                        {/* Shared .hook-card surface */}
+                        <div
+                          data-testid="hook-card-preview-card"
+                          className={previewProps.cardClassName}
+                          data-card-look={previewProps.dataCardLook}
+                          data-tone={previewProps.dataTone}
+                          data-auto-align={effectiveAutoAlign ? "true" : "false"}
+                          style={previewCardStyle}
+                        >
+                          {d.separateSpeakerNames && (
+                            <div
+                              data-testid="hook-card-preview-speaker"
+                              className="hook-card-speaker"
+                              data-no-scan="true"
+                            >
+                              {PREVIEW_SPEAKER}
+                            </div>
+                          )}
+                          <div
+                            data-testid="hook-card-preview-text"
+                            className="hook-card-text"
+                            lang="ja"
+                            style={{ fontSize: `${previewProps.fontSizePx}px` }}
+                          >
+                            <span className="hook-card-row">
+                              {!d.separateSpeakerNames && (
+                                <span className="hook-card-cell">
+                                  {PREVIEW_SPEAKER}
+                                </span>
+                              )}
+                              <span className="hook-card-cell">「放課後に</span>
+                              <span className="hook-card-cell hook-card-match">
+                                図書館
+                              </span>
+                              <span className="hook-card-cell">
+                                で不思議な物語を読んだ。」
+                              </span>
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
                     <label className="flex items-center justify-between gap-3">
                       <span className="font-medium text-[var(--m3-on-surface)]">
                         Show card

@@ -79,6 +79,35 @@ impl LookupKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSourceMode {
+    #[default]
+    Ocr,
+    Hook,
+    Clipboard,
+    Websocket,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayVocabMarkKind {
+    LookupLeech,
+    LapsedAnki,
+    Glossary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayVocabMark {
+    pub term: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<String>,
+    pub kind: OverlayVocabMarkKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayPixelRect {
@@ -232,6 +261,8 @@ pub struct OverlayConfig {
     pub group_text_regions: bool,
     #[serde(default)]
     pub debug_overlay: bool,
+    #[serde(default = "default_true")]
+    pub show_vocab_marks: bool,
 }
 
 impl Default for OverlayConfig {
@@ -268,6 +299,7 @@ impl Default for OverlayConfig {
             dictionary_opacity: default_dictionary_opacity(),
             group_text_regions: false,
             debug_overlay: false,
+            show_vocab_marks: true,
         }
     }
 }
@@ -327,6 +359,8 @@ pub struct UpdateOverlayConfigInput {
     pub group_text_regions: Option<bool>,
     #[serde(default)]
     pub debug_overlay: Option<bool>,
+    #[serde(default)]
+    pub show_vocab_marks: Option<bool>,
 }
 
 impl OverlayConfig {
@@ -409,6 +443,9 @@ impl OverlayConfig {
         if let Some(dbg) = patch.debug_overlay {
             self.debug_overlay = dbg;
         }
+        if let Some(svm) = patch.show_vocab_marks {
+            self.show_vocab_marks = svm;
+        }
         // Independence invariant: ONLY Transparent card_look locks auto_align and InPlaceAligned mode.
         // ocr_look stays independent of card_look, auto_align, and mode.
         if self.card_look == CardLook::Transparent {
@@ -484,6 +521,16 @@ pub struct OverlayStateSnapshot {
     pub ocr_frame_height: Option<u32>,
     #[serde(default)]
     pub ocr_crop_norm: Option<NormalizedRect>,
+    #[serde(default)]
+    pub current_speaker: Option<String>,
+    #[serde(default)]
+    pub active_app_key: Option<String>,
+    #[serde(default)]
+    pub active_work_uid: Option<String>,
+    #[serde(default)]
+    pub text_source_mode: TextSourceMode,
+    #[serde(default = "default_true")]
+    pub ocr_other_text: bool,
 }
 
 /// Determines `(shift_gate_supported, mouse_button_gate_supported)` for a host
@@ -598,6 +645,123 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
     }
 }
 
+fn is_valid_speaker_name(candidate: &str, max_chars: usize) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let count = trimmed.chars().count();
+    if count == 0 || count > max_chars {
+        return false;
+    }
+    !trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '\n' | '\r' | '。' | '、' | '「' | '」' | '『' | '』' | '【' | '】'
+        )
+    })
+}
+
+fn starts_with_dialogue_quote(s: &str) -> bool {
+    matches!(
+        s.chars().next(),
+        Some('「' | '『' | '（' | '(' | '“' | '"')
+    )
+}
+
+/// Splits an optional speaker nameplate from hooked dialogue when
+/// `separate_speaker_names` is enabled.
+///
+/// Supported formats:
+/// - `【Name】...` (including `【Name】\n...`)
+/// - `Name\n「...」` (and other quote-opened second lines)
+/// - `Name：...` / `Name:...`
+/// - `Name「...」`
+/// - `Name『...』`
+///
+/// Returns `(Some(speaker), dialogue)` when a speaker nameplate is detected,
+/// or `(None, trimmed_text)` otherwise.
+pub fn split_speaker_name(text: &str) -> (Option<String>, String) {
+    let normalized = text.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return (None, String::new());
+    }
+
+    // 1. `【Name】...` (or `【Name】\n...`)
+    if let Some(after_open) = trimmed.strip_prefix('【') {
+        if let Some(close_idx) = after_open.find('】') {
+            let speaker = after_open[..close_idx].trim();
+            let rest = after_open[close_idx + '】'.len_utf8()..].trim();
+            if !rest.is_empty() && is_valid_speaker_name(speaker, 24) {
+                return (Some(speaker.to_string()), rest.to_string());
+            }
+        }
+    }
+
+    // 2. `Name\n「...」` (or `【Name】\n...`, `Name\n『...』`, `Name\n（...）`)
+    if let Some((first_raw, rest_raw)) = trimmed.split_once('\n') {
+        let first = first_raw.trim();
+        let rest = rest_raw.trim();
+        if !first.is_empty() && !rest.is_empty() {
+            if let Some(inner) = first
+                .strip_prefix('【')
+                .and_then(|s| s.strip_suffix('】'))
+                .map(str::trim)
+            {
+                if is_valid_speaker_name(inner, 24) {
+                    return (Some(inner.to_string()), rest.to_string());
+                }
+            }
+            if starts_with_dialogue_quote(rest) && is_valid_speaker_name(first, 20) {
+                return (Some(first.to_string()), rest.to_string());
+            }
+        }
+    }
+
+    // 3. `Name：...` or `Name:...` (ignoring URLs like `http://` and times like `12:30`)
+    for (colon, is_ascii) in [('：', false), (':', true)] {
+        if let Some(colon_idx) = trimmed.find(colon) {
+            let prefix = trimmed[..colon_idx].trim();
+            let after = &trimmed[colon_idx + colon.len_utf8()..];
+            if is_ascii
+                && (after.starts_with('/') || prefix.chars().all(|c| c.is_ascii_digit()))
+            {
+                continue;
+            }
+            let rest = after.trim();
+            if !rest.is_empty() && is_valid_speaker_name(prefix, 20) {
+                return (Some(prefix.to_string()), rest.to_string());
+            }
+        }
+    }
+
+    // 4 & 5. `Name「...」` and `Name『...』`
+    for (open_q, close_q) in [('「', '」'), ('『', '』')] {
+        if let Some(open_idx) = trimmed.find(open_q) {
+            if open_idx > 0 {
+                let prefix = trimmed[..open_idx].trim();
+                let rest = trimmed[open_idx..].trim();
+                if is_valid_speaker_name(prefix, 20)
+                    && !prefix.contains(':')
+                    && !prefix.contains('：')
+                {
+                    // Guard against inline narration quotes such as `彼は「ありがとう」と言った。`
+                    let trailing_narration = rest
+                        .rfind(close_q)
+                        .map(|end_idx| !rest[end_idx + close_q.len_utf8()..].trim().is_empty())
+                        .unwrap_or(false);
+                    if !trailing_narration {
+                        return (Some(prefix.to_string()), rest.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    (None, trimmed.to_string())
+}
+
 /// Aligns a hooked dialogue string onto OCR-detected line boxes for In-Place
 /// Glyph Alignment.
 ///
@@ -609,6 +773,30 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
 ///    primary dialogue block when OCR had minor recognition noise), preserving
 ///    exact hook characters so dictionary lookups see 100% accurate kanji.
 pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<GlyphAlignmentSpan> {
+    align_hook_to_ocr_boxes_inner(hook_text, None, ocr_lines)
+}
+
+/// Aligns a hooked line onto OCR-detected line boxes, optionally splitting out
+/// the speaker nameplate first and excluding matching OCR nameplate boxes so
+/// speaker names never leak into aligned dialogue spans.
+pub fn align_hook_to_ocr_boxes_with_options(
+    hook_text: &str,
+    ocr_lines: &[OcrLine],
+    separate_speaker_names: bool,
+) -> Vec<GlyphAlignmentSpan> {
+    if separate_speaker_names {
+        let (speaker, dialogue) = split_speaker_name(hook_text);
+        align_hook_to_ocr_boxes_inner(&dialogue, speaker.as_deref(), ocr_lines)
+    } else {
+        align_hook_to_ocr_boxes_inner(hook_text, None, ocr_lines)
+    }
+}
+
+fn align_hook_to_ocr_boxes_inner(
+    hook_text: &str,
+    excluded_speaker: Option<&str>,
+    ocr_lines: &[OcrLine],
+) -> Vec<GlyphAlignmentSpan> {
     let mut valid: Vec<(usize, &OcrLine)> = ocr_lines
         .iter()
         .enumerate()
@@ -622,6 +810,20 @@ pub fn align_hook_to_ocr_boxes(hook_text: &str, ocr_lines: &[OcrLine]) -> Vec<Gl
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
     });
+
+    if let Some(spk) = excluded_speaker {
+        let norm_spk = normalize_for_match(spk);
+        if !norm_spk.is_empty() {
+            let without_nameplate: Vec<(usize, &OcrLine)> = valid
+                .iter()
+                .copied()
+                .filter(|(_, l)| normalize_for_match(&l.text) != norm_spk)
+                .collect();
+            if !without_nameplate.is_empty() {
+                valid = without_nameplate;
+            }
+        }
+    }
 
     let trimmed_hook = hook_text.trim();
     if trimmed_hook.is_empty() {
@@ -910,5 +1112,133 @@ mod tests {
             resolve_input_gate_capabilities("macos", "unsupported"),
             (false, false)
         );
+    }
+
+    #[test]
+    fn split_speaker_name_handles_all_vn_formats_and_ignores_narration() {
+        let cases: &[(&str, Option<&str>, &str)] = &[
+            ("由岐\n「今日はいい天気だね」", Some("由岐"), "「今日はいい天気だね」"),
+            ("【武】「なんだ、純夏か……」", Some("武"), "「なんだ、純夏か……」"),
+            ("【由岐】\nおはよう！", Some("由岐"), "おはよう！"),
+            ("由岐「おはよう！」", Some("由岐"), "「おはよう！」"),
+            ("？？？「誰だ」", Some("？？？"), "「誰だ」"),
+            ("先生『始めましょうか』", Some("先生"), "『始めましょうか』"),
+            ("由岐：こっちにおいでよ", Some("由岐"), "こっちにおいでよ"),
+            ("由岐：「こっちにおいでよ」", Some("由岐"), "「こっちにおいでよ」"),
+            ("Takeru: Watch out!", Some("Takeru"), "Watch out!"),
+            // Negative / narration cases that must NOT split:
+            ("「おはよう！」", None, "「おはよう！」"),
+            ("彼は「ありがとう」と言った。", None, "彼は「ありがとう」と言った。"),
+            ("12:30 に駅前で集合しよう。", None, "12:30 に駅前で集合しよう。"),
+            ("http://example.com を開く", None, "http://example.com を開く"),
+            (
+                "今日は本当にいい天気だね\n一緒に学校へ行こうよ",
+                None,
+                "今日は本当にいい天気だね\n一緒に学校へ行こうよ",
+            ),
+            ("【単独タイトル】", None, "【単独タイトル】"),
+        ];
+
+        for (raw, expected_speaker, expected_dialogue) in cases {
+            let (speaker, dialogue) = split_speaker_name(raw);
+            assert_eq!(
+                speaker.as_deref(),
+                *expected_speaker,
+                "speaker mismatch for input: {raw:?}"
+            );
+            assert_eq!(
+                dialogue, *expected_dialogue,
+                "dialogue mismatch for input: {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn align_hook_to_ocr_boxes_with_options_excludes_speaker_nameplate_when_enabled() {
+        let ocr = vec![
+            OcrLine {
+                text: "由岐".into(),
+                x: 80.0,
+                y: 540.0,
+                width: 90.0,
+                height: 30.0,
+                confidence: 0.96,
+                surface: None,
+            },
+            OcrLine {
+                text: "「今日は本当にいい天気だね」".into(),
+                x: 80.0,
+                y: 610.0,
+                width: 600.0,
+                height: 38.0,
+                confidence: 0.95,
+                surface: None,
+            },
+        ];
+
+        // When separate_speaker_names is enabled, speaker nameplate is excluded from both text and boxes.
+        let sep_spans = align_hook_to_ocr_boxes_with_options(
+            "由岐「今日は本当にいい天気だね」",
+            &ocr,
+            true,
+        );
+        assert_eq!(sep_spans.len(), 1);
+        assert_eq!(sep_spans[0].y, 610.0);
+        assert_eq!(sep_spans[0].text, "「今日は本当にいい天気だね」");
+
+        // Even when OCR dialogue text had recognition noise (fallback path), nameplate OCR box is excluded.
+        let noisy_ocr = vec![
+            OcrLine {
+                text: "由岐".into(),
+                x: 80.0,
+                y: 540.0,
+                width: 90.0,
+                height: 30.0,
+                confidence: 0.96,
+                surface: None,
+            },
+            OcrLine {
+                text: "ノイズ文字".into(),
+                x: 80.0,
+                y: 610.0,
+                width: 600.0,
+                height: 38.0,
+                confidence: 0.60,
+                surface: None,
+            },
+        ];
+        let noisy_spans = align_hook_to_ocr_boxes_with_options(
+            "由岐「今日は本当にいい天気だね」",
+            &noisy_ocr,
+            true,
+        );
+        assert_eq!(noisy_spans.len(), 1);
+        assert_eq!(noisy_spans[0].y, 610.0);
+        assert_eq!(noisy_spans[0].text, "「今日は本当にいい天気だね」");
+
+        // When separate_speaker_names is disabled, full hooked string including speaker is aligned.
+        let full_spans = align_hook_to_ocr_boxes_with_options(
+            "由岐「今日は本当にいい天気だね」",
+            &ocr,
+            false,
+        );
+        let combined: String = full_spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(combined, "由岐「今日は本当にいい天気だね」");
+    }
+
+    #[test]
+    fn show_vocab_marks_defaults_true_and_patches_cleanly() {
+        let mut cfg = OverlayConfig::default();
+        assert!(cfg.show_vocab_marks);
+        cfg.apply_patch(UpdateOverlayConfigInput {
+            show_vocab_marks: Some(false),
+            ..Default::default()
+        });
+        assert!(!cfg.show_vocab_marks);
+
+        let mut legacy = serde_json::to_value(OverlayConfig::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("showVocabMarks");
+        let parsed: OverlayConfig = serde_json::from_value(legacy).unwrap();
+        assert!(parsed.show_vocab_marks);
     }
 }

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import type {
+  GlyphAlignmentSpan,
   OcrBlock,
   OcrLine,
   OverlayConfig,
   OverlayStateSnapshot,
 } from "../services/types";
-import { OcrTextLayer } from "./OcrTextLayer";
+import { OcrTextLayer, reconcileOcrBoxesWithHook } from "./OcrTextLayer";
 
 const BASE_CONFIG: OverlayConfig = {
   mode: "in_place_aligned",
@@ -544,3 +545,222 @@ describe("OcrTextLayer", () => {
     }
   });
 });
+
+describe("reconcileOcrBoxesWithHook and OcrTextLayer ocrOtherText layering", () => {
+  const menuLine: OcrLine = {
+    text: "セーブ",
+    x: 40,
+    y: 40,
+    width: 120,
+    height: 32,
+    confidence: 0.99,
+  };
+  const choiceLine: OcrLine = {
+    text: "ロード",
+    x: 40,
+    y: 90,
+    width: 120,
+    height: 32,
+    confidence: 0.99,
+  };
+  const dialogueLine1: OcrLine = {
+    // Intentionally contains an OCR misread ("今目" instead of "今日")
+    text: "今目はいい天気",
+    x: 200,
+    y: 820,
+    width: 420,
+    height: 38,
+    confidence: 0.91,
+  };
+  const dialogueLine2: OcrLine = {
+    // Intentionally contains an OCR misread ("てすね" instead of "ですね")
+    text: "てすね、先輩",
+    x: 200,
+    y: 870,
+    width: 360,
+    height: 38,
+    confidence: 0.9,
+  };
+
+  it("suppresses all OCR boxes when hookSessionActive is true and ocrOtherText is false", () => {
+    const pureResult = reconcileOcrBoxesWithHook({
+      boxes: [menuLine, dialogueLine1],
+      hookText: "今日はいい天気ですね、先輩",
+      hookSessionActive: true,
+      ocrOtherText: false,
+      autoAlign: true,
+      cardVisible: true,
+      hookCardRect: { x: 180, y: 800, width: 600, height: 140 },
+    });
+    expect(pureResult).toEqual([]);
+
+    const { stage, layer } = mountLayer();
+    layer.update({
+      snapshot: makeSnapshot({
+        currentText: "今日はいい天気ですね、先輩",
+        ocrLines: [menuLine, choiceLine, dialogueLine1, dialogueLine2],
+      }),
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      hookSessionActive: true,
+      ocrOtherText: false,
+      hookCardVisible: true,
+    });
+
+    expect(layer.getRenderedBoxCount()).toBe(0);
+    expect(stage.querySelectorAll(".kyaru-ocr-box")).toHaveLength(0);
+  });
+
+  it("keeps menu/HUD boxes beneath the Hook Card and suppresses covered dialogue boxes when autoAlign is ON", () => {
+    const alignedSpans: GlyphAlignmentSpan[] = [
+      {
+        text: "今日はいい天気",
+        x: 200,
+        y: 820,
+        width: 420,
+        height: 38,
+        confidence: 0.95,
+        sourceLineIndex: 2,
+      },
+      {
+        text: "ですね、先輩",
+        x: 200,
+        y: 870,
+        width: 360,
+        height: 38,
+        confidence: 0.95,
+        sourceLineIndex: 3,
+      },
+    ];
+
+    const { stage, layer } = mountLayer();
+    layer.update({
+      snapshot: makeSnapshot({
+        currentText: "今日はいい天気ですね、先輩",
+        ocrLines: [menuLine, choiceLine, dialogueLine1, dialogueLine2],
+        alignedSpans,
+        config: { autoAlign: true, showCard: "always" },
+      }),
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      hookSessionActive: true,
+      ocrOtherText: true,
+      hookCardVisible: true,
+      hookCardRect: { x: 180, y: 800, width: 620, height: 140 },
+    });
+
+    const boxes = Array.from(
+      stage.querySelectorAll<HTMLElement>(".kyaru-ocr-box"),
+    );
+    expect(boxes).toHaveLength(2);
+    expect(
+      boxes.map((b) => b.querySelector(".kyaru-ocr-text")?.textContent),
+    ).toEqual(["セーブ", "ロード"]);
+    expect(boxes.every((b) => !b.hasAttribute("data-hook-enhanced"))).toBe(
+      true,
+    );
+  });
+
+  it("enhances dialogue OCR boxes with exact hooked text and preserves screen rects when autoAlign is OFF and Hook Card is moved away or hidden", () => {
+    const { stage, layer } = mountLayer();
+    const hookText = "今日はいい天気\nですね、先輩";
+
+    // Case 1: autoAlign OFF and Hook Card dragged to the top-right corner (no overlap with dialogue)
+    layer.update({
+      snapshot: makeSnapshot({
+        currentText: hookText,
+        ocrLines: [menuLine, choiceLine, dialogueLine1, dialogueLine2],
+        config: { autoAlign: false, showCard: "always" },
+      }),
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      hookSessionActive: true,
+      ocrOtherText: true,
+      hookText,
+      hookCardVisible: true,
+      hookCardRect: { x: 1200, y: 40, width: 640, height: 160 },
+    });
+
+    const boxes = Array.from(
+      stage.querySelectorAll<HTMLElement>(".kyaru-ocr-box"),
+    );
+    expect(boxes).toHaveLength(4);
+    expect(
+      boxes.map((b) => b.querySelector(".kyaru-ocr-text")?.textContent),
+    ).toEqual(["セーブ", "ロード", "今日はいい天気", "ですね、先輩"]);
+
+    // Non-dialogue boxes remain un-enhanced; dialogue boxes are marked data-hook-enhanced="true"
+    expect(boxes[0].hasAttribute("data-hook-enhanced")).toBe(false);
+    expect(boxes[1].hasAttribute("data-hook-enhanced")).toBe(false);
+    expect(boxes[2].getAttribute("data-hook-enhanced")).toBe("true");
+    expect(boxes[3].getAttribute("data-hook-enhanced")).toBe("true");
+
+    // Original dialogue OCR screen coordinates are preserved exactly
+    expect(boxes[2].style.left).toBe("200px");
+    expect(boxes[2].style.top).toBe("820px");
+    expect(boxes[2].style.width).toBe("420px");
+    expect(boxes[2].style.height).toBe("38px");
+    expect(boxes[3].style.left).toBe("200px");
+    expect(boxes[3].style.top).toBe("870px");
+    expect(boxes[3].style.width).toBe("360px");
+    expect(boxes[3].style.height).toBe("38px");
+
+    // Lookahead uses the exact hooked text from enhanced dialogue boxes
+    expect(boxes[2].querySelector(".kyaru-ocr-lookahead")?.textContent).toBe(
+      "ですね、先輩",
+    );
+
+    // Case 2: Hook Card hidden (hookCardVisible: false) also enhances dialogue OCR boxes
+    const hiddenResult = reconcileOcrBoxesWithHook({
+      boxes: [menuLine, dialogueLine1, dialogueLine2],
+      hookText: "今日はいい天気ですね、先輩",
+      hookSessionActive: true,
+      ocrOtherText: true,
+      autoAlign: false,
+      cardVisible: false,
+      hookCardRect: { x: 180, y: 800, width: 620, height: 140 },
+    });
+
+    expect(hiddenResult).toHaveLength(3);
+    expect(hiddenResult[0]).toMatchObject({
+      text: "セーブ",
+      hookEnhanced: false,
+      isDialogue: false,
+    });
+    expect(hiddenResult[1].hookEnhanced).toBe(true);
+    expect(hiddenResult[2].hookEnhanced).toBe(true);
+    // Exact hooked characters distributed proportionally across the 2 dialogue boxes
+    expect(hiddenResult[1].text + hiddenResult[2].text).toBe(
+      "今日はいい天気ですね、先輩",
+    );
+    expect(hiddenResult[1].rect).toEqual({
+      x: 200,
+      y: 820,
+      width: 420,
+      height: 38,
+    });
+    expect(hiddenResult[2].rect).toEqual({
+      x: 200,
+      y: 870,
+      width: 360,
+      height: 38,
+    });
+  });
+
+  it("leaves all OCR boxes untouched in pure OCR mode (hookSessionActive: false)", () => {
+    const result = reconcileOcrBoxesWithHook({
+      boxes: [menuLine, dialogueLine1],
+      hookText: "今日はいい天気",
+      hookSessionActive: false,
+      ocrOtherText: false,
+      autoAlign: true,
+      cardVisible: true,
+      hookCardRect: { x: 180, y: 800, width: 620, height: 140 },
+    });
+
+    expect(result).toHaveLength(2);
+    expect(result.map((r) => r.text)).toEqual(["セーブ", "今目はいい天気"]);
+    expect(result.every((r) => !r.hookEnhanced && !r.isDialogue)).toBe(true);
+  });
+});
+

@@ -17,6 +17,18 @@ export function resolveEffectiveClickThrough(
   return config.clickThrough;
 }
 
+export function resolveOverlayAllowClickThrough(
+  config: Pick<OverlayConfig, "clickThrough" | "cardLook" | "ocrLook">,
+  options?: {
+    popupOpen?: boolean;
+    cardOutsideGameBounds?: boolean;
+  },
+): boolean {
+  if (options?.popupOpen) return false;
+  if (options?.cardOutsideGameBounds) return false;
+  return resolveEffectiveClickThrough(config);
+}
+
 export function resolveHoverLookupEnabled(
   config: Pick<OverlayConfig, "hoverLookup">,
   platform?: Pick<OverlayPlatformStatus, "shiftGateSupported"> | null,
@@ -92,6 +104,8 @@ export interface OverlayInputSnapshot {
   captureClicksForPopup: boolean;
   /** True when overlay text tokens should be highlighted and clickable. */
   interactiveTextActive: boolean;
+  /** True when the Hook Card has been dragged outside the game window's bounds. */
+  cardOutsideGameBounds: boolean;
 }
 
 export type OverlayClickOutcome =
@@ -119,7 +133,7 @@ export interface OverlayInputControllerCallbacks {
 /**
  * Pure interaction controller implementing Kimochi's click-through, lookup-key
  * gating, synthetic unfocused `data-hover` lighting, hover dwell (with fast-sweep
- * rejection), and outside-click popup dismissal.
+ * rejection), outside-game-bounds card clicks, and outside-click popup dismissal.
  */
 export class OverlayInputController {
   private readonly timers: OverlayInputTimerAdapter;
@@ -129,6 +143,7 @@ export class OverlayInputController {
   private hoverLookupEnabled = false;
   private hoverDelayMs = DEFAULT_HOVER_DELAY_MS;
   private effectiveClickThrough = true;
+  private cardOutsideGameBounds = false;
 
   private hoveredTargetId: string | null = null;
   private pointerOverText = false;
@@ -184,7 +199,8 @@ export class OverlayInputController {
     const interactiveTextActive =
       !this.effectiveClickThrough ||
       this.lookupKeyHeld ||
-      this.hoverLookupEnabled;
+      this.hoverLookupEnabled ||
+      this.cardOutsideGameBounds;
     return {
       lookupKeyHeld: this.lookupKeyHeld,
       hoverLookupEnabled: this.hoverLookupEnabled,
@@ -194,12 +210,20 @@ export class OverlayInputController {
       popupOpenedByHover: this.popupOpenedByHover,
       captureClicksForPopup: this.popupOpen,
       interactiveTextActive,
+      cardOutsideGameBounds: this.cardOutsideGameBounds,
     };
   }
 
   setLookupKeyHeld(held: boolean): void {
     if (this.lookupKeyHeld === held) return;
     this.lookupKeyHeld = held;
+    this.emitChange();
+  }
+
+  setCardOutsideGameBounds(outside: boolean): void {
+    const next = Boolean(outside);
+    if (this.cardOutsideGameBounds === next) return;
+    this.cardOutsideGameBounds = next;
     this.emitChange();
   }
 
@@ -230,9 +254,19 @@ export class OverlayInputController {
     targetIdAtPoint: string | null,
     overPopup: boolean,
   ): void {
+    const prevKeyHeld = this.lookupKeyHeld;
+    const prevOverPopup = this.pointerOverPopup;
+    const prevTarget = this.hoveredTargetId;
     this.lookupKeyHeld = ev.lookupKeyHeld;
     this.setPointerOverPopup(overPopup);
     this.handlePointerTarget(targetIdAtPoint);
+    if (
+      prevKeyHeld !== this.lookupKeyHeld &&
+      prevOverPopup === this.pointerOverPopup &&
+      prevTarget === this.hoveredTargetId
+    ) {
+      this.emitChange();
+    }
   }
 
   handlePointerTarget(targetId: string | null): void {
@@ -277,29 +311,36 @@ export class OverlayInputController {
    * Decides how a click should be routed:
    * - If a popup is open and the click is outside the popup -> `dismiss_popup` (consumed, does not reach the game).
    * - If a popup is open and the click is inside the popup -> `keep_popup`.
-   * - If click-through is on and lookup key is not held (and hover-lookup is off) -> `pass_through`.
-   * - If clicking on an active text target -> `lookup`.
+   * - If clicking on an active text target (or a Hook Card dragged outside the game window's bounds) -> `lookup`.
+   * - If click-through is on and lookup key is not held (and hover-lookup is off and card is inside game bounds) -> `pass_through`.
    */
-  resolveClick(target: "text" | "popup" | "outside"): OverlayClickOutcome {
+  resolveClick(
+    target: "text" | "popup" | "outside",
+    options?: { outsideGameBounds?: boolean },
+  ): OverlayClickOutcome {
+    const outsideGame = Boolean(
+      options?.outsideGameBounds ?? this.cardOutsideGameBounds,
+    );
+    const textInteractive =
+      outsideGame ||
+      !this.effectiveClickThrough ||
+      this.lookupKeyHeld ||
+      this.hoverLookupEnabled;
+
     if (this.popupOpen) {
       if (target === "popup") return "keep_popup";
       if (target === "outside") {
         this.setPopupState(false, false);
         return "dismiss_popup";
       }
-      if (target === "text" && (this.lookupKeyHeld || this.hoverLookupEnabled || !this.effectiveClickThrough)) {
+      if (target === "text" && textInteractive) {
         return "lookup";
       }
       this.setPopupState(false, false);
       return "dismiss_popup";
     }
 
-    if (
-      target === "text" &&
-      (!this.effectiveClickThrough ||
-        this.lookupKeyHeld ||
-        this.hoverLookupEnabled)
-    ) {
+    if (target === "text" && textInteractive) {
       return "lookup";
     }
 

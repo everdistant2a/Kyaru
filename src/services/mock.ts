@@ -732,6 +732,7 @@ export function createMockServices(): AppServices {
       dictionaryOpacity: 0.96,
       groupTextRegions: false,
       debugOverlay: false,
+      showVocabMarks: true,
       autoAlign: true,
       separateSpeakerNames: true,
       excludeFromCapture: true,
@@ -743,6 +744,11 @@ export function createMockServices(): AppServices {
     },
     currentLineId: null,
     currentText: "",
+    currentSpeaker: null,
+    activeAppKey: null,
+    activeWorkUid: null,
+    textSourceMode: "ocr",
+    ocrOtherText: true,
     alignedSpans: [],
     ocrLines: [],
     ocrBlocks: [],
@@ -770,6 +776,9 @@ export function createMockServices(): AppServices {
   };
   const mockPlayOverlayListeners = new Set<
     (snap: import("./types").OverlayStateSnapshot) => void
+  >();
+  const mockPlayOpenSettingsListeners = new Set<
+    (appKey: string | null) => void
   >();
   const mockPlaySnapshots: import("./types").LineSnapshotEntry[] = [];
   let mockRemotePlayState: import("./types").RemotePlaySessionState = {
@@ -11344,6 +11353,9 @@ export function createMockServices(): AppServices {
         ...(patch.debugOverlay !== undefined
           ? { debugOverlay: patch.debugOverlay }
           : {}),
+        ...(patch.showVocabMarks !== undefined
+          ? { showVocabMarks: patch.showVocabMarks }
+          : {}),
         ...(patch.autoAlign !== undefined ? { autoAlign: patch.autoAlign } : {}),
         ...(patch.separateSpeakerNames !== undefined
           ? { separateSpeakerNames: patch.separateSpeakerNames }
@@ -11477,6 +11489,15 @@ export function createMockServices(): AppServices {
         };
       }
     },
+    async getPlayOverlayVocabMarks() {
+      return [];
+    },
+    async openPlayTexthookerSettings(appKey) {
+      const key = appKey ?? null;
+      for (const cb of mockPlayOpenSettingsListeners) {
+        cb(key);
+      }
+    },
     async listRemotePlayCatalog() {
       return Array.from(works.values())
         .filter((w) => w.category === "Playing" && w.status === "Active")
@@ -11568,6 +11589,12 @@ export function createMockServices(): AppServices {
       mockPlayOverlayListeners.add(cb);
       return () => {
         mockPlayOverlayListeners.delete(cb);
+      };
+    },
+    subscribePlayOpenTexthookerSettings(cb) {
+      mockPlayOpenSettingsListeners.add(cb);
+      return () => {
+        mockPlayOpenSettingsListeners.delete(cb);
       };
     },
   };

@@ -1,0 +1,493 @@
+/* Shared Interactive Hook Card & TexthookerSettingsModal Appearance Preview stylesheet */
+
+#kyaru-hook-card,
+.kyaru-hook-card-stage {
+  --kyaru-hook-card-opacity: 0.9;
+  --kyaru-highlight-color: #facc15;
+  --kyaru-highlight-opacity: 0.32;
+
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  pointer-events: none;
+  font-family: "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+}
+
+.hook-card-preview {
+  --kyaru-hook-card-opacity: 0.9;
+  --kyaru-highlight-color: #facc15;
+  --kyaru-highlight-opacity: 0.32;
+
+  position: relative;
+  font-family: "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+}
+
+.hook-card {
+  --surface-top: #1a1e30;
+  --surface-bottom: #141724;
+  --kyaru-hook-card-opacity: 0.9;
+
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  pointer-events: auto;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  padding: 12px 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  user-select: text;
+  -webkit-user-select: text;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.hook-card-preview .hook-card {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+}
+
+.hook-card[data-auto-align="true"] {
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.hook-card[data-outside-game="true"] {
+  pointer-events: auto;
+}
+
+.hook-card[data-dragging="true"],
+.hook-card[data-resizing="true"] {
+  user-select: none;
+  -webkit-user-select: none;
+  transition: none;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 5 Card Looks (shared by #kyaru-hook-card and .hook-card-preview)           */
+/* -------------------------------------------------------------------------- */
+
+.hook-card[data-card-look="theme"],
+.hook-card:not([data-card-look]) {
+  background: color-mix(
+    in srgb,
+    var(--m3-surface, #22273d) calc(var(--kyaru-hook-card-opacity, 0.9) * 100%),
+    transparent
+  );
+  color: var(--m3-on-surface, #f1eef7);
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.14));
+}
+
+.hook-card[data-card-look="light"] {
+  background: color-mix(
+    in srgb,
+    #ffffff calc(var(--kyaru-hook-card-opacity, 0.9) * 100%),
+    transparent
+  );
+  color: #171717;
+  border-color: rgba(0, 0, 0, 0.15);
+}
+
+.hook-card[data-card-look="dark"] {
+  background: color-mix(
+    in srgb,
+    #0a0a0a calc(var(--kyaru-hook-card-opacity, 0.9) * 100%),
+    transparent
+  );
+  color: #f5f5f5;
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.hook-card[data-card-look="blend"] {
+  background: linear-gradient(
+    180deg,
+    color-mix(
+      in srgb,
+      var(--surface-top, #1a1e30) calc(var(--kyaru-hook-card-opacity, 0.9) * 100%),
+      transparent
+    ),
+    color-mix(
+      in srgb,
+      var(--surface-bottom, #141724) calc(var(--kyaru-hook-card-opacity, 0.9) * 100%),
+      transparent
+    )
+  );
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.hook-card[data-card-look="blend"][data-tone="light"] {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.hook-card[data-card-look="blend"][data-tone="dark"] {
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+
+.hook-card[data-card-look="transparent"] {
+  background: transparent;
+  border-color: transparent;
+  color: transparent;
+  box-shadow: none;
+  padding: 0;
+  pointer-events: none;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-text {
+  pointer-events: none;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-row,
+.hook-card[data-card-look="transparent"] .hook-card-cell {
+  pointer-events: auto;
+  color: transparent;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-speaker {
+  background: transparent;
+  border-color: transparent;
+  color: transparent;
+  pointer-events: none;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Interactive Card Chrome (placed BEFORE .hook-card-text in DOM order)       */
+/* -------------------------------------------------------------------------- */
+
+.hook-card-bar {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  right: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 9px 9px 4px 4px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--m3-surface-low, #1a1e30) 94%, transparent);
+  color: var(--m3-on-surface, #f1eef7);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.hook-card[data-chrome-visible="true"] .hook-card-bar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.hook-card[data-dragging="true"] .hook-card-bar {
+  cursor: grabbing;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-bar {
+  cursor: default;
+}
+
+.hook-card-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--m3-on-surface-variant, rgba(241, 238, 247, 0.72));
+  pointer-events: none;
+}
+
+.hook-card-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.hook-card-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease, opacity 100ms ease;
+}
+
+.hook-card-btn:hover:not(:disabled) {
+  background: var(--m3-surface-high, rgba(255, 255, 255, 0.12));
+  border-color: var(--border-subtle, rgba(255, 255, 255, 0.18));
+}
+
+.hook-card-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.hook-card-btn[aria-expanded="true"] {
+  background: var(--m3-primary-container, rgba(194, 166, 238, 0.24));
+  color: var(--m3-on-primary-container, #f1eef7);
+}
+
+/* Overflow menu popover */
+.hook-card-menu {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  z-index: 30;
+  min-width: 210px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--m3-surface, #22273d) 97%, transparent);
+  color: var(--m3-on-surface, #f1eef7);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.hook-card-menu[hidden] {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.hook-card-menu-label {
+  margin-bottom: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--m3-on-surface-variant, rgba(241, 238, 247, 0.68));
+}
+
+.hook-card-opacity-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.hook-card-opacity-btn {
+  appearance: none;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  background: var(--m3-surface-low, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.hook-card-opacity-btn:hover {
+  background: var(--m3-surface-high, rgba(255, 255, 255, 0.12));
+}
+
+.hook-card-opacity-btn[aria-pressed="true"] {
+  background: var(--m3-primary-container, #423166);
+  color: var(--m3-on-primary-container, #f4d6fa);
+  border-color: var(--m3-primary, #c2a6ee);
+}
+
+.hook-card-menu-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.12));
+}
+
+.hook-card-menu-item {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.hook-card-menu-item:hover {
+  background: var(--m3-surface-high, rgba(255, 255, 255, 0.12));
+}
+
+/* Bottom-right resize handle (visually bottom-right, DOM order BEFORE text) */
+.hook-card-resize {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 120ms ease;
+}
+
+.hook-card-resize::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-bottom-right-radius: 2px;
+  opacity: 0.72;
+}
+
+.hook-card[data-chrome-visible="true"]:not([data-card-look="transparent"]) .hook-card-resize {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-resize {
+  display: none;
+}
+
+/* Optional separated speaker badge (DOM order BEFORE .hook-card-text) */
+.hook-card-speaker {
+  align-self: flex-start;
+  margin-bottom: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.18));
+  background: color-mix(in srgb, var(--m3-surface-high, #2b314d) 82%, transparent);
+  color: inherit;
+  font-size: 0.62em;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hook-card-speaker[hidden] {
+  display: none !important;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Scannable Continuous Dialogue Text (LAST child in .hook-card DOM order)    */
+/* -------------------------------------------------------------------------- */
+
+.hook-card-text {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  line-height: 1.35;
+  word-break: break-word;
+  font-kerning: none;
+  text-spacing-trim: space-all;
+  font-feature-settings: "palt" 0, "kern" 0;
+  cursor: text;
+}
+
+.hook-card[data-auto-align="true"] .hook-card-text {
+  line-height: 1.15;
+}
+
+.hook-card-row {
+  display: inline;
+}
+
+/* CSS-generated line break between wrapped rows: zero \n or <br> in DOM */
+.hook-card-row + .hook-card-row::before {
+  content: "\A";
+  white-space: pre;
+}
+
+.hook-card-cell {
+  display: inline;
+}
+
+.hook-card-match {
+  border-radius: 2px;
+  background-color: color-mix(
+    in srgb,
+    var(--kyaru-highlight-color, #facc15) calc(var(--kyaru-highlight-opacity, 0.32) * 100%),
+    transparent
+  );
+}
+
+.kyaru-hook-card-stage[data-highlight-off="true"] .hook-card-match,
+.hook-card-preview[data-highlight-off="true"] .hook-card-match {
+  background-color: transparent;
+}
+
+.kyaru-hook-card-stage[data-outline-word="true"] .hook-card-match,
+.hook-card-preview[data-outline-word="true"] .hook-card-match {
+  outline: 1.5px solid var(--kyaru-highlight-color, #facc15);
+  outline-offset: 1px;
+}
+
+.kyaru-hook-card-stage[data-outline-word="false"] .hook-card-match,
+.hook-card-preview[data-outline-word="false"] .hook-card-match {
+  outline: none;
+}
+
+.hook-card[data-card-look="transparent"] .hook-card-match {
+  color: transparent;
+}
+
+.hook-card-row[data-hover="true"] {
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--kyaru-highlight-color, #facc15) 72%,
+    transparent
+  );
+}
+
+/* Debug hit-box outline */
+[data-debug-overlay="true"] .hook-card {
+  outline: 1.5px solid #ff00ff !important;
+  outline-offset: 0;
+}
+
+[data-debug-overlay="true"] .hook-card[data-card-look="transparent"] .hook-card-row {
+  outline: 1px dashed #ff00ff !important;
+}

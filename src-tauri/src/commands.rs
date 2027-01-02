@@ -4028,6 +4028,32 @@ pub async fn set_play_lookup_pause_cmd(
     play.set_lookup_pause(paused)
 }
 
+#[tauri::command]
+pub async fn get_play_overlay_vocab_marks_cmd(
+    play: State<'_, crate::play::PlayController>,
+    work_uid: Option<String>,
+) -> Result<Vec<crate::play::OverlayVocabMark>, DbError> {
+    play.get_overlay_vocab_marks(work_uid.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn open_play_texthooker_settings_cmd(
+    app: tauri::AppHandle,
+    app_key: Option<String>,
+) -> Result<(), DbError> {
+    use tauri::{Emitter, Manager};
+    let _ = app.emit(
+        "kyaru:open-texthooker-settings",
+        serde_json::json!({ "appKey": app_key }),
+    );
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopQolSettings {

@@ -33,8 +33,8 @@ use super::audio_ring::{
 };
 use super::capture_bridge::{
     CaptureFrame, CaptureManager, CapturePreviewSnapshot, CaptureRect, CaptureRequest,
-    CaptureSource, CaptureSourceInfo, CaptureStatusOverview, LocalTextObserverStatus,
-    NormalizedRect,
+    CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
+    LocalTextObserverStatus, NormalizedRect,
 };
 use super::ocr::{
     attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines,
@@ -44,9 +44,10 @@ use super::ocr::{
     OcrScanResult, OcrSettings,
 };
 use super::overlay::{
-    align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayPixelRect, OverlayPlatformStatus, OverlayPointerEvent,
-    OverlayStateSnapshot, ShowCardMode, UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
+    align_hook_to_ocr_boxes_with_options, detect_overlay_platform, split_speaker_name, CardLook,
+    GamepadMode, GlyphAlignmentSpan, OverlayConfig, OverlayPixelRect, OverlayPlatformStatus,
+    OverlayPointerEvent, OverlayStateSnapshot, OverlayVocabMark, OverlayVocabMarkKind,
+    ShowCardMode, TextSourceMode, UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
 };
 use super::overlay_input::OverlayInputManager;
 use super::overlay_platform::OverlayPlatformManager;
@@ -213,6 +214,7 @@ struct ActiveRuntime {
     phase: PlaySessionPhase,
     work_uid: Option<String>,
     work_title: Option<String>,
+    active_app_key: Option<String>,
     engine: Option<HookEngineKind>,
     pid: Option<u32>,
     selected_thread_key: Option<String>,
@@ -230,6 +232,8 @@ struct ActiveRuntime {
     capture_source_id: Option<String>,
     ocr_region_norm: Option<NormalizedRect>,
     ocr_binarize: bool,
+    ocr_other_text: bool,
+    auto_ocr_other_text: bool,
     witness: WitnessTracker,
     auto_pick_note: Option<String>,
     overlay_visible: bool,
@@ -258,6 +262,7 @@ impl Default for ActiveRuntime {
             phase: PlaySessionPhase::Idle,
             work_uid: None,
             work_title: None,
+            active_app_key: None,
             engine: None,
             pid: None,
             selected_thread_key: None,
@@ -275,6 +280,8 @@ impl Default for ActiveRuntime {
             capture_source_id: None,
             ocr_region_norm: None,
             ocr_binarize: false,
+            ocr_other_text: true,
+            auto_ocr_other_text: true,
             witness: WitnessTracker::default(),
             auto_pick_note: None,
             overlay_visible: false,
@@ -299,6 +306,15 @@ impl Default for ActiveRuntime {
 }
 
 impl ActiveRuntime {
+    fn text_source_mode(&self) -> TextSourceMode {
+        match self.engine {
+            Some(HookEngineKind::Luna | HookEngineKind::Agent) => TextSourceMode::Hook,
+            Some(HookEngineKind::Clipboard) => TextSourceMode::Clipboard,
+            Some(HookEngineKind::Websocket) => TextSourceMode::Websocket,
+            Some(HookEngineKind::Ocr) | None => TextSourceMode::Ocr,
+        }
+    }
+
     fn snapshot(&self) -> PlaySessionSnapshot {
         let mut threads: Vec<PlayHookThread> = self.threads.values().cloned().collect();
         threads.sort_by(|a, b| {
@@ -334,11 +350,17 @@ impl ActiveRuntime {
 
     fn overlay_snapshot(&self) -> OverlayStateSnapshot {
         let latest = self.recent_lines.back();
+        let raw_text = latest.map(|l| l.text.as_str()).unwrap_or("");
+        let (current_speaker, current_text) = if self.overlay_config.separate_speaker_names {
+            split_speaker_name(raw_text)
+        } else {
+            (None, raw_text.to_string())
+        };
         OverlayStateSnapshot {
             visible: self.overlay_visible,
             config: self.overlay_config.clone(),
             current_line_id: latest.map(|l| l.line_id.clone()),
-            current_text: latest.map(|l| l.text.clone()).unwrap_or_default(),
+            current_text,
             aligned_spans: self.aligned_spans.clone(),
             lookup_paused: self.pause_guard.is_paused(),
             gamescope_lease_until_ms: self.gamescope_lease_until_ms,
@@ -350,6 +372,11 @@ impl ActiveRuntime {
             ocr_frame_width: self.ocr_frame_width,
             ocr_frame_height: self.ocr_frame_height,
             ocr_crop_norm: self.ocr_crop_norm,
+            current_speaker,
+            active_app_key: self.active_app_key.clone(),
+            active_work_uid: self.work_uid.clone(),
+            text_source_mode: self.text_source_mode(),
+            ocr_other_text: self.ocr_other_text,
         }
     }
 }
@@ -389,16 +416,6 @@ pub(crate) fn extra_data_marks_nsfw(extra_data_json: &str) -> bool {
         let val_lower = v.trim().to_ascii_lowercase();
         val_lower.is_empty() || matches!(val_lower.as_str(), "true" | "1" | "yes")
     })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TextSourceMode {
-    #[default]
-    Ocr,
-    Hook,
-    Clipboard,
-    Websocket,
 }
 
 fn default_true_setting() -> bool {
@@ -494,6 +511,8 @@ pub struct PerGameTexthookerSettings {
     pub replacements: Vec<TextReplacementRule>,
     #[serde(default)]
     pub overrides: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub card_rect_norm: Option<NormalizedRect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -616,6 +635,8 @@ impl PlayController {
         let initial_runtime = ActiveRuntime {
             overlay_config: initial_overlay_config,
             ocr_engine: Some(ocr_settings.active_engine),
+            ocr_other_text: texthooker_settings.defaults.ocr_other_text,
+            auto_ocr_other_text: texthooker_settings.defaults.auto_ocr_other_text,
             ..ActiveRuntime::default()
         };
         let ocr_ctx = Arc::new(OcrContext::new(
@@ -1794,14 +1815,19 @@ impl PlayController {
         if settings.defaults.card_look == CardLook::Transparent {
             settings.defaults.auto_align = true;
         }
-        {
+        for entry in settings.per_game.values_mut() {
+            entry.card_rect_norm = entry.card_rect_norm.map(|r| r.clamped());
+        }
+        let prev_settings = {
             let mut guard = self
                 .inner
                 .texthooker_settings
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let prev = guard.clone();
             *guard = settings.clone();
-        }
+            prev
+        };
         save_json_atomic(
             &self
                 .inner
@@ -1811,10 +1837,12 @@ impl PlayController {
             &settings,
         )?;
 
-        // Live-update active session revision delay and overlay card appearance
+        // Live-update active session revision delay, OCR-other-text flags, and overlay card appearance
         let saved_overlay_cfg = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.revision_window = RevisionWindow::new(u64::from(settings.defaults.line_delay_ms));
+            rt.ocr_other_text = settings.defaults.ocr_other_text;
+            rt.auto_ocr_other_text = settings.defaults.auto_ocr_other_text;
             rt.overlay_config.apply_patch(UpdateOverlayConfigInput {
                 show_card: Some(settings.defaults.show_card),
                 card_look: Some(settings.defaults.card_look),
@@ -1823,6 +1851,37 @@ impl PlayController {
                 separate_speaker_names: Some(settings.defaults.separate_speaker_names),
                 ..Default::default()
             });
+            if let Some(app_key) = rt.active_app_key.clone() {
+                let prev_rect = prev_settings
+                    .per_game
+                    .get(&app_key)
+                    .and_then(|g| g.card_rect_norm);
+                let next_rect = settings
+                    .per_game
+                    .get(&app_key)
+                    .and_then(|g| g.card_rect_norm);
+                if prev_rect.is_some() && next_rect.is_none() {
+                    rt.overlay_config.card_rect_norm = OverlayConfig::default().card_rect_norm;
+                    rt.overlay_config.auto_align = true;
+                } else if let Some(rect) = next_rect {
+                    rt.overlay_config.card_rect_norm = rect.clamped();
+                    if rt.overlay_config.card_look != CardLook::Transparent {
+                        rt.overlay_config.auto_align = false;
+                    }
+                }
+            }
+            if should_skip_auto_align(rt.engine, rt.overlay_config.show_card) {
+                rt.aligned_spans.clear();
+            } else if !rt.ocr_lines.is_empty() {
+                let hook_text = rt
+                    .recent_lines
+                    .back()
+                    .map(|l| l.text.as_str())
+                    .unwrap_or("");
+                let sep = rt.overlay_config.separate_speaker_names;
+                let lines = rt.ocr_lines.clone();
+                rt.aligned_spans = align_hook_to_ocr_boxes_with_options(hook_text, &lines, sep);
+            }
             rt.overlay_config.clone()
         };
         let _ = save_json_atomic(
@@ -1833,6 +1892,7 @@ impl PlayController {
                 .join("overlay_config.json"),
             &saved_overlay_cfg,
         );
+        self.cancel_auto_ocr_if_disabled();
         self.broadcast_overlay();
         Ok(settings)
     }
@@ -2049,7 +2109,9 @@ impl PlayController {
                     rt.ocr_crop_norm = resolved_crop;
                     rt.ocr_lines = cached_lines.clone();
                     rt.ocr_blocks = cached_blocks.clone();
-                    if cached_lines.is_empty() {
+                    if cached_lines.is_empty()
+                        || should_skip_auto_align(rt.engine, rt.overlay_config.show_card)
+                    {
                         rt.aligned_spans.clear();
                     } else {
                         let hook_text = rt
@@ -2057,7 +2119,9 @@ impl PlayController {
                             .back()
                             .map(|l| l.text.as_str())
                             .unwrap_or("");
-                        rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &cached_lines);
+                        let sep = rt.overlay_config.separate_speaker_names;
+                        rt.aligned_spans =
+                            align_hook_to_ocr_boxes_with_options(hook_text, &cached_lines, sep);
                     }
                 }
                 scan_guard.disarm();
@@ -2204,7 +2268,9 @@ impl PlayController {
             rt.ocr_crop_norm = resolved_crop;
             rt.ocr_lines = lines.clone();
             rt.ocr_blocks = blocks.clone();
-            if lines.is_empty() {
+            if lines.is_empty()
+                || should_skip_auto_align(rt.engine, rt.overlay_config.show_card)
+            {
                 rt.aligned_spans.clear();
             } else {
                 let hook_text = rt
@@ -2212,7 +2278,8 @@ impl PlayController {
                     .back()
                     .map(|l| l.text.as_str())
                     .unwrap_or("");
-                rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &lines);
+                let sep = rt.overlay_config.separate_speaker_names;
+                rt.aligned_spans = align_hook_to_ocr_boxes_with_options(hook_text, &lines, sep);
             }
         }
 
@@ -2287,6 +2354,57 @@ impl PlayController {
         self.inner.ocr_hover_paused.load(Ordering::SeqCst)
     }
 
+    fn should_disable_background_auto_ocr_now(&self) -> bool {
+        let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        should_disable_background_auto_ocr(
+            rt.engine,
+            rt.overlay_config.show_card,
+            rt.ocr_other_text,
+            rt.auto_ocr_other_text,
+        )
+    }
+
+    /// Cancels any running background Auto-OCR loop when `show_card == Never`
+    /// in non-OCR mode and `ocr_other_text && auto_ocr_other_text` is not active.
+    fn cancel_auto_ocr_if_disabled(&self) {
+        if !self.should_disable_background_auto_ocr_now() {
+            return;
+        }
+        let cancelled = {
+            let mut cancel_guard = self
+                .inner
+                .ocr_auto_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(flag) = cancel_guard.take() {
+                flag.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        };
+        self.inner.ocr_hover_notify.notify_waiters();
+        let was_enabled = {
+            let mut st = self
+                .inner
+                .ocr_auto_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = st.enabled;
+            if prev || cancelled {
+                st.enabled = false;
+                st.state = "idle".into();
+                st.consecutive_errors = 0;
+                st.last_activity = Some("Auto-Align OCR paused (Show card: Never)".into());
+            }
+            prev
+        };
+        if cancelled || was_enabled {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.ocr_scanning = false;
+        }
+    }
+
     /// Turns Kimochi-style **Auto OCR** on or off for `source_id`.
     /// Watches the cropped region with adaptive polling, waits for `settle_readings`
     /// consistent frames (up to `max_wait_ms`), respects `min_interval_ms`, and
@@ -2323,7 +2441,9 @@ impl PlayController {
             (!trimmed.is_empty()).then_some(trimmed)
         });
 
-        if !enabled || target_source.is_none() {
+        let battery_disabled = enabled && self.should_disable_background_auto_ocr_now();
+
+        if !enabled || target_source.is_none() || battery_disabled {
             self.inner.ocr_hover_paused.store(false, Ordering::SeqCst);
             let snap = {
                 let mut st = self
@@ -2336,7 +2456,11 @@ impl PlayController {
                 st.source_id = target_source;
                 st.watcher_name = watcher_name;
                 st.consecutive_errors = 0;
-                st.last_activity = Some("Auto OCR off".into());
+                st.last_activity = Some(if battery_disabled {
+                    "Auto-Align OCR skipped (Show card: Never)".into()
+                } else {
+                    "Auto OCR off".into()
+                });
                 st.clone()
             };
             {
@@ -2388,6 +2512,15 @@ impl PlayController {
             let mut consecutive_errors: u32 = 0;
 
             while !cancel_flag.load(Ordering::Relaxed) {
+                if ctrl.should_disable_background_auto_ocr_now() {
+                    if let Ok(mut st) = ctrl.inner.ocr_auto_status.lock() {
+                        st.enabled = false;
+                        st.state = "idle".into();
+                        st.last_activity =
+                            Some("Auto-Align OCR paused (Show card: Never)".into());
+                    }
+                    break;
+                }
                 if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
                     let notified = ctrl.inner.ocr_hover_notify.notified();
                     if ctrl.inner.ocr_hover_paused.load(Ordering::SeqCst) {
@@ -2566,6 +2699,51 @@ impl PlayController {
         )
     }
 
+    fn resolve_session_app_key(
+        &self,
+        capture_source_id: Option<&str>,
+        profile: Option<&GameLaunchProfile>,
+        work_uid: Option<&str>,
+    ) -> Option<String> {
+        let exe_key = profile
+            .map(|p| p.exe_path.trim())
+            .filter(|p| !p.is_empty())
+            .and_then(|p| p.rsplit(['\\', '/']).next())
+            .map(|b| b.trim().to_ascii_lowercase())
+            .filter(|b| !b.is_empty());
+
+        if let Some(sid) = capture_source_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(src) = self.list_capture_sources().into_iter().find(|s| s.id == sid) {
+                if src.kind == CaptureSourceKind::Window {
+                    if let Some(app_key) = src
+                        .app_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|a| !a.is_empty())
+                        .and_then(|a| a.rsplit(['\\', '/']).next())
+                        .map(|b| b.trim().to_ascii_lowercase())
+                        .filter(|b| !b.is_empty())
+                    {
+                        return Some(app_key);
+                    }
+                }
+            }
+            if let Some(key) = exe_key {
+                return Some(key);
+            }
+            return Some(sid.to_ascii_lowercase());
+        }
+
+        if let Some(key) = exe_key {
+            return Some(key);
+        }
+
+        work_uid
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+    }
+
     /// Starts a text-hook session (`LunaHook`, `Agent`, `Ocr`, `Websocket`, or `Clipboard`).
     pub async fn start_hook_session(
         &self,
@@ -2629,12 +2807,36 @@ impl PlayController {
             .or_else(|| profile.as_ref().map(|p| p.ocr_binarize))
             .unwrap_or(false);
 
+        let active_app_key = self.resolve_session_app_key(
+            input.capture_source_id.as_deref(),
+            profile.as_ref(),
+            input.work_uid.as_deref(),
+        );
+        let (per_game_card_rect, default_auto_align, ocr_other_text, auto_ocr_other_text) = {
+            let ts = self
+                .inner
+                .texthooker_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let rect = active_app_key
+                .as_deref()
+                .and_then(|k| ts.per_game.get(k))
+                .and_then(|g| g.card_rect_norm);
+            (
+                rect,
+                ts.defaults.auto_align,
+                ts.defaults.ocr_other_text,
+                ts.defaults.auto_ocr_other_text,
+            )
+        };
+
         let generation = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.generation = rt.generation.wrapping_add(1).max(1);
             rt.phase = PlaySessionPhase::Starting;
             rt.work_uid = input.work_uid.clone();
             rt.work_title = work_title;
+            rt.active_app_key = active_app_key;
             rt.engine = Some(engine);
             rt.pid = input.pid;
             rt.selected_thread_key = None;
@@ -2650,6 +2852,22 @@ impl PlayController {
             rt.ocr_region_norm = ocr_region_norm;
             rt.ocr_crop_norm = ocr_region_norm;
             rt.ocr_binarize = ocr_binarize;
+            rt.ocr_other_text = ocr_other_text;
+            rt.auto_ocr_other_text = auto_ocr_other_text;
+            if let Some(rect) = per_game_card_rect {
+                rt.overlay_config.card_rect_norm = rect.clamped();
+                if rt.overlay_config.card_look != CardLook::Transparent {
+                    rt.overlay_config.auto_align = false;
+                }
+            } else {
+                rt.overlay_config.card_rect_norm = OverlayConfig::default().card_rect_norm;
+                rt.overlay_config.auto_align = if rt.overlay_config.card_look == CardLook::Transparent
+                {
+                    true
+                } else {
+                    default_auto_align
+                };
+            }
             rt.aligned_spans.clear();
             rt.ocr_lines.clear();
             rt.ocr_blocks.clear();
@@ -2661,6 +2879,7 @@ impl PlayController {
             rt.status_message = Some(format!("Starting {:?} hook session…", engine));
             rt.generation
         };
+        self.cancel_auto_ocr_if_disabled();
         self.broadcast_snapshot();
         self.broadcast_overlay();
 
@@ -3696,7 +3915,12 @@ impl PlayController {
     }
 
     pub fn update_overlay_config(&self, patch: UpdateOverlayConfigInput) -> OverlayStateSnapshot {
-        let saved_cfg = {
+        let patch_card_rect = patch.card_rect_norm;
+        let patch_auto_align = patch.auto_align;
+        let patch_separate_speakers = patch.separate_speaker_names;
+        let patch_show_card = patch.show_card;
+
+        let (saved_cfg, active_app_key, work_title, text_mode) = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.overlay_config.apply_patch(patch);
             if !rt.overlay_platform_status.shift_gate_supported {
@@ -3705,8 +3929,89 @@ impl PlayController {
             if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
                 let _ = rt.pause_guard.resume_all();
             }
-            rt.overlay_config.clone()
+            if should_skip_auto_align(rt.engine, rt.overlay_config.show_card) {
+                rt.aligned_spans.clear();
+            } else if (patch_separate_speakers.is_some() || patch_show_card.is_some())
+                && !rt.ocr_lines.is_empty()
+            {
+                let hook_text = rt
+                    .recent_lines
+                    .back()
+                    .map(|l| l.text.as_str())
+                    .unwrap_or("");
+                let sep = rt.overlay_config.separate_speaker_names;
+                let lines = rt.ocr_lines.clone();
+                rt.aligned_spans = align_hook_to_ocr_boxes_with_options(hook_text, &lines, sep);
+            }
+            (
+                rt.overlay_config.clone(),
+                rt.active_app_key.clone(),
+                rt.work_title.clone(),
+                rt.text_source_mode(),
+            )
         };
+
+        let updated_texthooker = {
+            let mut ts = self
+                .inner
+                .texthooker_settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut changed = false;
+            if let Some(sep) = patch_separate_speakers {
+                if ts.defaults.separate_speaker_names != sep {
+                    ts.defaults.separate_speaker_names = sep;
+                    changed = true;
+                }
+            }
+            if let Some(sc) = patch_show_card {
+                if ts.defaults.show_card != sc {
+                    ts.defaults.show_card = sc;
+                    changed = true;
+                }
+            }
+            if let Some(app_key) = active_app_key {
+                if patch_card_rect.is_some() || patch_auto_align == Some(false) {
+                    let entry = ts.per_game.entry(app_key.clone()).or_insert_with(|| {
+                        PerGameTexthookerSettings {
+                            app_key: app_key.clone(),
+                            display_name: work_title.clone().unwrap_or_else(|| app_key.clone()),
+                            text_mode,
+                            custom_hook_process: None,
+                            remembered_thread_key: None,
+                            hook_codes: Vec::new(),
+                            replacements: Vec::new(),
+                            overrides: BTreeMap::new(),
+                            card_rect_norm: None,
+                        }
+                    });
+                    let next_rect = Some(saved_cfg.card_rect_norm);
+                    if entry.card_rect_norm != next_rect {
+                        entry.card_rect_norm = next_rect;
+                        changed = true;
+                    }
+                } else if patch_auto_align == Some(true) {
+                    if let Some(entry) = ts.per_game.get_mut(&app_key) {
+                        if entry.card_rect_norm.is_some() {
+                            entry.card_rect_norm = None;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            changed.then(|| ts.clone())
+        };
+        if let Some(ts_snapshot) = updated_texthooker {
+            let _ = save_json_atomic(
+                &self
+                    .inner
+                    .app_data_dir
+                    .join("play")
+                    .join("texthooker_settings.json"),
+                &ts_snapshot,
+            );
+        }
+
         let _ = save_json_atomic(
             &self
                 .inner
@@ -3715,6 +4020,7 @@ impl PlayController {
                 .join("overlay_config.json"),
             &saved_cfg,
         );
+        self.cancel_auto_ocr_if_disabled();
         let now = chrono::Utc::now().timestamp_millis();
         self.sync_overlay_platform(None, now)
     }
@@ -3777,18 +4083,219 @@ impl PlayController {
         let blocks = group_ocr_lines_into_blocks(&lines);
         let snap = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let hook_text = rt
-                .recent_lines
-                .back()
-                .map(|l| l.text.as_str())
-                .unwrap_or("");
-            rt.aligned_spans = align_hook_to_ocr_boxes(hook_text, &lines);
+            if should_skip_auto_align(rt.engine, rt.overlay_config.show_card) {
+                rt.aligned_spans.clear();
+            } else {
+                let hook_text = rt
+                    .recent_lines
+                    .back()
+                    .map(|l| l.text.as_str())
+                    .unwrap_or("");
+                let sep = rt.overlay_config.separate_speaker_names;
+                rt.aligned_spans = align_hook_to_ocr_boxes_with_options(hook_text, &lines, sep);
+            }
             rt.ocr_lines = lines;
             rt.ocr_blocks = blocks;
             rt.overlay_snapshot()
         };
         let _ = self.inner.overlay_tx.send(snap.clone());
         snap
+    }
+
+    /// Queries Kyaru's SQLite corpus for overlay vocabulary highlights:
+    /// - `lapsed_anki`: words in Anki with lapses > 0 or currently in relearning (`queue = 3`)
+    /// - `lookup_leech`: words not in Anki looked up 2+ times
+    /// - `glossary`: optional work-specific terms stored in `works.extra_data`
+    pub async fn get_overlay_vocab_marks(
+        &self,
+        work_uid: Option<&str>,
+    ) -> Result<Vec<OverlayVocabMark>, DbError> {
+        let work_uid_owned = work_uid
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        self.inner
+            .db
+            .read(move |conn| {
+                let (work_id, work_extra_data): (Option<i64>, Option<String>) =
+                    if let Some(ref uid) = work_uid_owned {
+                        conn.query_row(
+                            "SELECT id, extra_data FROM works WHERE uid = ?1",
+                            params![uid],
+                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                        )
+                        .ok()
+                        .map(|(id, extra)| (Some(id), Some(extra)))
+                        .unwrap_or((None, None))
+                    } else {
+                        (None, None)
+                    };
+
+                let mut seen_terms = std::collections::HashSet::<String>::new();
+                let mut marks = Vec::<OverlayVocabMark>::new();
+
+                // 1. Lapsed or relearning Anki cards (`in_anki = 1`, lapses > 0 or queue = 3)
+                {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT w.headword,
+                                NULLIF(TRIM(w.reading), '') AS reading,
+                                COALESCE(SUM(ac.lapses), 0) AS total_lapses,
+                                COALESCE(MAX(CASE WHEN ac.queue = 3 THEN 1 ELSE 0 END), 0) AS has_relearn
+                         FROM words w
+                         JOIN word_anki_links wal ON wal.word_id = w.id
+                         JOIN anki_cards ac ON ac.note_id = wal.note_id
+                         WHERE w.in_anki = 1 AND TRIM(w.headword) != ''
+                         GROUP BY w.id
+                         HAVING total_lapses > 0 OR has_relearn = 1
+                         ORDER BY total_lapses DESC, w.id ASC
+                         LIMIT 500",
+                    )?;
+                    let rows = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, i64>(3)? != 0,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (raw_term, reading, total_lapses, has_relearn) = row?;
+                        let term = raw_term.trim().to_string();
+                        if !term.is_empty() && seen_terms.insert(term.clone()) {
+                            let count = total_lapses
+                                .max(if has_relearn { 1 } else { 0 })
+                                .clamp(1, i64::from(u32::MAX)) as u32;
+                            marks.push(OverlayVocabMark {
+                                term,
+                                reading,
+                                kind: OverlayVocabMarkKind::LapsedAnki,
+                                count: Some(count),
+                            });
+                        }
+                    }
+                }
+
+                // 2a. Work-scoped lookup leeches (not in Anki, >= 2 lookups in this work)
+                if let Some(wid) = work_id {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT w.headword,
+                                NULLIF(TRIM(w.reading), '') AS reading,
+                                COUNT(*) AS cnt
+                         FROM lookup_events le
+                         JOIN words w ON w.id = le.word_id
+                         WHERE le.work_id = ?1 AND w.in_anki = 0 AND TRIM(w.headword) != ''
+                         GROUP BY w.id
+                         HAVING cnt >= 2
+                         ORDER BY cnt DESC, w.id ASC
+                         LIMIT 300",
+                    )?;
+                    let rows = stmt.query_map(params![wid], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (raw_term, reading, cnt) = row?;
+                        let term = raw_term.trim().to_string();
+                        if !term.is_empty() && seen_terms.insert(term.clone()) {
+                            marks.push(OverlayVocabMark {
+                                term,
+                                reading,
+                                kind: OverlayVocabMarkKind::LookupLeech,
+                                count: Some(cnt.clamp(1, i64::from(u32::MAX)) as u32),
+                            });
+                        }
+                    }
+                }
+
+                // 2b. Global lookup leeches from word_stats_cache (not in Anki, >= 2 lookups)
+                {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT w.headword,
+                                NULLIF(TRIM(w.reading), '') AS reading,
+                                wsc.lookup_count
+                         FROM word_stats_cache wsc
+                         JOIN words w ON w.id = wsc.word_id
+                         WHERE w.in_anki = 0 AND wsc.lookup_count >= 2 AND TRIM(w.headword) != ''
+                         ORDER BY wsc.lookup_count DESC, wsc.occurrence_count DESC, w.id ASC
+                         LIMIT 500",
+                    )?;
+                    let rows = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (raw_term, reading, cnt) = row?;
+                        let term = raw_term.trim().to_string();
+                        if !term.is_empty() && seen_terms.insert(term.clone()) {
+                            marks.push(OverlayVocabMark {
+                                term,
+                                reading,
+                                kind: OverlayVocabMarkKind::LookupLeech,
+                                count: Some(cnt.clamp(1, i64::from(u32::MAX)) as u32),
+                            });
+                        }
+                    }
+                }
+
+                // 2c. Unlinked lookup_events (word_id IS NULL before NLP backfill) with >= 2 lookups
+                {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT TRIM(le.headword) AS hw,
+                                NULLIF(TRIM(MAX(le.reading)), '') AS reading,
+                                COUNT(*) AS cnt
+                         FROM lookup_events le
+                         WHERE le.word_id IS NULL
+                           AND TRIM(le.headword) != ''
+                           AND (?1 IS NULL OR le.work_id = ?1)
+                         GROUP BY hw
+                         HAVING cnt >= 2
+                         ORDER BY cnt DESC, hw ASC
+                         LIMIT 200",
+                    )?;
+                    let rows = stmt.query_map(params![work_id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        let (term, reading, cnt) = row?;
+                        if !term.is_empty() && seen_terms.insert(term.clone()) {
+                            marks.push(OverlayVocabMark {
+                                term,
+                                reading,
+                                kind: OverlayVocabMarkKind::LookupLeech,
+                                count: Some(cnt.clamp(1, i64::from(u32::MAX)) as u32),
+                            });
+                        }
+                    }
+                }
+
+                // 3. Optional work-specific glossary entries stored in `works.extra_data`
+                if let Some(ref extra_json) = work_extra_data {
+                    for (term, reading) in parse_glossary_extra_data(extra_json) {
+                        if !term.is_empty() && seen_terms.insert(term.clone()) {
+                            marks.push(OverlayVocabMark {
+                                term,
+                                reading,
+                                kind: OverlayVocabMarkKind::Glossary,
+                                count: None,
+                            });
+                        }
+                    }
+                }
+
+                Ok(marks)
+            })
+            .await
     }
 
     /// Appends interleaved PCM-16 game audio samples into the rolling audio ring buffer.
@@ -3935,6 +4442,7 @@ impl PlayController {
             let pid = rt.pid.take();
             let child = rt.child.take();
             rt.phase = PlaySessionPhase::Idle;
+            rt.active_app_key = None;
             rt.status_message = None;
             rt.last_error = None;
             rt.aligned_spans.clear();
@@ -3987,6 +4495,137 @@ impl PlayController {
             .shutdown();
         let _ = self.stop_hook_session().await;
     }
+}
+
+fn is_pure_ocr_mode(engine: Option<HookEngineKind>) -> bool {
+    matches!(engine, None | Some(HookEngineKind::Ocr))
+}
+
+fn should_skip_auto_align(engine: Option<HookEngineKind>, show_card: ShowCardMode) -> bool {
+    !is_pure_ocr_mode(engine) && show_card == ShowCardMode::Never
+}
+
+/// Returns `true` when background Auto-OCR has no active consumer and should be
+/// stopped/skipped to save battery:
+/// - Pure OCR mode (`Ocr` or idle): OCR is the primary text source -> keep running.
+/// - Hook / Clipboard / WebSocket mode: when `show_card == Never` (so Auto-Align is
+///   off) AND `!(ocr_other_text && auto_ocr_other_text)` (so background OCR of other
+///   screen text is off), stop/skip the background Auto-OCR loop.
+fn should_disable_background_auto_ocr(
+    engine: Option<HookEngineKind>,
+    show_card: ShowCardMode,
+    ocr_other_text: bool,
+    auto_ocr_other_text: bool,
+) -> bool {
+    if is_pure_ocr_mode(engine) {
+        return false;
+    }
+    show_card == ShowCardMode::Never && !(ocr_other_text && auto_ocr_other_text)
+}
+
+fn parse_glossary_entry_str(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for (open, close) in [('（', '）'), ('(', ')')] {
+        if let Some(open_idx) = trimmed.find(open) {
+            if let Some(rest) = trimmed[open_idx + open.len_utf8()..].strip_suffix(close) {
+                let term = trimmed[..open_idx].trim();
+                let reading = rest.trim();
+                if !term.is_empty() {
+                    return Some((
+                        term.to_string(),
+                        (!reading.is_empty()).then(|| reading.to_string()),
+                    ));
+                }
+            }
+        }
+    }
+    for sep in ['：', ':', '='] {
+        if let Some((left, right)) = trimmed.split_once(sep) {
+            let term = left.trim();
+            let reading = right.trim();
+            if !term.is_empty() {
+                return Some((
+                    term.to_string(),
+                    (!reading.is_empty()).then(|| reading.to_string()),
+                ));
+            }
+        }
+    }
+    Some((trimmed.to_string(), None))
+}
+
+fn parse_glossary_extra_data(extra_data_json: &str) -> Vec<(String, Option<String>)> {
+    let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(extra_data_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, raw_val) in map {
+        let key_lower = k.trim().to_ascii_lowercase();
+        if !matches!(
+            key_lower.as_str(),
+            "glossary" | "vocab_glossary" | "custom_glossary"
+        ) {
+            continue;
+        }
+        let val = raw_val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        if val.starts_with('[') {
+            if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(val) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if let Some(parsed) = parse_glossary_entry_str(s) {
+                            out.push(parsed);
+                        }
+                    } else if let Some(obj) = item.as_object() {
+                        let term = obj
+                            .get("term")
+                            .or_else(|| obj.get("word"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let reading = obj
+                            .get("reading")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        if let Some(t) = term {
+                            out.push((t.to_string(), reading));
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        if val.starts_with('{') {
+            if let Ok(obj) = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(val) {
+                for (term, v) in obj {
+                    let t = term.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let reading = v
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    out.push((t.to_string(), reading));
+                }
+                continue;
+            }
+        }
+        for part in val.split([',', '、', ';', '\n']) {
+            if let Some(parsed) = parse_glossary_entry_str(part) {
+                out.push(parsed);
+            }
+        }
+    }
+    out
 }
 
 /// Resolves the saved per-source OCR crop for `source_id`, checking the exact
@@ -4903,6 +5542,486 @@ mod tests {
         assert_eq!(ov_cached.ocr_frame_width, Some(640));
         assert_eq!(ov_cached.ocr_frame_height, Some(360));
         assert_eq!((ov_cached.ocr_lines[0].x, ov_cached.ocr_lines[0].y), (84.0, 270.0));
+
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn separate_speaker_names_splits_overlay_text_syncs_defaults_and_excludes_nameplate_from_alignment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(dir.path().to_path_buf(), Vec::new(), db, telemetry);
+
+        let snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: None,
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+
+        ctrl.ingest_hook_thread_text(
+            snap.generation,
+            "ws:main",
+            0,
+            "WS",
+            "",
+            0,
+            0,
+            "由岐「今日は本当にいい天気だね」",
+        )
+        .await
+        .unwrap()
+        .expect("line emitted");
+
+        // Enabled by default: speaker separated from main dialogue text & excluded from OCR alignment.
+        let ov = ctrl.align_overlay_with_ocr(vec![
+            OcrLine {
+                text: "由岐".into(),
+                x: 80.0,
+                y: 540.0,
+                width: 90.0,
+                height: 30.0,
+                confidence: 0.96,
+                surface: None,
+            },
+            OcrLine {
+                text: "「今日は本当にいい天気だね」".into(),
+                x: 80.0,
+                y: 610.0,
+                width: 600.0,
+                height: 38.0,
+                confidence: 0.95,
+                surface: None,
+            },
+        ]);
+        assert_eq!(ov.current_speaker.as_deref(), Some("由岐"));
+        assert_eq!(ov.current_text, "「今日は本当にいい天気だね」");
+        assert_eq!(ov.text_source_mode, TextSourceMode::Websocket);
+        assert_eq!(ov.aligned_spans.len(), 1);
+        assert_eq!(ov.aligned_spans[0].text, "「今日は本当にいい天気だね」");
+
+        // Turning separate_speaker_names off via update_overlay_config syncs TexthookerDefaults and re-merges live state.
+        let ov_off = ctrl.update_overlay_config(UpdateOverlayConfigInput {
+            separate_speaker_names: Some(false),
+            ..Default::default()
+        });
+        assert!(!ov_off.config.separate_speaker_names);
+        assert!(!ctrl.get_texthooker_settings().defaults.separate_speaker_names);
+        assert_eq!(ov_off.current_speaker, None);
+        assert_eq!(ov_off.current_text, "由岐「今日は本当にいい天気だね」");
+
+        // Turning it back on via save_texthooker_settings syncs OverlayConfig and restores split.
+        let mut ts = ctrl.get_texthooker_settings();
+        ts.defaults.separate_speaker_names = true;
+        ctrl.save_texthooker_settings(ts).unwrap();
+        let ov_on = ctrl.get_overlay_state();
+        assert!(ov_on.config.separate_speaker_names);
+        assert_eq!(ov_on.current_speaker.as_deref(), Some("由岐"));
+        assert_eq!(ov_on.current_text, "「今日は本当にいい天気だね」");
+
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn show_card_never_stops_auto_align_and_cancels_background_ocr_without_affecting_pure_ocr() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(dir.path().to_path_buf(), Vec::new(), db, telemetry);
+
+        // Start a Hook/Websocket session (OCR is NOT primary text source).
+        let snap = ctrl
+            .start_hook_session(StartPlayHookInput {
+                work_uid: None,
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+
+        ctrl.ingest_hook_thread_text(
+            snap.generation,
+            "ws:main",
+            0,
+            "WS",
+            "",
+            0,
+            0,
+            "テスト台詞です。",
+        )
+        .await
+        .unwrap();
+
+        // Disable OCR-other-text auto-scanning so Auto-OCR only exists for Auto-Align.
+        let mut ts = ctrl.get_texthooker_settings();
+        ts.defaults.ocr_other_text = false;
+        ts.defaults.auto_ocr_other_text = false;
+        ctrl.save_texthooker_settings(ts).unwrap();
+        assert!(!ctrl.get_overlay_state().ocr_other_text);
+
+        // Start background Auto-OCR while show_card == Always (hover-paused so bogus source won't error).
+        ctrl.set_auto_ocr_hover_paused(true);
+        let started = ctrl.set_auto_ocr_enabled(true, Some("wayland:window:fake:1".into()));
+        assert!(started.enabled);
+
+        // Transitioning show_card -> Never cancels the running Auto-Align OCR loop and clears aligned_spans.
+        let ov_never = ctrl.update_overlay_config(UpdateOverlayConfigInput {
+            show_card: Some(ShowCardMode::Never),
+            ..Default::default()
+        });
+        assert_eq!(ov_never.config.show_card, ShowCardMode::Never);
+        assert!(ov_never.aligned_spans.is_empty());
+        assert!(
+            !ctrl.get_ocr_overview().auto_status.enabled,
+            "background Auto-OCR loop must be cancelled when show_card transitions to Never"
+        );
+
+        // Trying to re-enable Auto-OCR while show_card == Never and ocr_other_text == false is skipped.
+        let skipped = ctrl.set_auto_ocr_enabled(true, Some("wayland:window:fake:1".into()));
+        assert!(!skipped.enabled);
+        assert_eq!(skipped.state, "idle");
+
+        // Manual OCR alignment call while show_card == Never still skips aligned_spans.
+        let ov_aligned = ctrl.align_overlay_with_ocr(vec![OcrLine {
+            text: "テスト台詞です。".into(),
+            x: 20.0,
+            y: 500.0,
+            width: 300.0,
+            height: 32.0,
+            confidence: 0.99,
+            surface: None,
+        }]);
+        assert!(ov_aligned.aligned_spans.is_empty());
+
+        // When ocr_other_text && auto_ocr_other_text are both true, Auto-OCR for other text is allowed
+        // while Auto-Align spans remain skipped under show_card == Never.
+        let mut ts2 = ctrl.get_texthooker_settings();
+        ts2.defaults.ocr_other_text = true;
+        ts2.defaults.auto_ocr_other_text = true;
+        ctrl.save_texthooker_settings(ts2).unwrap();
+        ctrl.set_auto_ocr_hover_paused(true);
+        let other_text_status = ctrl.set_auto_ocr_enabled(true, Some("wayland:window:fake:1".into()));
+        assert!(other_text_status.enabled);
+
+        // Pure OCR mode keeps Auto-OCR running even when show_card == Never and ocr_other_text == false.
+        let mut ts3 = ctrl.get_texthooker_settings();
+        ts3.defaults.ocr_other_text = false;
+        ctrl.save_texthooker_settings(ts3).unwrap();
+        ctrl.start_hook_session(StartPlayHookInput {
+            work_uid: None,
+            engine: Some(HookEngineKind::Ocr),
+            pid: None,
+            bits: None,
+            agent_script_path: None,
+            manual_hcode: None,
+            websocket_url: None,
+            revision_window_ms: Some(100),
+            codepage: None,
+            capture_source_id: Some("wayland:window:fake:1".into()),
+            ocr_region_norm: None,
+            ocr_binarize: None,
+        })
+        .await
+        .unwrap();
+        ctrl.set_auto_ocr_hover_paused(true);
+        let pure_ocr_status = ctrl.set_auto_ocr_enabled(true, Some("wayland:window:fake:1".into()));
+        assert!(
+            pure_ocr_status.enabled,
+            "pure OCR mode must allow Auto-OCR even when show_card == Never"
+        );
+
+        ctrl.set_auto_ocr_enabled(false, None);
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn per_game_card_rect_norm_persists_reloads_and_resets_to_default_auto_align() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "SubaHibi",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+        let work_uid = work.work.uid.clone();
+
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry.clone(),
+        );
+        ctrl.save_game_profile(SaveGameProfileInput {
+            work_uid: work_uid.clone(),
+            exe_path: Some("/games/SubaHibi/BGI.exe".into()),
+            preferred_engine: Some(HookEngineKind::Websocket),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        ctrl.start_hook_session(StartPlayHookInput {
+            work_uid: Some(work_uid.clone()),
+            engine: Some(HookEngineKind::Websocket),
+            pid: None,
+            bits: None,
+            agent_script_path: None,
+            manual_hcode: None,
+            websocket_url: Some("ws://127.0.0.1:6677".into()),
+            revision_window_ms: Some(100),
+            codepage: None,
+            capture_source_id: None,
+            ocr_region_norm: None,
+            ocr_binarize: None,
+        })
+        .await
+        .unwrap();
+
+        let initial_ov = ctrl.get_overlay_state();
+        assert_eq!(initial_ov.active_app_key.as_deref(), Some("bgi.exe"));
+        assert_eq!(initial_ov.active_work_uid.as_deref(), Some(work_uid.as_str()));
+        assert!(initial_ov.config.auto_align);
+
+        // User drags card to a custom rect -> persists to per_game["bgi.exe"].card_rect_norm on disk.
+        let custom_rect = NormalizedRect {
+            x: 0.15,
+            y: 0.62,
+            width: 0.70,
+            height: 0.24,
+        };
+        let dragged = ctrl.update_overlay_config(UpdateOverlayConfigInput {
+            card_rect_norm: Some(custom_rect),
+            auto_align: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(dragged.config.card_rect_norm, custom_rect);
+        assert!(!dragged.config.auto_align);
+        let saved_ts = ctrl.get_texthooker_settings();
+        assert_eq!(
+            saved_ts.per_game.get("bgi.exe").and_then(|g| g.card_rect_norm),
+            Some(custom_rect)
+        );
+
+        // New controller instance reloads texthooker_settings.json and restores custom_rect when starting the same game.
+        ctrl.shutdown().await;
+        let ctrl2 = PlayController::new(dir.path().to_path_buf(), Vec::new(), db, telemetry);
+        ctrl2
+            .start_hook_session(StartPlayHookInput {
+                work_uid: Some(work_uid.clone()),
+                engine: Some(HookEngineKind::Websocket),
+                pid: None,
+                bits: None,
+                agent_script_path: None,
+                manual_hcode: None,
+                websocket_url: Some("ws://127.0.0.1:6677".into()),
+                revision_window_ms: Some(100),
+                codepage: None,
+                capture_source_id: None,
+                ocr_region_norm: None,
+                ocr_binarize: None,
+            })
+            .await
+            .unwrap();
+        let reloaded_ov = ctrl2.get_overlay_state();
+        assert_eq!(reloaded_ov.config.card_rect_norm, custom_rect);
+        assert!(!reloaded_ov.config.auto_align);
+
+        // Resetting per-game card_rect_norm to None restores default rect + auto_align = true.
+        let mut ts_reset = ctrl2.get_texthooker_settings();
+        ts_reset.per_game.get_mut("bgi.exe").unwrap().card_rect_norm = None;
+        ctrl2.save_texthooker_settings(ts_reset).unwrap();
+
+        let reset_ov = ctrl2.get_overlay_state();
+        assert_eq!(
+            reset_ov.config.card_rect_norm,
+            OverlayConfig::default().card_rect_norm
+        );
+        assert!(reset_ov.config.auto_align);
+
+        ctrl2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn get_overlay_vocab_marks_queries_lapsed_anki_lookup_leeches_and_work_glossary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(dir.path().to_path_buf(), Vec::new(), db.clone(), telemetry);
+
+        // Empty DB returns empty list gracefully.
+        let empty_marks = ctrl.get_overlay_vocab_marks(None).await.unwrap();
+        assert!(empty_marks.is_empty());
+
+        // Create work with custom glossary in extra_data.
+        let input: CreateWorkInput = serde_json::from_value(serde_json::json!({
+            "title": "Fate/stay night",
+            "category": "Playing",
+            "subcategory": "Visual Novel",
+            "extraData": {
+                "glossary": "魔術回路（まじゅつかいろ）, 固有結界"
+            }
+        }))
+        .unwrap();
+        let work = db
+            .write(crate::db::DbPriority::High, move |conn| {
+                create_work(conn, "test-dev", input)
+            })
+            .await
+            .unwrap();
+        let work_uid = work.work.uid.clone();
+
+        // Seed lapsed Anki word (`猫`), lookup leech (`寿命`), and single-lookup word (`犬` - not a leech).
+        let uid_for_seed = work_uid.clone();
+        db.write(crate::db::DbPriority::High, move |conn| {
+            let work_id: i64 = conn.query_row(
+                "SELECT id FROM works WHERE uid = ?1",
+                params![uid_for_seed],
+                |r| r.get(0),
+            )?;
+            conn.execute(
+                "INSERT INTO words (headword, reading, pos, in_anki) VALUES ('猫', 'ねこ', '名詞', 1)",
+                [],
+            )?;
+            let neko_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO anki_notes (note_id, model_name, fields_json, tags_json, mod_time, synced_at)
+                 VALUES (1001, 'Basic', '{}', '[]', 1000, 1000)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO word_anki_links (word_id, note_id) VALUES (?1, 1001)",
+                params![neko_id],
+            )?;
+            conn.execute(
+                "INSERT INTO anki_cards (card_id, note_id, deck_name, queue, card_type, interval_days, factor, reps, lapses, synced_at)
+                 VALUES (2001, 1001, 'JP', 2, 2, 5, 2500, 10, 3, 1000)",
+                [],
+            )?;
+
+            conn.execute(
+                "INSERT INTO words (headword, reading, pos, in_anki) VALUES ('寿命', 'じゅみょう', '名詞', 0)",
+                [],
+            )?;
+            let jumyou_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO word_stats_cache (word_id, occurrence_count, lookup_count, mined_count)
+                 VALUES (?1, 4, 3, 0)",
+                params![jumyou_id],
+            )?;
+
+            conn.execute(
+                "INSERT INTO words (headword, reading, pos, in_anki) VALUES ('犬', 'いぬ', '名詞', 0)",
+                [],
+            )?;
+            let inu_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO word_stats_cache (word_id, occurrence_count, lookup_count, mined_count)
+                 VALUES (?1, 2, 1, 0)",
+                params![inu_id],
+            )?;
+
+            // Also seed an unlinked lookup_event pair for `聖杯` (word_id IS NULL, 2 lookups).
+            conn.execute(
+                "INSERT INTO sessions (uid, work_id, work_uid, source, category, anchor_date, date_precision, updated_at, updated_by_device_id)
+                 VALUES ('sess-1', ?1, ?2, 'kyaru:hook', 'Playing', '2027-01-02', 'day', 1000, 'dev')",
+                params![work_id, uid_for_seed],
+            )?;
+            for i in 0..2 {
+                conn.execute(
+                    "INSERT INTO lookup_events (uid, session_uid, work_id, headword, reading, timestamp_ms, logical_date)
+                     VALUES (?1, 'sess-1', ?2, '聖杯', 'せいはい', ?3, '2027-01-02')",
+                    params![format!("lkp-{i}"), work_id, 1000 + i],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let marks = ctrl
+            .get_overlay_vocab_marks(Some(&work_uid))
+            .await
+            .unwrap();
+
+        let find = |term: &str| marks.iter().find(|m| m.term == term);
+        assert_eq!(
+            find("猫"),
+            Some(&OverlayVocabMark {
+                term: "猫".into(),
+                reading: Some("ねこ".into()),
+                kind: OverlayVocabMarkKind::LapsedAnki,
+                count: Some(3),
+            })
+        );
+        assert_eq!(
+            find("寿命"),
+            Some(&OverlayVocabMark {
+                term: "寿命".into(),
+                reading: Some("じゅみょう".into()),
+                kind: OverlayVocabMarkKind::LookupLeech,
+                count: Some(3),
+            })
+        );
+        assert_eq!(
+            find("聖杯"),
+            Some(&OverlayVocabMark {
+                term: "聖杯".into(),
+                reading: Some("せいはい".into()),
+                kind: OverlayVocabMarkKind::LookupLeech,
+                count: Some(2),
+            })
+        );
+        assert_eq!(
+            find("魔術回路"),
+            Some(&OverlayVocabMark {
+                term: "魔術回路".into(),
+                reading: Some("まじゅつかいろ".into()),
+                kind: OverlayVocabMarkKind::Glossary,
+                count: None,
+            })
+        );
+        assert_eq!(
+            find("固有結界"),
+            Some(&OverlayVocabMark {
+                term: "固有結界".into(),
+                reading: None,
+                kind: OverlayVocabMarkKind::Glossary,
+                count: None,
+            })
+        );
+        assert!(
+            find("犬").is_none(),
+            "single-lookup word should not be marked as lookup_leech"
+        );
 
         ctrl.shutdown().await;
     }

@@ -1453,6 +1453,16 @@ export function createDesktopServices(): AppServices {
     setPlayAutoOcrHoverPaused(paused) {
       return invoke<void>("set_play_auto_ocr_hover_paused_cmd", { paused });
     },
+    getPlayOverlayVocabMarks(workUid) {
+      return invoke("get_play_overlay_vocab_marks_cmd", {
+        workUid: workUid ?? null,
+      });
+    },
+    openPlayTexthookerSettings(appKey) {
+      return invoke<void>("open_play_texthooker_settings_cmd", {
+        appKey: appKey ?? null,
+      });
+    },
     listRemotePlayCatalog() {
       return invoke("list_remote_play_catalog_cmd");
     },
@@ -1696,6 +1706,23 @@ export function createDesktopServices(): AppServices {
         "kyaru://play-overlay-state",
         (event) => {
           if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayOpenTexthookerSettings(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<{ appKey?: string | null }>(
+        "kyaru:open-texthooker-settings",
+        (event) => {
+          if (active) cb(event.payload?.appKey ?? null);
         },
       ).then((fn) => {
         if (active) unlisten = fn;

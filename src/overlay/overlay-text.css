@@ -246,3 +246,69 @@
   outline: 1.5px solid #ff00ff !important;
   outline-offset: 0;
 }
+
+[data-debug-overlay="true"] .kyaru-ocr-box[data-hook-enhanced="true"] {
+  outline: 1.5px solid #34d399 !important;
+}
+
+/* Explicit z-index layering: #kyaru-ocr-words (10) < #kyaru-hook-card (25) < #kyaru-vocab-marks (26) */
+#kyaru-ocr-words {
+  z-index: 10;
+}
+
+/* Non-interactive Kyaru vocab underline layer (Kimochi #notebook-marks parity) */
+#kyaru-vocab-marks,
+.kyaru-vocab-marks-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.kyaru-vocab-marks-layer[data-enabled="false"] {
+  display: none;
+}
+
+.kyaru-vocab-mark {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  border-radius: 1px;
+  border-bottom: 2px solid var(--kyaru-vocab-mark-color, rgba(251, 146, 60, 0.92));
+}
+
+.kyaru-vocab-mark[data-orientation="vertical"] {
+  border-bottom: none;
+  border-right: 2px solid var(--kyaru-vocab-mark-color, rgba(251, 146, 60, 0.92));
+}
+
+.kyaru-vocab-mark[data-mark-kind="lookup_leech"] {
+  --kyaru-vocab-mark-color: rgba(251, 146, 60, 0.92);
+  border-bottom-style: solid;
+}
+
+.kyaru-vocab-mark[data-mark-kind="lookup_leech"][data-orientation="vertical"] {
+  border-right-style: solid;
+}
+
+.kyaru-vocab-mark[data-mark-kind="lapsed_anki"] {
+  --kyaru-vocab-mark-color: rgba(244, 63, 94, 0.92);
+  border-bottom-style: dashed;
+}
+
+.kyaru-vocab-mark[data-mark-kind="lapsed_anki"][data-orientation="vertical"] {
+  border-right-style: dashed;
+}
+
+.kyaru-vocab-mark[data-mark-kind="glossary"] {
+  --kyaru-vocab-mark-color: rgba(56, 189, 248, 0.88);
+  border-bottom-style: dotted;
+}
+
+.kyaru-vocab-mark[data-mark-kind="glossary"][data-orientation="vertical"] {
+  border-right-style: dotted;
+}
+

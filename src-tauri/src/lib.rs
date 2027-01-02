@@ -1394,6 +1394,8 @@ pub fn run() {
             commands::list_play_line_snapshots_cmd,
             commands::mine_play_line_cmd,
             commands::set_play_lookup_pause_cmd,
+            commands::get_play_overlay_vocab_marks_cmd,
+            commands::open_play_texthooker_settings_cmd,
             commands::get_desktop_qol_settings_cmd,
             commands::save_desktop_qol_settings_cmd,
             commands::set_discord_activity_cmd,

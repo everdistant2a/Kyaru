@@ -103,6 +103,9 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 
 export function createWebServices(baseUrl = ""): AppServices {
   const api = (path: string) => `${baseUrl}/api/v1${path}`;
+  const openTexthookerSettingsListeners = new Set<
+    (appKey: string | null) => void
+  >();
 
   return {
     getLibrarySnapshot(req?: LibrarySnapshotRequest): Promise<LibrarySnapshot> {
@@ -2050,6 +2053,19 @@ export function createWebServices(baseUrl = ""): AppServices {
         throw new Error(message);
       }
     },
+    getPlayOverlayVocabMarks(workUid) {
+      const qs =
+        workUid && workUid.trim().length > 0
+          ? `?workUid=${encodeURIComponent(workUid.trim())}`
+          : "";
+      return requestJson(api(`/play/overlay/vocab-marks${qs}`));
+    },
+    async openPlayTexthookerSettings(appKey) {
+      const key = appKey ?? null;
+      for (const cb of openTexthookerSettingsListeners) {
+        cb(key);
+      }
+    },
     listRemotePlayCatalog() {
       return requestJson(api("/play/remote/catalog"));
     },
@@ -2085,6 +2101,12 @@ export function createWebServices(baseUrl = ""): AppServices {
     },
     subscribePlayOverlay() {
       return () => {};
+    },
+    subscribePlayOpenTexthookerSettings(cb) {
+      openTexthookerSettingsListeners.add(cb);
+      return () => {
+        openTexthookerSettingsListeners.delete(cb);
+      };
     },
   };
 }

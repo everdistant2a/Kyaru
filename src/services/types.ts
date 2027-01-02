@@ -1128,6 +1128,10 @@ export interface AppServices {
   minePlayLine(input: MinePlayLineInput): Promise<MinePlayLineResult>;
   setPlayLookupPause(paused: boolean): Promise<OverlayStateSnapshot>;
   setPlayAutoOcrHoverPaused?(paused: boolean): Promise<void>;
+  getPlayOverlayVocabMarks(
+    workUid?: string | null,
+  ): Promise<OverlayVocabMark[]>;
+  openPlayTexthookerSettings?(appKey?: string | null): Promise<void>;
   listRemotePlayCatalog(): Promise<RemotePlayCatalogItem[]>;
   getRemotePlayStatus(): Promise<RemotePlaySessionState>;
   startRemotePlaySession(
@@ -1141,6 +1145,9 @@ export interface AppServices {
   subscribePlaySession?(cb: (snap: PlaySessionSnapshot) => void): () => void;
   subscribePlayLines?(cb: (line: PlayLineEvent) => void): () => void;
   subscribePlayOverlay?(cb: (snap: OverlayStateSnapshot) => void): () => void;
+  subscribePlayOpenTexthookerSettings?(
+    cb: (appKey: string | null) => void,
+  ): () => void;
   subscribePlayOverlayPointer?(
     cb: (ev: OverlayPointerEvent) => void,
   ): () => void;
@@ -4898,11 +4905,21 @@ export interface PerGameTexthookerSettings {
   hookCodes: string[];
   replacements: TextReplacementRule[];
   overrides: Record<string, unknown>;
+  cardRectNorm?: NormalizedRect | null;
 }
 
 export interface TexthookerSettingsSnapshot {
   defaults: TexthookerDefaults;
   perGame: Record<string, PerGameTexthookerSettings>;
+}
+
+export type OverlayVocabMarkKind = "lookup_leech" | "lapsed_anki" | "glossary";
+
+export interface OverlayVocabMark {
+  term: string;
+  reading?: string | null;
+  kind: OverlayVocabMarkKind;
+  count?: number | null;
 }
 
 export type LookupKey =
@@ -4948,6 +4965,7 @@ export interface OverlayConfig {
   dictionaryOpacity?: number;
   groupTextRegions?: boolean;
   debugOverlay?: boolean;
+  showVocabMarks?: boolean;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
@@ -4977,6 +4995,7 @@ export interface UpdateOverlayConfigInput {
   dictionaryOpacity?: number;
   groupTextRegions?: boolean;
   debugOverlay?: boolean;
+  showVocabMarks?: boolean;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
@@ -5018,6 +5037,11 @@ export interface OverlayStateSnapshot {
   config: OverlayConfig;
   currentLineId: string | null;
   currentText: string;
+  currentSpeaker?: string | null;
+  activeAppKey?: string | null;
+  activeWorkUid?: string | null;
+  textSourceMode?: TextSourceMode;
+  ocrOtherText?: boolean;
   alignedSpans: GlyphAlignmentSpan[];
   ocrLines?: OcrLine[];
   ocrBlocks?: OcrBlock[];
