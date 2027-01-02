@@ -1134,6 +1134,10 @@ pub fn build_router_with_connect(
                 post(align_play_overlay_ocr_handler),
             )
             .route(
+                "/api/v1/play/overlay/hit-regions",
+                post(set_play_overlay_hit_regions_handler),
+            )
+            .route(
                 "/api/v1/play/snapshots",
                 get(list_play_line_snapshots_handler),
             )
@@ -6253,6 +6257,8 @@ fn mark_web_overlay_status(
 ) -> crate::play::OverlayStateSnapshot {
     snap.platform.overlay_supported = false;
     snap.platform.native_window_active = false;
+    snap.platform.shift_gate_supported = false;
+    snap.platform.mouse_button_gate_supported = false;
     snap
 }
 
@@ -6276,11 +6282,28 @@ async fn toggle_play_overlay_handler(
     Json(mark_web_overlay_status(state.play.toggle_overlay(body.visible)))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetOverlayHitRegionsBody {
+    rects: Vec<crate::play::OverlayPixelRect>,
+    allow_click_through: bool,
+}
+
 async fn align_play_overlay_ocr_handler(
     State(state): State<AppState>,
     Json(body): Json<OcrLinesBody>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
     Json(mark_web_overlay_status(state.play.align_overlay_with_ocr(body.lines)))
+}
+
+async fn set_play_overlay_hit_regions_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetOverlayHitRegionsBody>,
+) -> StatusCode {
+    let _ = state
+        .play
+        .set_overlay_hit_regions(body.rects, body.allow_click_through);
+    StatusCode::NO_CONTENT
 }
 
 async fn list_play_line_snapshots_handler(

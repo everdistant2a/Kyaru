@@ -727,6 +727,11 @@ export function createMockServices(): AppServices {
       autoAlign: true,
       separateSpeakerNames: true,
       excludeFromCapture: true,
+      lookupKey: "shift",
+      hoverLookup: false,
+      hoverDelayMs: 220,
+      showHintBar: true,
+      keepCursorVisible: false,
     },
     currentLineId: null,
     currentText: "",
@@ -739,6 +744,8 @@ export function createMockServices(): AppServices {
       layerShellAvailable: true,
       gamescopeDetected: false,
       nonActivatingSupported: true,
+      shiftGateSupported: true,
+      mouseButtonGateSupported: false,
       windowTitle: "Kyaru — Overlay",
       overlaySupported: true,
       nativeWindowActive: false,
@@ -11245,6 +11252,7 @@ export function createMockServices(): AppServices {
           : {}),
         ...(patch.showCard !== undefined ? { showCard: patch.showCard } : {}),
         ...(patch.cardLook !== undefined ? { cardLook: patch.cardLook } : {}),
+        ...(patch.ocrLook !== undefined ? { ocrLook: patch.ocrLook } : {}),
         ...(patch.autoAlign !== undefined ? { autoAlign: patch.autoAlign } : {}),
         ...(patch.separateSpeakerNames !== undefined
           ? { separateSpeakerNames: patch.separateSpeakerNames }
@@ -11252,10 +11260,32 @@ export function createMockServices(): AppServices {
         ...(patch.excludeFromCapture !== undefined
           ? { excludeFromCapture: patch.excludeFromCapture }
           : {}),
+        ...(patch.lookupKey !== undefined ? { lookupKey: patch.lookupKey } : {}),
+        ...(patch.hoverLookup !== undefined
+          ? { hoverLookup: patch.hoverLookup }
+          : {}),
+        ...(patch.hoverDelayMs !== undefined
+          ? { hoverDelayMs: Math.min(2000, Math.max(50, patch.hoverDelayMs)) }
+          : {}),
+        ...(patch.showHintBar !== undefined
+          ? { showHintBar: patch.showHintBar }
+          : {}),
+        ...(patch.keepCursorVisible !== undefined
+          ? { keepCursorVisible: patch.keepCursorVisible }
+          : {}),
       };
       if (nextConfig.cardLook === "transparent") {
         nextConfig.autoAlign = true;
         nextConfig.mode = "in_place_aligned";
+      }
+      if (
+        nextConfig.cardLook === "transparent" ||
+        nextConfig.ocrLook === "transparent"
+      ) {
+        nextConfig.clickThrough = true;
+      }
+      if (mockPlayOverlay.platform.shiftGateSupported === false) {
+        nextConfig.hoverLookup = true;
       }
       mockPlayOverlay = {
         ...mockPlayOverlay,
@@ -11301,6 +11331,9 @@ export function createMockServices(): AppServices {
       };
       for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
       return { ...mockPlayOverlay };
+    },
+    async setPlayOverlayHitRegions() {
+      // No-op in browser mock runtime.
     },
     async listPlayLineSnapshots(limit = 50) {
       return [...mockPlaySnapshots].reverse().slice(0, limit);

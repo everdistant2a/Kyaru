@@ -1317,6 +1317,11 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.alignPlayOverlayOcr(lines);
       }),
+    setPlayOverlayHitRegions: (rects, allowClickThrough) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayOverlayHitRegions(rects, allowClickThrough);
+      }),
     listPlayLineSnapshots: (limit) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);
@@ -1758,6 +1763,23 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         if (!active) return;
         const fn = s.subscribePlayOverlay?.(cb);
+        if (fn) {
+          if (active) unsub = fn;
+          else fn();
+        }
+      });
+      return () => {
+        active = false;
+        unsub?.();
+      };
+    },
+    subscribePlayOverlayPointer: (cb) => {
+      let active = true;
+      let unsub: (() => void) | null = null;
+      void resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        if (!active) return;
+        const fn = s.subscribePlayOverlayPointer?.(cb);
         if (fn) {
           if (active) unsub = fn;
           else fn();

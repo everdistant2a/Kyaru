@@ -44,9 +44,10 @@ use super::ocr::{
 };
 use super::overlay::{
     align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,
-    UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
+    OverlayConfig, OverlayPixelRect, OverlayPlatformStatus, OverlayPointerEvent,
+    OverlayStateSnapshot, ShowCardMode, UpdateOverlayConfigInput, GAMESCOPE_LEASE_MS,
 };
+use super::overlay_input::OverlayInputManager;
 use super::overlay_platform::OverlayPlatformManager;
 use super::pause_guard::PauseGuard;
 use super::profiles::{
@@ -500,6 +501,7 @@ struct PlayInner {
     ocr_auto_cancel: Mutex<Option<Arc<AtomicBool>>>,
     runtime: Mutex<ActiveRuntime>,
     overlay_platform: Mutex<OverlayPlatformManager>,
+    overlay_input: Mutex<OverlayInputManager>,
     engine_cancel: Mutex<Option<Arc<AtomicBool>>>,
     launch_logs: super::launcher::LaunchLogManager,
     active_launches: super::launcher::ActiveLaunchTracker,
@@ -607,6 +609,7 @@ impl PlayController {
                 ocr_auto_cancel: Mutex::new(None),
                 runtime: Mutex::new(ActiveRuntime::default()),
                 overlay_platform: Mutex::new(OverlayPlatformManager::new()),
+                overlay_input: Mutex::new(OverlayInputManager::new()),
                 engine_cancel: Mutex::new(None),
                 launch_logs,
                 active_launches: super::launcher::ActiveLaunchTracker::default(),
@@ -718,6 +721,14 @@ impl PlayController {
 
     pub fn subscribe_overlay(&self) -> broadcast::Receiver<OverlayStateSnapshot> {
         self.inner.overlay_tx.subscribe()
+    }
+
+    pub fn subscribe_overlay_pointer(&self) -> broadcast::Receiver<OverlayPointerEvent> {
+        self.inner
+            .overlay_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribe_pointer()
     }
 
     pub fn subscribe_engine_progress(&self) -> broadcast::Receiver<EngineDownloadProgressEvent> {
@@ -3330,13 +3341,53 @@ impl PlayController {
                 lease_until,
                 now_ms,
             );
+        {
+            let mut input = self
+                .inner
+                .overlay_input
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            input.configure(config.lookup_key, config.keep_cursor_visible);
+            input.set_visible(status.native_window_active, status.bounds);
+        }
         let snap = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.overlay_platform_status = status;
+            if !rt.overlay_platform_status.shift_gate_supported {
+                rt.overlay_config.hover_lookup = true;
+            }
             rt.overlay_snapshot()
         };
         let _ = self.inner.overlay_tx.send(snap.clone());
         snap
+    }
+
+    pub fn set_overlay_hit_regions(
+        &self,
+        rects: Vec<OverlayPixelRect>,
+        allow_click_through: bool,
+    ) -> Result<(), String> {
+        let effective_allow = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            allow_click_through
+                || rt.overlay_config.card_look == CardLook::Transparent
+                || rt.overlay_config.ocr_look == Some(CardLook::Transparent)
+        };
+        let mut input = self
+            .inner
+            .overlay_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        input.set_hit_regions(rects, effective_allow)?;
+        Ok(())
+    }
+
+    pub fn poll_overlay_pointer(&self) -> Option<OverlayPointerEvent> {
+        self.inner
+            .overlay_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .poll_and_emit()
     }
 
     pub fn get_overlay_state(&self) -> OverlayStateSnapshot {
@@ -3351,6 +3402,9 @@ impl PlayController {
         {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             rt.overlay_config.apply_patch(patch);
+            if !rt.overlay_platform_status.shift_gate_supported {
+                rt.overlay_config.hover_lookup = true;
+            }
             if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
                 let _ = rt.pause_guard.resume_all();
             }

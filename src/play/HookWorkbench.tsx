@@ -48,6 +48,7 @@ import type {
   HookEngineKind,
   HookTargetInfo,
   LineSnapshotEntry,
+  LookupKey,
   MinePlayLineResult,
   NormalizedRect,
   OcrOverviewSnapshot,
@@ -1931,6 +1932,156 @@ export function HookWorkbench({
                         {overlayOpacityPct}%
                       </span>
                     </div>
+                  </label>
+                )}
+
+                <label className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--m3-on-surface)]">
+                    Lookup key
+                  </span>
+                  <select
+                    aria-label="Overlay lookup key"
+                    value={overlay?.config.lookupKey ?? "shift"}
+                    disabled={overlayBusy}
+                    onChange={(e) => {
+                      const nextKey = e.target.value as LookupKey;
+                      void services
+                        .updatePlayOverlayConfig({ lookupKey: nextKey })
+                        .then(setOverlay)
+                        .catch(() => {});
+                    }}
+                    className="h-7.5 w-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 text-[11px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  >
+                    <option value="shift">Shift</option>
+                    <option value="ctrl">Ctrl</option>
+                    <option value="alt">Alt</option>
+                    <option value="meta">Super / Meta</option>
+                    <option
+                      value="mouse_middle"
+                      disabled={overlay?.platform.mouseButtonGateSupported === false}
+                    >
+                      Middle Click
+                    </option>
+                    <option
+                      value="mouse_back"
+                      disabled={overlay?.platform.mouseButtonGateSupported === false}
+                    >
+                      Mouse Back
+                    </option>
+                    <option
+                      value="mouse_forward"
+                      disabled={overlay?.platform.mouseButtonGateSupported === false}
+                    >
+                      Mouse Forward
+                    </option>
+                  </select>
+                </label>
+
+                <label className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--m3-on-surface)]">
+                    <span>Look up on hover</span>
+                    {overlay?.platform.shiftGateSupported === false && (
+                      <Eye
+                        aria-label="Locked on because Wayland compositor cannot relay Shift"
+                        className="h-3.5 w-3.5 text-[var(--m3-primary)]"
+                      />
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    aria-label="Overlay look up on hover"
+                    checked={
+                      overlay?.platform.shiftGateSupported === false
+                        ? true
+                        : Boolean(overlay?.config.hoverLookup)
+                    }
+                    disabled={
+                      overlayBusy ||
+                      overlay?.platform.shiftGateSupported === false
+                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      void services
+                        .updatePlayOverlayConfig({ hoverLookup: next })
+                        .then(setOverlay)
+                        .catch(() => {});
+                    }}
+                    className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                </label>
+
+                {(overlay?.config.hoverLookup ||
+                  overlay?.platform.shiftGateSupported === false) && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--m3-on-surface)]">
+                      Hover delay
+                    </span>
+                    <div className="flex w-36 items-center gap-2">
+                      <input
+                        type="range"
+                        aria-label="Overlay hover delay"
+                        min={50}
+                        max={1000}
+                        step={10}
+                        value={overlay?.config.hoverDelayMs ?? 220}
+                        disabled={overlayBusy}
+                        onChange={(e) => {
+                          const ms = Number(e.target.value);
+                          void services
+                            .updatePlayOverlayConfig({ hoverDelayMs: ms })
+                            .then(setOverlay)
+                            .catch(() => {});
+                        }}
+                        className="flex-1 accent-[var(--m3-primary)] cursor-pointer"
+                      />
+                      <span className="w-10 text-right font-mono text-[10px] tabular-nums text-[var(--m3-on-surface-variant)]">
+                        {overlay?.config.hoverDelayMs ?? 220}ms
+                      </span>
+                    </div>
+                  </label>
+                )}
+
+                {overlay?.platform.shiftGateSupported !== false && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--m3-on-surface)]">
+                      Show hint bar
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="Overlay show hint bar"
+                      checked={overlay?.config.showHintBar !== false}
+                      disabled={overlayBusy}
+                      onChange={(e) => {
+                        const showHintBar = e.target.checked;
+                        void services
+                          .updatePlayOverlayConfig({ showHintBar })
+                          .then(setOverlay)
+                          .catch(() => {});
+                      }}
+                      className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+                    />
+                  </label>
+                )}
+
+                {overlay?.platform.os === "windows" && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--m3-on-surface)]">
+                      Keep cursor visible
+                    </span>
+                    <input
+                      type="checkbox"
+                      aria-label="Overlay keep cursor visible"
+                      checked={Boolean(overlay?.config.keepCursorVisible)}
+                      disabled={overlayBusy}
+                      onChange={(e) => {
+                        const keepCursorVisible = e.target.checked;
+                        void services
+                          .updatePlayOverlayConfig({ keepCursorVisible })
+                          .then(setOverlay)
+                          .catch(() => {});
+                      }}
+                      className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer"
+                    />
                   </label>
                 )}
               </div>

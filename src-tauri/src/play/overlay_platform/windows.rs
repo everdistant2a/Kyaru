@@ -63,6 +63,8 @@ impl OverlayPlatformBackend for WindowsOverlayBackend {
             layer_shell_available: false,
             gamescope_detected: false,
             non_activating_supported: true,
+            shift_gate_supported: true,
+            mouse_button_gate_supported: true,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported: true,
             native_window_active: false,

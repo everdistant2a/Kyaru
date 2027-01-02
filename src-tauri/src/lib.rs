@@ -1005,6 +1005,28 @@ pub fn run() {
                     }
                 }
             });
+            let play_overlay_ptr_events = app.handle().clone();
+            let mut play_overlay_ptr_rx = play.subscribe_overlay_pointer();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match play_overlay_ptr_rx.recv().await {
+                        Ok(ev) => {
+                            let _ = play_overlay_ptr_events
+                                .emit("kyaru://play-overlay-pointer", &ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+            let play_for_ptr_poll = play.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_millis(32));
+                loop {
+                    ticker.tick().await;
+                    let _ = play_for_ptr_poll.poll_overlay_pointer();
+                }
+            });
             let play_engine_progress_events = app.handle().clone();
             let mut play_engine_progress_rx = play.subscribe_engine_progress();
             tauri::async_runtime::spawn(async move {
@@ -1367,6 +1389,7 @@ pub fn run() {
             commands::update_play_overlay_config_cmd,
             commands::toggle_play_overlay_cmd,
             commands::align_play_overlay_ocr_cmd,
+            commands::set_play_overlay_hit_regions_cmd,
             commands::list_play_line_snapshots_cmd,
             commands::mine_play_line_cmd,
             commands::set_play_lookup_pause_cmd,

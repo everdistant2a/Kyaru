@@ -25,6 +25,8 @@ impl OverlayPlatformBackend for UnsupportedOverlayBackend {
             layer_shell_available: false,
             gamescope_detected: false,
             non_activating_supported: false,
+            shift_gate_supported: false,
+            mouse_button_gate_supported: false,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported: false,
             native_window_active: false,

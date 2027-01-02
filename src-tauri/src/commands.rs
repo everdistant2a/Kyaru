@@ -3986,6 +3986,16 @@ pub async fn align_play_overlay_ocr_cmd(
 }
 
 #[tauri::command]
+pub async fn set_play_overlay_hit_regions_cmd(
+    play: State<'_, crate::play::PlayController>,
+    rects: Vec<crate::play::OverlayPixelRect>,
+    allow_click_through: bool,
+) -> Result<(), DbError> {
+    play.set_overlay_hit_regions(rects, allow_click_through)
+        .map_err(DbError::Validation)
+}
+
+#[tauri::command]
 pub async fn list_play_line_snapshots_cmd(
     play: State<'_, crate::play::PlayController>,
     limit: Option<usize>,

@@ -57,8 +57,53 @@ pub enum CardLook {
     Transparent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupKey {
+    #[default]
+    Shift,
+    Ctrl,
+    Alt,
+    Meta,
+    MouseMiddle,
+    MouseBack,
+    MouseForward,
+}
+
+impl LookupKey {
+    pub fn is_mouse_button(self) -> bool {
+        matches!(
+            self,
+            Self::MouseMiddle | Self::MouseBack | Self::MouseForward
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayPixelRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayPointerEvent {
+    pub x: f64,
+    pub y: f64,
+    pub lookup_key_held: bool,
+    pub hovering: bool,
+    pub button_down: bool,
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_hover_delay_ms() -> u32 {
+    220
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,12 +122,24 @@ pub struct OverlayConfig {
     pub show_card: ShowCardMode,
     #[serde(default)]
     pub card_look: CardLook,
+    #[serde(default)]
+    pub ocr_look: Option<CardLook>,
     #[serde(default = "default_true")]
     pub auto_align: bool,
     #[serde(default = "default_true")]
     pub separate_speaker_names: bool,
     #[serde(default = "default_true")]
     pub exclude_from_capture: bool,
+    #[serde(default)]
+    pub lookup_key: LookupKey,
+    #[serde(default)]
+    pub hover_lookup: bool,
+    #[serde(default = "default_hover_delay_ms")]
+    pub hover_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub show_hint_bar: bool,
+    #[serde(default)]
+    pub keep_cursor_visible: bool,
 }
 
 impl Default for OverlayConfig {
@@ -104,9 +161,15 @@ impl Default for OverlayConfig {
             },
             show_card: ShowCardMode::Always,
             card_look: CardLook::Theme,
+            ocr_look: None,
             auto_align: true,
             separate_speaker_names: true,
             exclude_from_capture: true,
+            lookup_key: LookupKey::Shift,
+            hover_lookup: false,
+            hover_delay_ms: 220,
+            show_hint_bar: true,
+            keep_cursor_visible: false,
         }
     }
 }
@@ -137,11 +200,23 @@ pub struct UpdateOverlayConfigInput {
     #[serde(default)]
     pub card_look: Option<CardLook>,
     #[serde(default)]
+    pub ocr_look: Option<CardLook>,
+    #[serde(default)]
     pub auto_align: Option<bool>,
     #[serde(default)]
     pub separate_speaker_names: Option<bool>,
     #[serde(default)]
     pub exclude_from_capture: Option<bool>,
+    #[serde(default)]
+    pub lookup_key: Option<LookupKey>,
+    #[serde(default)]
+    pub hover_lookup: Option<bool>,
+    #[serde(default)]
+    pub hover_delay_ms: Option<u32>,
+    #[serde(default)]
+    pub show_hint_bar: Option<bool>,
+    #[serde(default)]
+    pub keep_cursor_visible: Option<bool>,
 }
 
 impl OverlayConfig {
@@ -179,6 +254,9 @@ impl OverlayConfig {
         if let Some(look) = patch.card_look {
             self.card_look = look;
         }
+        if let Some(olook) = patch.ocr_look {
+            self.ocr_look = Some(olook);
+        }
         if let Some(aa) = patch.auto_align {
             self.auto_align = aa;
         }
@@ -188,11 +266,36 @@ impl OverlayConfig {
         if let Some(efc) = patch.exclude_from_capture {
             self.exclude_from_capture = efc;
         }
+        if let Some(lk) = patch.lookup_key {
+            self.lookup_key = lk;
+        }
+        if let Some(hl) = patch.hover_lookup {
+            self.hover_lookup = hl;
+        }
+        if let Some(hd) = patch.hover_delay_ms {
+            self.hover_delay_ms = hd.clamp(50, 2000);
+        }
+        if let Some(hb) = patch.show_hint_bar {
+            self.show_hint_bar = hb;
+        }
+        if let Some(kv) = patch.keep_cursor_visible {
+            self.keep_cursor_visible = kv;
+        }
         // Kimochi invariant: Transparent card look always keeps Auto align locked on.
         if self.card_look == CardLook::Transparent {
             self.auto_align = true;
             self.mode = OverlayMode::InPlaceAligned;
         }
+        // O2 invariant: clickThrough stays locked true whenever cardLook or ocrLook is transparent.
+        if self.card_look == CardLook::Transparent || self.ocr_look == Some(CardLook::Transparent) {
+            self.click_through = true;
+        }
+    }
+
+    pub fn effective_click_through(&self) -> bool {
+        self.click_through
+            || self.card_look == CardLook::Transparent
+            || self.ocr_look == Some(CardLook::Transparent)
     }
 }
 
@@ -216,6 +319,8 @@ pub struct OverlayPlatformStatus {
     pub layer_shell_available: bool,
     pub gamescope_detected: bool,
     pub non_activating_supported: bool,
+    pub shift_gate_supported: bool,
+    pub mouse_button_gate_supported: bool,
     pub window_title: String,
     pub overlay_supported: bool,
     pub native_window_active: bool,
@@ -234,6 +339,24 @@ pub struct OverlayStateSnapshot {
     pub lookup_paused: bool,
     pub gamescope_lease_until_ms: Option<i64>,
     pub platform: OverlayPlatformStatus,
+}
+
+/// Determines `(shift_gate_supported, mouse_button_gate_supported)` for a host
+/// OS and compositor identifier.
+/// - Linux X11 & Windows DWM support both keyboard Shift gating and mouse button interception.
+/// - Linux Wayland compositors with IPC (`hyprland`, `kwin`, `niri`) can report modifiers
+///   on a best-effort basis, while mouse button hooks are unavailable on Wayland.
+/// - Generic unknown Wayland / Gamescope cannot reliably relay Shift, so hover-lookup locks on.
+pub fn resolve_input_gate_capabilities(os: &str, compositor: &str) -> (bool, bool) {
+    match os {
+        "windows" => (true, true),
+        "linux" => match compositor {
+            "x11" => (true, true),
+            "hyprland" | "kwin" | "niri" => (true, false),
+            _ => (false, false),
+        },
+        _ => (false, false),
+    }
 }
 
 /// Detects host overlay capabilities without requiring root or crashing on
@@ -273,12 +396,16 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
             .iter()
             .any(|p| std::path::Path::new(p).exists());
         let overlay_supported = !wayland || layer_shell_available || gamescope;
+        let (shift_gate_supported, mouse_button_gate_supported) =
+            resolve_input_gate_capabilities(&os, &compositor);
         OverlayPlatformStatus {
             os,
             compositor,
             layer_shell_available,
             gamescope_detected: gamescope,
             non_activating_supported: layer_shell_available || hypr || !wayland,
+            shift_gate_supported,
+            mouse_button_gate_supported,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported,
             native_window_active: false,
@@ -288,12 +415,16 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
     }
     #[cfg(target_os = "windows")]
     {
+        let (shift_gate_supported, mouse_button_gate_supported) =
+            resolve_input_gate_capabilities(&os, "dwm");
         OverlayPlatformStatus {
             os,
             compositor: "dwm".to_string(),
             layer_shell_available: false,
             gamescope_detected: false,
             non_activating_supported: true,
+            shift_gate_supported,
+            mouse_button_gate_supported,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported: true,
             native_window_active: false,
@@ -303,12 +434,16 @@ pub fn detect_overlay_platform() -> OverlayPlatformStatus {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
+        let (shift_gate_supported, mouse_button_gate_supported) =
+            resolve_input_gate_capabilities(&os, "unsupported");
         OverlayPlatformStatus {
             os,
             compositor: "unsupported".to_string(),
             layer_shell_available: false,
             gamescope_detected: false,
             non_activating_supported: false,
+            shift_gate_supported,
+            mouse_button_gate_supported,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported: false,
             native_window_active: false,
@@ -487,5 +622,51 @@ mod tests {
         assert!(status.window_title.starts_with("Kyaru"));
         assert!(!status.window_title.to_ascii_lowercase().contains("dialog"));
         assert!(!status.window_title.starts_with("Library"));
+    }
+
+    #[test]
+    fn transparent_card_or_ocr_look_locks_click_through_on() {
+        let mut cfg = OverlayConfig::default();
+        cfg.apply_patch(UpdateOverlayConfigInput {
+            click_through: Some(false),
+            card_look: Some(CardLook::Transparent),
+            ..Default::default()
+        });
+        assert!(cfg.click_through);
+        assert!(cfg.effective_click_through());
+
+        let mut cfg2 = OverlayConfig::default();
+        cfg2.apply_patch(UpdateOverlayConfigInput {
+            click_through: Some(false),
+            ocr_look: Some(CardLook::Transparent),
+            ..Default::default()
+        });
+        assert!(cfg2.click_through);
+        assert!(cfg2.effective_click_through());
+    }
+
+    #[test]
+    fn input_gate_capabilities_enforce_wayland_mouse_and_shift_fallbacks() {
+        assert_eq!(resolve_input_gate_capabilities("linux", "x11"), (true, true));
+        assert_eq!(
+            resolve_input_gate_capabilities("linux", "hyprland"),
+            (true, false)
+        );
+        assert_eq!(
+            resolve_input_gate_capabilities("linux", "wayland"),
+            (false, false)
+        );
+        assert_eq!(
+            resolve_input_gate_capabilities("linux", "gamescope"),
+            (false, false)
+        );
+        assert_eq!(
+            resolve_input_gate_capabilities("windows", "dwm"),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_input_gate_capabilities("macos", "unsupported"),
+            (false, false)
+        );
     }
 }

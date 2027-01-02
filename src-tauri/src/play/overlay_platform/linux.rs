@@ -112,14 +112,19 @@ impl OverlayPlatformBackend for LinuxOverlayBackend {
         let layer_shell_available = self.layer_shell.is_some();
         let overlay_supported =
             !self.is_wayland || layer_shell_available || self.gamescope_detected;
+        let os = std::env::consts::OS.to_string();
+        let (shift_gate_supported, mouse_button_gate_supported) =
+            super::super::overlay::resolve_input_gate_capabilities(&os, &self.compositor);
         OverlayPlatformStatus {
-            os: std::env::consts::OS.to_string(),
+            os,
             compositor: self.compositor.clone(),
             layer_shell_available,
             gamescope_detected: self.gamescope_detected,
             non_activating_supported: layer_shell_available
                 || self.compositor == "hyprland"
                 || !self.is_wayland,
+            shift_gate_supported,
+            mouse_button_gate_supported,
             window_title: OVERLAY_WINDOW_TITLE.to_string(),
             overlay_supported,
             native_window_active: false,

@@ -1,15 +1,11 @@
 import type {
   GlyphAlignmentSpan,
   OcrLine,
+  OverlayPixelRect,
   OverlayStateSnapshot,
 } from "../services/types";
 
-export interface OverlayPixelRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+export type { OverlayPixelRect };
 
 export interface OverlayTextSegment {
   text: string;

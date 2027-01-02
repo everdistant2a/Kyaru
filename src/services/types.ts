@@ -1120,6 +1120,10 @@ export interface AppServices {
   ): Promise<OverlayStateSnapshot>;
   togglePlayOverlay(visible?: boolean): Promise<OverlayStateSnapshot>;
   alignPlayOverlayOcr(lines: OcrLine[]): Promise<OverlayStateSnapshot>;
+  setPlayOverlayHitRegions(
+    rects: OverlayPixelRect[],
+    allowClickThrough: boolean,
+  ): Promise<void>;
   listPlayLineSnapshots(limit?: number): Promise<LineSnapshotEntry[]>;
   minePlayLine(input: MinePlayLineInput): Promise<MinePlayLineResult>;
   setPlayLookupPause(paused: boolean): Promise<OverlayStateSnapshot>;
@@ -1136,6 +1140,9 @@ export interface AppServices {
   subscribePlaySession?(cb: (snap: PlaySessionSnapshot) => void): () => void;
   subscribePlayLines?(cb: (line: PlayLineEvent) => void): () => void;
   subscribePlayOverlay?(cb: (snap: OverlayStateSnapshot) => void): () => void;
+  subscribePlayOverlayPointer?(
+    cb: (ev: OverlayPointerEvent) => void,
+  ): () => void;
   subscribePlayEngineProgress?(
     cb: (ev: EngineDownloadProgressEvent) => void,
   ): () => void;
@@ -4887,6 +4894,30 @@ export interface TexthookerSettingsSnapshot {
   perGame: Record<string, PerGameTexthookerSettings>;
 }
 
+export type LookupKey =
+  | "shift"
+  | "ctrl"
+  | "alt"
+  | "meta"
+  | "mouse_middle"
+  | "mouse_back"
+  | "mouse_forward";
+
+export interface OverlayPixelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OverlayPointerEvent {
+  x: number;
+  y: number;
+  lookupKeyHeld: boolean;
+  hovering: boolean;
+  buttonDown: boolean;
+}
+
 export interface OverlayConfig {
   mode: OverlayMode;
   opacity: number;
@@ -4899,9 +4930,15 @@ export interface OverlayConfig {
   cardRectNorm: NormalizedRect;
   showCard?: ShowCardMode;
   cardLook?: CardLook;
+  ocrLook?: CardLook;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
+  lookupKey?: LookupKey;
+  hoverLookup?: boolean;
+  hoverDelayMs?: number;
+  showHintBar?: boolean;
+  keepCursorVisible?: boolean;
 }
 
 export interface UpdateOverlayConfigInput {
@@ -4916,9 +4953,15 @@ export interface UpdateOverlayConfigInput {
   cardRectNorm?: NormalizedRect;
   showCard?: ShowCardMode;
   cardLook?: CardLook;
+  ocrLook?: CardLook;
   autoAlign?: boolean;
   separateSpeakerNames?: boolean;
   excludeFromCapture?: boolean;
+  lookupKey?: LookupKey;
+  hoverLookup?: boolean;
+  hoverDelayMs?: number;
+  showHintBar?: boolean;
+  keepCursorVisible?: boolean;
 }
 
 export interface GlyphAlignmentSpan {
@@ -4937,6 +4980,8 @@ export interface OverlayPlatformStatus {
   layerShellAvailable: boolean;
   gamescopeDetected: boolean;
   nonActivatingSupported: boolean;
+  shiftGateSupported?: boolean;
+  mouseButtonGateSupported?: boolean;
   windowTitle: string;
   overlaySupported: boolean;
   nativeWindowActive: boolean;

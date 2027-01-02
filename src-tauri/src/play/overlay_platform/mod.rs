@@ -263,7 +263,7 @@ impl OverlayPlatformManager {
         let req = OverlaySurfaceRequest {
             visible: effective_visible,
             exclude_from_capture: config.exclude_from_capture,
-            click_through: config.click_through,
+            click_through: config.effective_click_through(),
             target_bounds: resolved_bounds,
             target_source_id: self.last_source_id.clone(),
             game_focused: self.game_focused,
@@ -326,6 +326,8 @@ mod tests {
                 layer_shell_available: compositor == "hyprland",
                 gamescope_detected,
                 non_activating_supported: overlay_supported,
+                shift_gate_supported: overlay_supported && !gamescope_detected,
+                mouse_button_gate_supported: compositor == "x11",
                 window_title: OVERLAY_WINDOW_TITLE.into(),
                 overlay_supported,
                 native_window_active: false,

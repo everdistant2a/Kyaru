@@ -2005,6 +2005,13 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify({ lines }),
       });
     },
+    async setPlayOverlayHitRegions(rects, allowClickThrough) {
+      await fetch(api("/play/overlay/hit-regions"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rects, allowClickThrough }),
+      });
+    },
     listPlayLineSnapshots(limit) {
       const qs = limit !== undefined ? `?limit=${encodeURIComponent(limit)}` : "";
       return requestJson(api(`/play/snapshots${qs}`));

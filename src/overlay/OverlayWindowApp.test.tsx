@@ -96,4 +96,65 @@ describe("OverlayWindowApp", () => {
       expect(screen.getByText("エル・プサイ・コングルゥ")).toBeTruthy();
     });
   });
+
+  it("shows Shift hint bar, persists dismissal, and suppresses it when shiftGateSupported is false", async () => {
+    const services = createMockServices();
+    const base = await services.getPlayOverlayState();
+    const updateSpy = vi.spyOn(services, "updatePlayOverlayConfig");
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue({
+      ...base,
+      visible: true,
+      currentLineId: "line-3",
+      currentText: "おはようございます",
+      config: {
+        ...base.config,
+        mode: "floating_card",
+        showHintBar: true,
+      },
+      platform: {
+        ...base.platform,
+        shiftGateSupported: true,
+      },
+    });
+
+    render(<OverlayWindowApp services={services} />);
+
+    const dismissBtn = await screen.findByRole("button", {
+      name: "Dismiss lookup hint",
+    });
+    fireEvent.click(dismissBtn);
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ showHintBar: false });
+      expect(
+        screen.queryByRole("status", { name: "Overlay lookup hint" }),
+      ).toBeNull();
+    });
+
+    cleanup();
+
+    const servicesNoShift = createMockServices();
+    const baseNoShift = await servicesNoShift.getPlayOverlayState();
+    vi.spyOn(servicesNoShift, "getPlayOverlayState").mockResolvedValue({
+      ...baseNoShift,
+      visible: true,
+      currentLineId: "line-4",
+      currentText: "こんにちは",
+      config: {
+        ...baseNoShift.config,
+        mode: "floating_card",
+        showHintBar: true,
+      },
+      platform: {
+        ...baseNoShift.platform,
+        shiftGateSupported: false,
+      },
+    });
+
+    render(<OverlayWindowApp services={servicesNoShift} />);
+    await screen.findByLabelText("Play Overlay Window");
+    expect(
+      screen.queryByRole("status", { name: "Overlay lookup hint" }),
+    ).toBeNull();
+  });
 });

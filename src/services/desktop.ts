@@ -1435,6 +1435,12 @@ export function createDesktopServices(): AppServices {
     alignPlayOverlayOcr(lines) {
       return invoke("align_play_overlay_ocr_cmd", { lines });
     },
+    setPlayOverlayHitRegions(rects, allowClickThrough) {
+      return invoke("set_play_overlay_hit_regions_cmd", {
+        rects,
+        allowClickThrough,
+      });
+    },
     listPlayLineSnapshots(limit) {
       return invoke("list_play_line_snapshots_cmd", { limit: limit ?? null });
     },
@@ -1685,6 +1691,23 @@ export function createDesktopServices(): AppServices {
       let unlisten: (() => void) | null = null;
       void listen<import("./types").OverlayStateSnapshot>(
         "kyaru://play-overlay-state",
+        (event) => {
+          if (active) cb(event.payload);
+        },
+      ).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+      };
+    },
+    subscribePlayOverlayPointer(cb) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+      void listen<import("./types").OverlayPointerEvent>(
+        "kyaru://play-overlay-pointer",
         (event) => {
           if (active) cb(event.payload);
         },

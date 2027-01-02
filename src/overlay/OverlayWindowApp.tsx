@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, PauseCircle, PlayCircle, Sparkles, X } from "lucide-react";
 import { DictionaryPopup } from "../dictionary/DictionaryPopup";
 import {
@@ -9,8 +9,18 @@ import type {
   AppServices,
   CardLook,
   GlyphAlignmentSpan,
+  LookupKey,
+  OverlayPixelRect,
   OverlayStateSnapshot,
 } from "../services/types";
+import { HintBar } from "./HintBar";
+import {
+  collectElementPixelRect,
+  OverlayInputController,
+  resolveEffectiveClickThrough,
+  shouldShowHintBar,
+  type OverlayInputSnapshot,
+} from "./inputController";
 
 export interface OverlayWindowAppProps {
   services: AppServices;
@@ -29,6 +39,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return true;
   }
   return target.isContentEditable;
+}
+
+function matchesLookupModifierKey(key: string, lookupKey: LookupKey): boolean {
+  switch (lookupKey) {
+    case "ctrl":
+      return key === "Control";
+    case "alt":
+      return key === "Alt";
+    case "meta":
+      return key === "Meta";
+    case "shift":
+      return key === "Shift";
+    default:
+      return false;
+  }
 }
 
 function isNormalizedSpan(span: GlyphAlignmentSpan): boolean {
@@ -66,7 +91,49 @@ export function OverlayWindowApp({
 }: OverlayWindowAppProps) {
   const [overlay, setOverlay] = useState<OverlayStateSnapshot | null>(null);
   const [lookup, setLookup] = useState<PendingLookupSelection | null>(null);
-  const [shiftHeld, setShiftHeld] = useState(false);
+  const [inputSnap, setInputSnap] = useState<OverlayInputSnapshot>({
+    lookupKeyHeld: false,
+    hoverLookupEnabled: false,
+    effectiveClickThrough: true,
+    hoveredTargetId: null,
+    popupOpen: false,
+    popupOpenedByHover: false,
+    captureClicksForPopup: false,
+    interactiveTextActive: false,
+  });
+
+  const targetLookupMapRef = useRef<Map<string, PendingLookupSelection>>(
+    new Map(),
+  );
+  const rootRef = useRef<HTMLElement | null>(null);
+  const handleLookupRef = useRef<
+    (query: string, sentence: string, byHover?: boolean) => Promise<void>
+  >(async () => {});
+
+  const controllerRef = useRef<OverlayInputController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new OverlayInputController({
+      onOpenHoverLookup: (targetId) => {
+        const entry = targetLookupMapRef.current.get(targetId);
+        if (entry) {
+          void handleLookupRef.current(entry.query, entry.sentence, true);
+        }
+      },
+      onCloseHoverLookup: () => {
+        setLookup(null);
+      },
+      onChange: (snap) => {
+        setInputSnap(snap);
+      },
+    });
+  }
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    return () => {
+      controller?.dispose();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -88,9 +155,19 @@ export function OverlayWindowApp({
   }, [services]);
 
   useEffect(() => {
+    if (!overlay || !controllerRef.current) return;
+    controllerRef.current.configure(overlay.config, overlay.platform);
+  }, [overlay]);
+
+  const lookupKey: LookupKey = overlay?.config.lookupKey ?? "shift";
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Shift") {
-        setShiftHeld(true);
+      if (matchesLookupModifierKey(event.key, lookupKey)) {
+        controller.setLookupKeyHeld(true);
       }
       if (
         isEditableTarget(event.target) ||
@@ -110,11 +187,11 @@ export function OverlayWindowApp({
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Shift") {
-        setShiftHeld(false);
+      if (matchesLookupModifierKey(event.key, lookupKey)) {
+        controller.setLookupKeyHeld(false);
       }
     };
-    const onBlur = () => setShiftHeld(false);
+    const onBlur = () => controller.setLookupKeyHeld(false);
 
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -124,6 +201,21 @@ export function OverlayWindowApp({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
+  }, [lookupKey, services]);
+
+  useEffect(() => {
+    const controller = controllerRef.current;
+    if (!controller || !services.subscribePlayOverlayPointer) return;
+    return services.subscribePlayOverlayPointer((ev) => {
+      const el =
+        typeof document.elementFromPoint === "function"
+          ? document.elementFromPoint(ev.x, ev.y)
+          : null;
+      const targetEl = el?.closest("[data-overlay-target-id]");
+      const targetId = targetEl?.getAttribute("data-overlay-target-id") ?? null;
+      const overPopup = Boolean(el?.closest("[data-overlay-popup='true']"));
+      controller.handlePointerFeed(ev, targetId, overPopup);
+    });
   }, [services]);
 
   const segments = useMemo(
@@ -143,11 +235,31 @@ export function OverlayWindowApp({
     return { width: maxRight, height: maxBottom };
   }, [overlay?.alignedSpans]);
 
+  useEffect(() => {
+    const map = new Map<string, PendingLookupSelection>();
+    if (overlay) {
+      const sentence = overlay.currentText;
+      for (const seg of segments) {
+        if (seg.text.trim().length === 0) continue;
+        const query = sliceOverlayLookupText(sentence, seg.charOffset) || seg.text;
+        map.set(`seg-${seg.charOffset}`, { query, sentence });
+      }
+      overlay.alignedSpans.forEach((span, idx) => {
+        map.set(`span-${span.sourceLineIndex}-${idx}`, {
+          query: span.text,
+          sentence: sentence || span.text,
+        });
+      });
+    }
+    targetLookupMapRef.current = map;
+  }, [overlay, segments]);
+
   const handleLookup = useCallback(
-    async (query: string, sentence: string) => {
+    async (query: string, sentence: string, byHover = false) => {
       const cleaned = query.trim();
       if (!cleaned) return;
       setLookup({ query: cleaned, sentence });
+      controllerRef.current?.setPopupState(true, byHover);
       if (overlay?.config.autoPauseOnLookup) {
         try {
           const next = await services.setPlayLookupPause(true);
@@ -160,6 +272,26 @@ export function OverlayWindowApp({
     [overlay?.config.autoPauseOnLookup, services],
   );
 
+  useEffect(() => {
+    handleLookupRef.current = handleLookup;
+  }, [handleLookup]);
+
+  const closeLookup = useCallback(() => {
+    setLookup(null);
+    controllerRef.current?.setPopupState(false, false);
+  }, []);
+
+  const handleDismissHint = useCallback(async () => {
+    try {
+      const next = await services.updatePlayOverlayConfig({
+        showHintBar: false,
+      });
+      setOverlay(next);
+    } catch {
+      // Ignore
+    }
+  }, [services]);
+
   const handleResumePause = useCallback(async () => {
     try {
       const next = await services.setPlayLookupPause(false);
@@ -169,9 +301,50 @@ export function OverlayWindowApp({
     }
   }, [services]);
 
+  const showCardMode = overlay?.config.showCard ?? "always";
+  const isCardVisible =
+    showCardMode === "always" ||
+    (showCardMode === "while_holding_lookup" && inputSnap.lookupKeyHeld);
+  const currentText = overlay?.currentText.trim() ?? "";
+  const hintVisible = overlay
+    ? shouldShowHintBar(
+        overlay.config,
+        overlay.platform,
+        Boolean(currentText || overlay.alignedSpans.length > 0),
+      )
+    : false;
+
+  // Report active interactive hit regions to the native OS click-through mask.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!overlay || !overlay.visible || !root) {
+      void services.setPlayOverlayHitRegions([], true).catch(() => {});
+      return;
+    }
+    const nodes = root.querySelectorAll("[data-overlay-hit]");
+    const rects: OverlayPixelRect[] = [];
+    for (const node of nodes) {
+      const rect = collectElementPixelRect(node);
+      if (rect) rects.push(rect);
+    }
+    const allowClickThrough =
+      !lookup && resolveEffectiveClickThrough(overlay.config);
+    void services
+      .setPlayOverlayHitRegions(rects, allowClickThrough)
+      .catch(() => {});
+  }, [
+    overlay,
+    lookup,
+    isCardVisible,
+    hintVisible,
+    inputSnap.lookupKeyHeld,
+    services,
+  ]);
+
   if (!overlay || !overlay.visible) {
     return (
       <main
+        ref={rootRef}
         aria-label="Play Overlay Window"
         data-overlay-visible="false"
         className="h-screen w-screen bg-transparent"
@@ -179,25 +352,33 @@ export function OverlayWindowApp({
     );
   }
 
-  const showCardMode = overlay.config.showCard ?? "always";
-  const isCardVisible =
-    showCardMode === "always" ||
-    (showCardMode === "while_holding_lookup" && shiftHeld);
   const cardLook: CardLook = overlay.config.cardLook ?? "theme";
   const isFloating = overlay.config.mode === "floating_card";
-  const currentText = overlay.currentText.trim();
 
   return (
     <main
+      ref={rootRef}
       aria-label="Play Overlay Window"
       data-overlay-visible="true"
       data-overlay-mode={overlay.config.mode}
-      className="relative h-screen w-screen overflow-hidden bg-transparent select-none"
+      data-lookup-key-held={inputSnap.lookupKeyHeld ? "true" : "false"}
+      onClick={(e) => {
+        if (!lookup) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("[data-overlay-popup='true']")) return;
+        if (target?.closest("[data-overlay-target-id]")) return;
+        e.stopPropagation();
+        closeLookup();
+      }}
+      className={`relative h-screen w-screen overflow-hidden bg-transparent select-none ${
+        lookup ? "pointer-events-auto" : "pointer-events-none"
+      }`}
     >
       {overlay.lookupPaused && (
         <div className="pointer-events-auto absolute right-4 top-4 z-30 flex items-center gap-2">
           <button
             type="button"
+            data-overlay-hit="pause-pill"
             onClick={() => void handleResumePause()}
             className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg cursor-pointer"
           >
@@ -209,14 +390,16 @@ export function OverlayWindowApp({
       )}
 
       {isCardVisible && isFloating && currentText && (
-        <div className="pointer-events-none flex h-full w-full items-end justify-center p-6">
+        <div className="pointer-events-none flex h-full w-full flex-col items-center justify-end p-6">
           <div
             data-overlay-card="floating"
+            data-overlay-hit="floating-card"
             style={{
               fontSize: `${overlay.config.fontSizePx}px`,
               maxWidth: `${overlay.config.maxWidthPx}px`,
             }}
             className="pointer-events-auto relative w-full rounded-2xl border px-5 py-4 shadow-xl"
+            onMouseLeave={() => controllerRef.current?.handlePointerTarget(null)}
           >
             <div
               aria-hidden="true"
@@ -229,18 +412,34 @@ export function OverlayWindowApp({
                   if (seg.text.trim().length === 0) {
                     return <span key={`sp-${seg.charOffset}`}>{seg.text}</span>;
                   }
+                  const targetId = `seg-${seg.charOffset}`;
+                  const isSyntheticHover =
+                    inputSnap.hoveredTargetId === targetId;
                   const query = sliceOverlayLookupText(
                     overlay.currentText,
                     seg.charOffset,
                   );
                   return (
                     <button
-                      key={`seg-${seg.charOffset}`}
+                      key={targetId}
                       type="button"
-                      onClick={() =>
-                        void handleLookup(query || seg.text, overlay.currentText)
+                      data-overlay-target-id={targetId}
+                      data-hover={isSyntheticHover ? "true" : undefined}
+                      onMouseEnter={() =>
+                        controllerRef.current?.handlePointerTarget(targetId)
                       }
-                      className="rounded px-0.5 text-left transition hover:bg-[var(--m3-primary-container)] hover:text-[var(--m3-on-primary-container)] focus:bg-[var(--m3-primary-container)] focus:outline-none cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleLookup(
+                          query || seg.text,
+                          overlay.currentText,
+                        );
+                      }}
+                      className={`rounded px-0.5 text-left transition hover:bg-[var(--m3-primary-container)] hover:text-[var(--m3-on-primary-container)] focus:bg-[var(--m3-primary-container)] focus:outline-none cursor-pointer ${
+                        isSyntheticHover
+                          ? "bg-[var(--m3-primary-container)] text-[var(--m3-on-primary-container)]"
+                          : ""
+                      }`}
                     >
                       {seg.text}
                     </button>
@@ -250,13 +449,21 @@ export function OverlayWindowApp({
               <button
                 type="button"
                 aria-label="Mine latest line"
-                onClick={() => void services.minePlayLine({}).catch(() => {})}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void services.minePlayLine({}).catch(() => {});
+                }}
                 className="shrink-0 rounded-full bg-[var(--m3-primary)] p-2 text-[var(--m3-on-primary)] shadow transition hover:opacity-90 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
+          <HintBar
+            lookupKey={lookupKey}
+            visible={hintVisible}
+            onDismiss={() => void handleDismissHint()}
+          />
         </div>
       )}
 
@@ -279,20 +486,36 @@ export function OverlayWindowApp({
             const heightPct = normalized
               ? span.height * 100
               : (span.height / spanStageBounds.height) * 100;
+            const targetId = `span-${span.sourceLineIndex}-${idx}`;
+            const isSyntheticHover = inputSnap.hoveredTargetId === targetId;
             return (
               <button
-                key={`${span.sourceLineIndex}-${idx}`}
+                key={targetId}
                 type="button"
-                onClick={() =>
-                  void handleLookup(span.text, overlay.currentText || span.text)
+                data-overlay-hit={targetId}
+                data-overlay-target-id={targetId}
+                data-hover={isSyntheticHover ? "true" : undefined}
+                onMouseEnter={() =>
+                  controllerRef.current?.handlePointerTarget(targetId)
                 }
+                onMouseLeave={() =>
+                  controllerRef.current?.handlePointerTarget(null)
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleLookup(span.text, overlay.currentText || span.text);
+                }}
                 style={{
                   left: `${leftPct}%`,
                   top: `${topPct}%`,
                   width: `${widthPct}%`,
                   height: `${heightPct}%`,
                 }}
-                className="pointer-events-auto absolute flex items-center overflow-hidden rounded border border-transparent bg-transparent text-left text-transparent transition hover:border-[var(--m3-primary)]/70 hover:bg-[var(--m3-primary-container)]/25 hover:text-[var(--m3-on-surface)] cursor-pointer"
+                className={`pointer-events-auto absolute flex items-center overflow-hidden rounded border bg-transparent text-left transition hover:border-[var(--m3-primary)]/70 hover:bg-[var(--m3-primary-container)]/25 hover:text-[var(--m3-on-surface)] cursor-pointer ${
+                  isSyntheticHover
+                    ? "border-[var(--m3-primary)]/70 bg-[var(--m3-primary-container)]/25 text-[var(--m3-on-surface)]"
+                    : "border-transparent text-transparent"
+                }`}
               >
                 <span lang="ja" className="truncate">
                   {span.text}
@@ -300,6 +523,15 @@ export function OverlayWindowApp({
               </button>
             );
           })}
+          {hintVisible && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+              <HintBar
+                lookupKey={lookupKey}
+                visible={hintVisible}
+                onDismiss={() => void handleDismissHint()}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -307,6 +539,11 @@ export function OverlayWindowApp({
         <div
           role="region"
           aria-label="Overlay Dictionary Lookup"
+          data-overlay-popup="true"
+          data-overlay-hit="popup"
+          onMouseEnter={() => controllerRef.current?.setPointerOverPopup(true)}
+          onMouseLeave={() => controllerRef.current?.setPointerOverPopup(false)}
+          onClick={(e) => e.stopPropagation()}
           className="pointer-events-auto fixed bottom-6 right-6 z-40 w-[min(420px,calc(100vw-2rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--m3-surface)] p-3 shadow-2xl"
         >
           <div className="mb-2 flex items-center justify-between gap-2 text-xs">
@@ -319,7 +556,7 @@ export function OverlayWindowApp({
             <button
               type="button"
               aria-label="Close dictionary lookup"
-              onClick={() => setLookup(null)}
+              onClick={closeLookup}
               className="rounded-full p-1 text-[var(--m3-on-surface-variant)] hover:bg-[var(--m3-surface-high)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -334,7 +571,7 @@ export function OverlayWindowApp({
               sentence: lookup.sentence,
               workUid: workUid ?? undefined,
             }}
-            onClose={() => setLookup(null)}
+            onClose={closeLookup}
           />
         </div>
       )}

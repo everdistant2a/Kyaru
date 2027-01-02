@@ -8,6 +8,7 @@ pub mod env_presets;
 pub mod launcher;
 pub mod ocr;
 pub mod overlay;
+pub mod overlay_input;
 pub mod overlay_platform;
 pub mod pause_guard;
 pub mod profiles;
@@ -34,10 +35,12 @@ pub use ocr::{
     OcrSettings,
 };
 pub use overlay::{
-    align_hook_to_ocr_boxes, detect_overlay_platform, CardLook, GamepadMode, GlyphAlignmentSpan,
-    OverlayConfig, OverlayMode, OverlayPlatformStatus, OverlayStateSnapshot, ShowCardMode,
+    align_hook_to_ocr_boxes, detect_overlay_platform, resolve_input_gate_capabilities, CardLook,
+    GamepadMode, GlyphAlignmentSpan, LookupKey, OverlayConfig, OverlayMode, OverlayPixelRect,
+    OverlayPlatformStatus, OverlayPointerEvent, OverlayStateSnapshot, ShowCardMode,
     UpdateOverlayConfigInput, OVERLAY_WINDOW_TITLE,
 };
+pub use overlay_input::OverlayInputManager;
 pub use overlay_platform::{OverlayPlatformManager, OVERLAY_PAGE_PATH, OVERLAY_WINDOW_LABEL};
 pub use pause_guard::PauseGuard;
 pub use profiles::{
