@@ -1450,6 +1450,18 @@ export function createDesktopServices(): AppServices {
     setPlayLookupPause(paused) {
       return invoke("set_play_lookup_pause_cmd", { paused });
     },
+    getPlayPauseStatus() {
+      return invoke("get_play_pause_status_cmd");
+    },
+    setPlayPauseReason(reason, active) {
+      return invoke("set_play_pause_reason_cmd", { reason, active });
+    },
+    togglePlayPause(reason) {
+      return invoke("toggle_play_pause_cmd", { reason: reason ?? null });
+    },
+    resumePausedGame() {
+      return invoke("resume_paused_game_cmd");
+    },
     setPlayAutoOcrHoverPaused(paused) {
       return invoke<void>("set_play_auto_ocr_hover_paused_cmd", { paused });
     },

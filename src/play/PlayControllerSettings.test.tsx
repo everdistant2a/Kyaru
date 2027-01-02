@@ -236,4 +236,113 @@ describe("PlayControllerSettings", () => {
       expect(persisted.config.radialMenu?.opacity).toBeCloseTo(0.75, 2);
     });
   });
+
+  it("renders the Resume paused game escape hatch when paused or when stale PIDs were recovered, and invokes force-resume", async () => {
+    const services = createMockServices();
+    vi.spyOn(services, "getPlayPauseStatus").mockResolvedValue({
+      paused: true,
+      supported: true,
+      targetPid: 4242,
+      suspendedPids: [4242, 4243],
+      activeReasons: ["manual", "lookup"],
+      notice: null,
+      recoveredPids: [],
+      corkedAudio: true,
+      pausedSinceMs: 1_700_000_000_000,
+    });
+    const resumeSpy = vi.spyOn(services, "resumePausedGame");
+
+    render(<PlayControllerSettings services={services} />);
+
+    const banner = await screen.findByTestId("play-pause-escape-hatch");
+    expect(banner.textContent).toContain("Game paused");
+    expect(banner.textContent).toContain("Manual");
+    expect(banner.textContent).toContain("Lookup");
+    expect(banner.textContent).toContain("Audio corked");
+    expect(banner.textContent).toContain("4242, 4243");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume paused game" }),
+    );
+    await waitFor(() => {
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("play-pause-escape-hatch")).toBeNull();
+    });
+
+    cleanup();
+
+    // Startup crash-recovery case: paused=false but recoveredPids + non-fatal notice present
+    const servicesRecovered = createMockServices();
+    vi.spyOn(servicesRecovered, "getPlayPauseStatus").mockResolvedValue({
+      paused: false,
+      supported: true,
+      targetPid: null,
+      suspendedPids: [],
+      activeReasons: [],
+      notice: "Recovered 2 processes suspended before an unexpected exit.",
+      recoveredPids: [7701, 7702],
+      corkedAudio: false,
+      pausedSinceMs: null,
+    });
+    const resumeRecoveredSpy = vi.spyOn(servicesRecovered, "resumePausedGame");
+
+    render(<PlayControllerSettings services={servicesRecovered} />);
+
+    const recoveredBanner = await screen.findByTestId(
+      "play-pause-escape-hatch",
+    );
+    expect(recoveredBanner.textContent).toContain("7701, 7702");
+    expect(screen.getByTestId("play-pause-notice").textContent).toContain(
+      "Recovered 2 processes",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume paused game" }),
+    );
+    await waitFor(() => {
+      expect(resumeRecoveredSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("persists auto-pause toggle and pause_and_scan / pause_and_read_along shortcuts without duplicating inputs when added to the wheel", async () => {
+    const services = createMockServices();
+    render(<PlayControllerSettings services={services} />);
+
+    const autoPauseCheckbox = await screen.findByLabelText(
+      "Auto-pause game on lookup",
+    );
+    fireEvent.click(autoPauseCheckbox);
+
+    // Pause & Scan and Pause & Read-Along shortcuts are editable even when not yet in the 8-slot wheel
+    const pauseScanInput = screen.getByLabelText("Shortcut for Pause & Scan");
+    const pauseReadInput = screen.getByLabelText(
+      "Shortcut for Pause & Read-Along",
+    );
+    fireEvent.change(pauseScanInput, { target: { value: "Ctrl+Shift+F11" } });
+    fireEvent.change(pauseReadInput, { target: { value: "LB+Y" } });
+
+    // Remove one wheel slot and add Pause & Scan -> shortcut input moves into wheel without duplicating
+    fireEvent.click(screen.getByRole("button", { name: "Remove Auto OCR" }));
+    fireEvent.change(screen.getByLabelText("Add radial menu slot"), {
+      target: { value: "pause_and_scan" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add slot" }));
+
+    expect(
+      screen.getAllByLabelText("Shortcut for Pause & Scan"),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId("pause-shortcut-row-pause_and_scan")).toBeNull();
+
+    await waitFor(async () => {
+      const persisted = await services.getPlayOverlayState();
+      expect(persisted.config.autoPauseOnLookup).toBe(true);
+      expect(persisted.config.radialMenu?.slots).toContain("pause_and_scan");
+      expect(persisted.config.radialMenu?.shortcuts?.pause_and_scan).toBe(
+        "Ctrl+Shift+F11",
+      );
+      expect(persisted.config.radialMenu?.shortcuts?.pause_and_read_along).toBe(
+        "LB+Y",
+      );
+    });
+  });
 });

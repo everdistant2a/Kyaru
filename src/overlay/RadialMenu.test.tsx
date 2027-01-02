@@ -570,4 +570,81 @@ describe("RadialMenu component", () => {
     expect(onChangeAutoAlign).toHaveBeenCalledTimes(1);
     expect(onChangeAutoAlign).toHaveBeenCalledWith(false);
   });
+
+  it("supports pause_game, pause_and_scan, and pause_and_read_along slots, shortcuts, badges, and dispatch", () => {
+    const onSelectAction = vi.fn();
+    const customSlots: RadialSlotId[] = [
+      "pause_game",
+      "pause_and_scan",
+      "pause_and_read_along",
+      "settings",
+    ];
+    const config: RadialMenuConfig = {
+      slots: customSlots,
+      baseColor: "#18181b",
+      accentColor: "#facc15",
+      opacity: 0.9,
+      shortcuts: {
+        pause_and_scan: "LB+Y",
+      },
+    };
+
+    expect(
+      matchRadialShortcut({ key: "P", shiftKey: true }, config, {
+        useDefaults: true,
+      }),
+    ).toBe("pause_game");
+    expect(matchRadialShortcut(["y", "lb"], config)).toBe("pause_and_scan");
+    expect(
+      matchRadialShortcut({ key: "F12", shiftKey: true }, config, {
+        useDefaults: true,
+      }),
+    ).toBe("pause_and_read_along");
+
+    render(
+      <RadialMenu
+        {...makeRadialProps({
+          config,
+          lookupPaused: true,
+          readAlongActive: false,
+          onSelectAction,
+        })}
+      />,
+    );
+
+    const root = screen.getByRole("region", { name: "Kyaru Radial Menu" });
+    expect(
+      root.querySelector('[data-radial-state-badge="pause_game"]')?.textContent,
+    ).toBe("PAUSED");
+    expect(
+      root.querySelector('[data-radial-state-badge="pause_and_scan"]')
+        ?.textContent,
+    ).toBe("PAUSED");
+    expect(
+      root.querySelector('[data-radial-state-badge="pause_and_read_along"]')
+        ?.textContent,
+    ).toBe("PAUSED");
+    expect(
+      root.querySelector('[data-radial-shortcut="pause_and_scan"]')
+        ?.textContent,
+    ).toBe("LB+Y");
+
+    fireEvent.click(
+      root.querySelector('[data-radial-slot="pause_and_scan"]') as HTMLElement,
+    );
+    expect(onSelectAction).toHaveBeenLastCalledWith({
+      slotId: "pause_and_scan",
+      slotIndex: 1,
+    });
+
+    fireEvent.click(
+      root.querySelector(
+        '[data-radial-slot="pause_and_read_along"]',
+      ) as HTMLElement,
+    );
+    expect(onSelectAction).toHaveBeenLastCalledWith({
+      slotId: "pause_and_read_along",
+      slotIndex: 2,
+    });
+  });
 });

@@ -7,7 +7,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { History, PauseCircle, PlayCircle } from "lucide-react";
+import { AlertTriangle, History, PauseCircle, PlayCircle, X } from "lucide-react";
 import type { DictionaryPopupHandle } from "../dictionary/DictionaryPopup";
 import { segmentJapaneseForOverlay } from "../play/hookAlign";
 import {
@@ -727,6 +727,9 @@ export function OverlayWindowApp({
   >(null);
   const [detectedGamepadFamily, setDetectedGamepadFamily] =
     useState<GamepadFamily>("xbox");
+  const [dismissedPauseNotice, setDismissedPauseNotice] = useState<
+    string | null
+  >(null);
 
   const overlayRef = useRef<OverlayStateSnapshot | null>(null);
   overlayRef.current = overlay;
@@ -736,6 +739,9 @@ export function OverlayWindowApp({
   servicesRef.current = services;
   const lookupKeyHeldRef = useRef<boolean>(false);
   lookupKeyHeldRef.current = inputSnap.lookupKeyHeld;
+  const lookupPauseHeldRef = useRef<boolean>(false);
+  const radialPauseHeldRef = useRef<boolean>(false);
+  const showFullScreenLookupRef = useRef<boolean>(false);
 
   const radialMenuRef = useRef<RadialMenuHandle | null>(null);
   const popupRef = useRef<DictionaryPopupHandle | null>(null);
@@ -773,6 +779,7 @@ export function OverlayWindowApp({
   const syncHitRegionsRef = useRef<() => void>(() => {});
   const refreshVocabMarksRef = useRef<() => void>(() => {});
   const syncOcrLayerRef = useRef<() => void>(() => {});
+  const releaseLookupPauseIfHeldRef = useRef<() => void>(() => {});
   const handleOcrHitLookupRef = useRef<
     (hit: OcrHitTestResult, byHover?: boolean) => Promise<void>
   >(async () => {});
@@ -812,6 +819,7 @@ export function OverlayWindowApp({
         hookCardLayerRef.current?.clearMatch();
         popupStackRef.current = [];
         setPopupStack([]);
+        releaseLookupPauseIfHeldRef.current();
       },
       onChange: (snap) => {
         setInputSnap(snap);
@@ -1034,6 +1042,16 @@ export function OverlayWindowApp({
     const controller = controllerRef.current;
     return () => {
       controller?.dispose();
+      if (lookupPauseHeldRef.current) {
+        lookupPauseHeldRef.current = false;
+        void servicesRef.current.setPlayLookupPause(false).catch(() => {});
+      }
+      if (radialPauseHeldRef.current) {
+        radialPauseHeldRef.current = false;
+        void servicesRef.current
+          .setPlayPauseReason("radial_menu", false)
+          .catch(() => {});
+      }
     };
   }, []);
 
@@ -1263,13 +1281,29 @@ export function OverlayWindowApp({
     }
   }, []);
 
+  const releaseLookupPauseIfHeld = useCallback(() => {
+    if (showFullScreenLookupRef.current) return;
+    if (
+      lookupPauseHeldRef.current ||
+      overlayRef.current?.pauseStatus?.activeReasons.includes("lookup")
+    ) {
+      lookupPauseHeldRef.current = false;
+      void servicesRef.current
+        .setPlayLookupPause(false)
+        .then(setOverlay)
+        .catch(() => {});
+    }
+  }, []);
+  releaseLookupPauseIfHeldRef.current = releaseLookupPauseIfHeld;
+
   const clearPopupSideEffects = useCallback(() => {
     lookupSeqRef.current += 1;
     ocrLayerRef.current?.clearMatch();
     ocrLayerRef.current?.setPopupOpen(false);
     hookCardLayerRef.current?.clearMatch();
     controllerRef.current?.setPopupState(false, false);
-  }, []);
+    releaseLookupPauseIfHeld();
+  }, [releaseLookupPauseIfHeld]);
 
   const handleCloseAllPopups = useCallback(() => {
     popupStackRef.current = [];
@@ -1361,6 +1395,7 @@ export function OverlayWindowApp({
       setPopupStack(next);
       controllerRef.current?.setPopupState(true, byHover);
       if (overlayRef.current?.config.autoPauseOnLookup) {
+        lookupPauseHeldRef.current = true;
         try {
           const updated = await services.setPlayLookupPause(true);
           setOverlay(updated);
@@ -1560,11 +1595,35 @@ export function OverlayWindowApp({
           break;
         case "pause_game": {
           setRadialMenuOpen(false);
-          const nextPaused = !overlayRef.current?.lookupPaused;
           void servicesRef.current
-            .setPlayLookupPause(nextPaused)
+            .togglePlayPause("manual")
             .then(setOverlay)
             .catch(() => {});
+          break;
+        }
+        case "pause_and_scan": {
+          setRadialMenuOpen(false);
+          void (async () => {
+            try {
+              const updated = await servicesRef.current.setPlayPauseReason(
+                "manual",
+                true,
+              );
+              setOverlay(updated);
+            } catch {
+              // Non-fatal: still run OCR scan even if process pause is refused/unsupported
+            }
+            await triggerOcrScan();
+          })();
+          break;
+        }
+        case "pause_and_read_along": {
+          setRadialMenuOpen(false);
+          void servicesRef.current
+            .setPlayPauseReason("manual", true)
+            .then(setOverlay)
+            .catch(() => {});
+          enterReadAlong();
           break;
         }
         case "show_kyaru":
@@ -1593,6 +1652,25 @@ export function OverlayWindowApp({
 
   const executeRadialActionRef = useRef(executeRadialAction);
   executeRadialActionRef.current = executeRadialAction;
+
+  // Hold "radial_menu" pause reason while Radial Menu is open (when auto-pause applies).
+  useEffect(() => {
+    if (!radialMenuOpen) return;
+    if (!overlayRef.current?.config.autoPauseOnLookup) return;
+    radialPauseHeldRef.current = true;
+    void servicesRef.current
+      .setPlayPauseReason("radial_menu", true)
+      .then(setOverlay)
+      .catch(() => {});
+    return () => {
+      if (!radialPauseHeldRef.current) return;
+      radialPauseHeldRef.current = false;
+      void servicesRef.current
+        .setPlayPauseReason("radial_menu", false)
+        .then(setOverlay)
+        .catch(() => {});
+    };
+  }, [radialMenuOpen]);
 
   const toggleRadialMenu = useCallback(() => {
     if (!overlayRef.current?.visible) return;
@@ -1643,19 +1721,7 @@ export function OverlayWindowApp({
         return;
       }
 
-      if (
-        event.shiftKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "m"
-      ) {
-        event.preventDefault();
-        void services.minePlayLine({}).catch(() => {});
-        return;
-      }
-
-      // Check custom shared radial keyboard shortcuts when radial menu is closed
+      // Check shared radial keyboard shortcuts (custom overrides + defaults) when radial menu is closed
       if (!radialMenuOpenRef.current && overlayRef.current?.visible) {
         const currentRadial = normalizeRadialMenuConfig(
           overlayRef.current.config.radialMenu ?? DEFAULT_RADIAL_MENU_CONFIG,
@@ -1670,6 +1736,7 @@ export function OverlayWindowApp({
             metaKey: event.metaKey,
           },
           currentRadial,
+          { useDefaults: true },
         );
         if (matchedSlot) {
           event.preventDefault();
@@ -2123,8 +2190,10 @@ export function OverlayWindowApp({
   }, [services]);
 
   const handleResumePause = useCallback(async () => {
+    lookupPauseHeldRef.current = false;
+    radialPauseHeldRef.current = false;
     try {
-      const next = await services.setPlayLookupPause(false);
+      const next = await services.resumePausedGame();
       setOverlay(next);
     } catch {
       // Ignore
@@ -2231,7 +2300,48 @@ export function OverlayWindowApp({
   const readAlongActive = Boolean(readAlongNav && readAlongState);
   const showFullScreenLookup =
     isVisible && readAlongActive && gameModeStyle === "fullscreen";
+  showFullScreenLookupRef.current = showFullScreenLookup;
   const showPopupLookup = isVisible && hasOpenPopups && !showFullScreenLookup;
+  const pauseStatus = overlay?.pauseStatus;
+  const isGamePaused = Boolean(overlay?.lookupPaused || pauseStatus?.paused);
+  const activePauseReasons = pauseStatus?.activeReasons ?? [];
+  const rawPauseNotice = pauseStatus?.notice?.trim() || null;
+  const visiblePauseNotice =
+    rawPauseNotice && rawPauseNotice !== dismissedPauseNotice
+      ? rawPauseNotice
+      : null;
+
+  useEffect(() => {
+    if (!rawPauseNotice) {
+      setDismissedPauseNotice(null);
+    } else if (
+      dismissedPauseNotice !== null &&
+      dismissedPauseNotice !== rawPauseNotice
+    ) {
+      setDismissedPauseNotice(null);
+    }
+  }, [rawPauseNotice, dismissedPauseNotice]);
+
+  useEffect(() => {
+    if (!showFullScreenLookup) return;
+    if (!overlayRef.current?.config.autoPauseOnLookup) return;
+    lookupPauseHeldRef.current = true;
+    void servicesRef.current
+      .setPlayLookupPause(true)
+      .then(setOverlay)
+      .catch(() => {});
+    return () => {
+      if (popupStackRef.current.length > 0) return;
+      if (lookupPauseHeldRef.current) {
+        lookupPauseHeldRef.current = false;
+        void servicesRef.current
+          .setPlayLookupPause(false)
+          .then(setOverlay)
+          .catch(() => {});
+      }
+    };
+  }, [showFullScreenLookup]);
+
   const hintVisible =
     isVisible && overlay && !radialMenuOpen && !readAlongActive && !recentTextOpen
       ? shouldShowHintBar(
@@ -2278,6 +2388,7 @@ export function OverlayWindowApp({
     readAlongActive,
     readAlongCheatSheetOpen,
     recentTextOpen,
+    visiblePauseNotice,
     inputSnap.lookupKeyHeld,
     inputSnap.cardOutsideGameBounds,
     syncHitRegions,
@@ -2394,21 +2505,49 @@ export function OverlayWindowApp({
           />
         )}
 
-      {isVisible && overlay?.lookupPaused && (
-        <div className="pointer-events-auto absolute right-4 top-4 z-30 flex items-center gap-2">
-          <button
-            type="button"
-            data-overlay-hit="pause-pill"
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleResumePause();
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg cursor-pointer"
-          >
-            <PauseCircle className="h-3.5 w-3.5" />
-            <span>Paused · Resume</span>
-            <PlayCircle className="h-3.5 w-3.5" />
-          </button>
+      {isVisible && (isGamePaused || visiblePauseNotice) && (
+        <div className="pointer-events-none absolute right-4 top-4 z-30 flex flex-col items-end gap-2">
+          {isGamePaused && (
+            <button
+              type="button"
+              data-overlay-hit="pause-pill"
+              data-pause-reasons={activePauseReasons.join(",")}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleResumePause();
+              }}
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-3 py-1.5 text-xs font-semibold text-neutral-950 shadow-lg cursor-pointer"
+            >
+              <PauseCircle className="h-3.5 w-3.5" />
+              <span>Paused · Resume</span>
+              <PlayCircle className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {visiblePauseNotice && (
+            <div
+              role="status"
+              data-testid="overlay-pause-notice"
+              data-overlay-hit="pause-pill"
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex max-w-sm items-start gap-2 rounded-xl border border-amber-400/50 bg-neutral-950/92 px-3 py-2 text-xs text-amber-100 shadow-lg backdrop-blur-md"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="min-w-0 flex-1 leading-snug">
+                {visiblePauseNotice}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss pause notice"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDismissedPauseNotice(visiblePauseNotice);
+                }}
+                className="rounded p-0.5 text-amber-200/80 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -2599,7 +2738,7 @@ export function OverlayWindowApp({
           deadzone={overlay?.config.gamepad?.deadzone}
           initialView={radialInitialView}
           autoOcrEnabled={autoOcrEnabled}
-          lookupPaused={Boolean(overlay?.lookupPaused)}
+          lookupPaused={isGamePaused}
           readAlongActive={readAlongActive}
           openTextHookerInline
           onSelectAction={({ slotId }) => executeRadialAction(slotId)}

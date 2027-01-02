@@ -176,6 +176,7 @@ export function OcrCropModal({
   const [capturing, setCapturing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pauseNotice, setPauseNotice] = useState<string | null>(null);
   const [drag, setDrag] = useState<DragOperation | null>(null);
   const [dragPreviewRect, setDragPreviewRect] = useState<NormalizedRect | null>(
     null,
@@ -190,6 +191,27 @@ export function OcrCropModal({
       mountedRef.current = false;
     };
   }, []);
+
+  // Hold the "crop_editor" pause reason while the OCR Crop Editor is open, releasing on close/unmount.
+  useEffect(() => {
+    if (!open) {
+      setPauseNotice(null);
+      return;
+    }
+    let active = true;
+    void services
+      .setPlayPauseReason("crop_editor", true)
+      .then((snap) => {
+        if (!active || !mountedRef.current) return;
+        const notice = snap.pauseStatus?.notice?.trim() || null;
+        setPauseNotice(notice);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      void services.setPlayPauseReason("crop_editor", false).catch(() => {});
+    };
+  }, [open, services]);
 
   const captureFrame = useCallback(
     async (binarizeValue: boolean) => {
@@ -533,6 +555,15 @@ export function OcrCropModal({
 
         {/* Interactive Canvas Body */}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {pauseNotice && (
+            <div
+              role="status"
+              data-testid="ocr-crop-pause-notice"
+              className="mb-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
+            >
+              {pauseNotice}
+            </div>
+          )}
           {error && (
             <div
               role="alert"

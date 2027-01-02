@@ -12,6 +12,7 @@ import type {
   CardLook,
   OverlayConfig,
   OverlayStateSnapshot,
+  PauseStatusSnapshot,
   UpdateOverlayConfigInput,
 } from "../services/types";
 import { PlayControllerSettings } from "./PlayControllerSettings";
@@ -19,6 +20,7 @@ import { PlayControllerSettings } from "./PlayControllerSettings";
 export interface OverlayAppearanceSettingsProps {
   services: AppServices;
   config?: Partial<OverlayConfig> | null;
+  pauseStatus?: PauseStatusSnapshot | null;
   disabled?: boolean;
   onOverlayUpdated?: (snapshot: OverlayStateSnapshot) => void;
   onGroupTextRegionsChange?: (groupTextRegions: boolean) => void;
@@ -130,6 +132,7 @@ function roundTwoDecimals(value: number): number {
 export function OverlayAppearanceSettings({
   services,
   config,
+  pauseStatus,
   disabled = false,
   onOverlayUpdated,
   onGroupTextRegionsChange,
@@ -645,6 +648,7 @@ export function OverlayAppearanceSettings({
       <PlayControllerSettings
         services={services}
         config={config}
+        pauseStatus={pauseStatus}
         disabled={disabled}
         onOverlayUpdated={onOverlayUpdated}
       />

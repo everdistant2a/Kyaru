@@ -291,6 +291,20 @@ function renderSlotIcon(
       ) : (
         <Pause className={className} />
       );
+    case "pause_and_scan":
+      return (
+        <span className="inline-flex items-center gap-0.5">
+          <Pause className="h-3.5 w-3.5" />
+          <ScanText className="h-3.5 w-3.5" />
+        </span>
+      );
+    case "pause_and_read_along":
+      return (
+        <span className="inline-flex items-center gap-0.5">
+          <Pause className="h-3.5 w-3.5" />
+          <BookOpen className="h-3.5 w-3.5" />
+        </span>
+      );
     case "show_kyaru":
       return <AppWindow className={className} />;
     case "settings":
@@ -935,7 +949,13 @@ export const RadialMenu = forwardRef<RadialMenuHandle, RadialMenuProps>(
 
     const getSlotStateBadge = (slotId: RadialSlotId): string | null => {
       if (slotId === "auto_ocr") return autoOcrEnabled ? "ON" : "OFF";
-      if (slotId === "pause_game") return lookupPaused ? "PAUSED" : null;
+      if (slotId === "pause_game" || slotId === "pause_and_scan") {
+        return lookupPaused ? "PAUSED" : null;
+      }
+      if (slotId === "pause_and_read_along") {
+        if (readAlongActive) return "ACTIVE";
+        return lookupPaused ? "PAUSED" : null;
+      }
       if (slotId === "read_along") return readAlongActive ? "ACTIVE" : null;
       return null;
     };

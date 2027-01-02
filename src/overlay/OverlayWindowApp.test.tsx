@@ -1860,4 +1860,221 @@ describe("OverlayWindowApp", () => {
       expect(screen.getByRole("menuitem", { name: /Scan OCR/i })).toBeTruthy();
     });
   });
+
+  it("handles pause_game, pause_and_scan, and pause_and_read_along shortcuts and radial actions", async () => {
+    const services = createMockServices();
+    const togglePauseSpy = vi.spyOn(services, "togglePlayPause");
+    const setReasonSpy = vi.spyOn(services, "setPlayPauseReason");
+    const resumeSpy = vi.spyOn(services, "resumePausedGame");
+    const scanSpy = vi.spyOn(services, "scanPlayOcr").mockResolvedValue({
+      engine: "paddle_ocr",
+      lines: [],
+      blocks: [],
+      emittedLine: null,
+      cached: false,
+      elapsedMs: 12,
+    });
+    vi.spyOn(services, "listPlayCaptureSources").mockResolvedValue([
+      {
+        id: "window-1",
+        kind: "window",
+        title: "Steins;Gate",
+        appName: "steins_gate.exe",
+        pid: 4242,
+        bounds: { x: 0, y: 0, width: 1280, height: 720 },
+        onScreen: true,
+        backend: "hyprland",
+      },
+    ]);
+
+    await services.togglePlayOverlay(true);
+    await services.alignPlayOverlayOcr([
+      {
+        text: "未来ガジェット研究所",
+        x: 100,
+        y: 520,
+        width: 360,
+        height: 36,
+        confidence: 0.99,
+      },
+    ]);
+
+    render(<OverlayWindowApp services={services} />);
+    await waitFor(async () => {
+      const main = await screen.findByLabelText("Play Overlay Window");
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+    });
+
+    // Shift+P triggers pause_game -> toggles manual pause and renders Paused · Resume pill
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    await waitFor(() => {
+      expect(togglePauseSpy).toHaveBeenCalledWith("manual");
+      expect(screen.getByRole("button", { name: /Paused · Resume/i })).toBeTruthy();
+    });
+
+    // Clicking the Paused · Resume pill invokes resumePausedGame()
+    fireEvent.click(screen.getByRole("button", { name: /Paused · Resume/i }));
+    await waitFor(() => {
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole("button", { name: /Paused · Resume/i }),
+      ).toBeNull();
+    });
+
+    // Shift+F11 triggers pause_and_scan -> acquires manual pause and runs OCR scan
+    fireEvent.keyDown(window, { key: "F11", shiftKey: true });
+    await waitFor(() => {
+      expect(setReasonSpy).toHaveBeenCalledWith("manual", true);
+      expect(scanSpy).toHaveBeenCalledWith("window-1", true);
+    });
+
+    // Shift+F12 triggers pause_and_read_along -> acquires manual pause and opens Read-Along Bar
+    fireEvent.keyDown(window, { key: "F12", shiftKey: true });
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Read-Along Bar" })).toBeTruthy();
+    });
+  });
+
+  it("holds and releases multi-reason pause states (radial_menu + lookup + manual) and surfaces non-fatal pause notices", async () => {
+    const services = createMockServices();
+    let overlayListener: ((snap: OverlayStateSnapshot) => void) | null = null;
+    services.subscribePlayOverlay = vi.fn((cb) => {
+      overlayListener = cb;
+      return () => {
+        if (overlayListener === cb) overlayListener = null;
+      };
+    });
+
+    await services.togglePlayOverlay(true);
+    await services.updatePlayOverlayConfig({
+      autoPauseOnLookup: true,
+      mode: "floating_card",
+      showCard: "always",
+      clickThrough: true,
+    });
+    const base = await services.getPlayOverlayState();
+    const hookStateBase: OverlayStateSnapshot = {
+      ...base,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-multi",
+      currentText: "今日はいい天気だね",
+    };
+    const origSetReason = services.setPlayPauseReason.bind(services);
+    const origTogglePause = services.togglePlayPause.bind(services);
+    const origLookupPause = services.setPlayLookupPause.bind(services);
+    const withHookFields = (snap: OverlayStateSnapshot): OverlayStateSnapshot => ({
+      ...snap,
+      visible: true,
+      textSourceMode: "hook",
+      currentLineId: "line-multi",
+      currentText: "今日はいい天気だね",
+    });
+
+    vi.spyOn(services, "getPlayOverlayState").mockResolvedValue(hookStateBase);
+    const setReasonSpy = vi
+      .spyOn(services, "setPlayPauseReason")
+      .mockImplementation(async (reason, active) =>
+        withHookFields(await origSetReason(reason, active)),
+      );
+    vi.spyOn(services, "togglePlayPause").mockImplementation(async (reason) =>
+      withHookFields(await origTogglePause(reason)),
+    );
+    const lookupPauseSpy = vi
+      .spyOn(services, "setPlayLookupPause")
+      .mockImplementation(async (paused) =>
+        withHookFields(await origLookupPause(paused)),
+      );
+    vi.spyOn(services, "lookupDictionaryTerms").mockResolvedValue({
+      query: "今日はいい天気だね",
+      matchedLength: 2,
+      entries: [],
+    });
+
+    render(<OverlayWindowApp services={services} />);
+    const main = await screen.findByLabelText("Play Overlay Window");
+    await waitFor(() => {
+      expect(main.getAttribute("data-overlay-visible")).toBe("true");
+      expect(main.querySelector(".hook-card-row")).toBeTruthy();
+    });
+
+    // Opening RadialMenu with autoPauseOnLookup acquires "radial_menu", closing releases it
+    fireEvent.keyDown(window, { key: "F9", shiftKey: true });
+    await screen.findByRole("region", { name: /Kyaru Radial Menu/i });
+    await waitFor(() => {
+      expect(setReasonSpy).toHaveBeenCalledWith("radial_menu", true);
+    });
+
+    fireEvent.keyDown(window, { key: "F9", shiftKey: true });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: /Kyaru Radial Menu/i }),
+      ).toBeNull();
+      expect(setReasonSpy).toHaveBeenCalledWith("radial_menu", false);
+    });
+
+    // Acquire manual pause, then open dictionary lookup -> closing lookup releases "lookup" while keeping "manual" paused
+    fireEvent.keyDown(window, { key: "P", shiftKey: true });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: /Paused · Resume/i })
+          .getAttribute("data-pause-reasons"),
+      ).toBe("manual");
+    });
+
+    const row = main.querySelector(".hook-card-row") as HTMLElement;
+    fireEvent.keyDown(window, { key: "Shift" });
+    fireEvent.click(row);
+    await waitFor(() => {
+      expect(lookupPauseSpy).toHaveBeenCalledWith(true);
+      expect(
+        screen.getByRole("region", { name: /Overlay Dictionary Lookup/i }),
+      ).toBeTruthy();
+    });
+
+    // Dismiss popup by clicking outside -> releases lookup hold while manual hold remains active
+    fireEvent.click(main);
+    await waitFor(() => {
+      expect(lookupPauseSpy).toHaveBeenCalledWith(false);
+      expect(
+        screen.queryByRole("region", { name: /Overlay Dictionary Lookup/i }),
+      ).toBeNull();
+    });
+    expect(
+      screen
+        .getByRole("button", { name: /Paused · Resume/i })
+        .getAttribute("data-pause-reasons"),
+    ).toBe("manual");
+
+    // Emit a non-fatal backend notice (e.g. anti-cheat refusal) and verify it renders and dismisses cleanly
+    const current = await services.getPlayOverlayState();
+    act(() => {
+      overlayListener?.({
+        ...current,
+        visible: true,
+        lookupPaused: false,
+        pauseStatus: {
+          paused: false,
+          supported: true,
+          targetPid: 4242,
+          suspendedPids: [],
+          activeReasons: [],
+          notice: "Cannot pause protected anti-cheat process (EasyAntiCheat).",
+          recoveredPids: [],
+          corkedAudio: false,
+          pausedSinceMs: null,
+        },
+      });
+    });
+
+    const notice = await screen.findByTestId("overlay-pause-notice");
+    expect(notice.textContent).toContain("EasyAntiCheat");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss pause notice" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("overlay-pause-notice")).toBeNull();
+    });
+  });
 });

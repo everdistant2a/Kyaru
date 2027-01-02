@@ -36,6 +36,7 @@ use super::capture_bridge::{
     CaptureSource, CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview,
     LocalTextObserverStatus, NormalizedRect,
 };
+use super::game_pause::{PauseManager, PauseReason, PauseStatusSnapshot};
 use super::gamepad::{GamepadManager, PlayGamepadEvent, PlayGamepadStatus};
 use super::ocr::{
     attach_surfaces_to_blocks, attach_surfaces_to_lines, filter_furigana_lines,
@@ -52,7 +53,6 @@ use super::overlay::{
 };
 use super::overlay_input::OverlayInputManager;
 use super::overlay_platform::OverlayPlatformManager;
-use super::pause_guard::PauseGuard;
 use super::profiles::{
     apply_profile_update, load_profiles, save_profiles, GameLaunchProfile, HookEngineKind,
     HookSignature, PlayShelfGame, SaveGameProfileInput,
@@ -251,13 +251,13 @@ struct ActiveRuntime {
     gamescope_lease_until_ms: Option<i64>,
     line_ring: LineSnapshotRing,
     audio_ring: PcmAudioRing,
-    pause_guard: PauseGuard,
+    pause_manager: PauseManager,
     helper_stdin_tx: Option<mpsc::UnboundedSender<String>>,
     child: Option<Child>,
 }
 
-impl Default for ActiveRuntime {
-    fn default() -> Self {
+impl ActiveRuntime {
+    fn new(pause_manager: PauseManager) -> Self {
         Self {
             generation: 0,
             phase: PlaySessionPhase::Idle,
@@ -299,14 +299,29 @@ impl Default for ActiveRuntime {
             gamescope_lease_until_ms: None,
             line_ring: LineSnapshotRing::default(),
             audio_ring: PcmAudioRing::default(),
-            pause_guard: PauseGuard::new(),
+            pause_manager,
             helper_stdin_tx: None,
             child: None,
         }
     }
-}
 
-impl ActiveRuntime {
+    fn sync_pause_spans_to_audio_ring(&mut self) {
+        let spans = self.pause_manager.pause_spans();
+        self.audio_ring.set_pause_spans(spans);
+    }
+
+    fn release_all_active_pause_reasons(&mut self) {
+        for reason in [
+            PauseReason::Lookup,
+            PauseReason::RadialMenu,
+            PauseReason::CropEditor,
+            PauseReason::Manual,
+        ] {
+            self.pause_manager.release(reason);
+        }
+        self.sync_pause_spans_to_audio_ring();
+    }
+
     fn text_source_mode(&self) -> TextSourceMode {
         match self.engine {
             Some(HookEngineKind::Luna | HookEngineKind::Agent) => TextSourceMode::Hook,
@@ -357,13 +372,15 @@ impl ActiveRuntime {
         } else {
             (None, raw_text.to_string())
         };
+        let pause_status = self.pause_manager.status_snapshot();
         OverlayStateSnapshot {
             visible: self.overlay_visible,
             config: self.overlay_config.clone(),
             current_line_id: latest.map(|l| l.line_id.clone()),
             current_text,
             aligned_spans: self.aligned_spans.clone(),
-            lookup_paused: self.pause_guard.is_paused(),
+            lookup_paused: pause_status.paused,
+            pause_status,
             gamescope_lease_until_ms: self.gamescope_lease_until_ms,
             platform: self.overlay_platform_status.clone(),
             ocr_lines: self.ocr_lines.clone(),
@@ -635,12 +652,14 @@ impl PlayController {
             load_json_or_default(&app_data_dir.join("play").join("overlay_config.json"));
         initial_overlay_config.apply_patch(UpdateOverlayConfigInput::default());
         let initial_gamepad_config = initial_overlay_config.gamepad.clone();
+        let mut pause_manager = PauseManager::new(app_data_dir.clone());
+        let _ = pause_manager.recover_stale_journal();
         let initial_runtime = ActiveRuntime {
             overlay_config: initial_overlay_config,
             ocr_engine: Some(ocr_settings.active_engine),
             ocr_other_text: texthooker_settings.defaults.ocr_other_text,
             auto_ocr_other_text: texthooker_settings.defaults.auto_ocr_other_text,
-            ..ActiveRuntime::default()
+            ..ActiveRuntime::new(pause_manager)
         };
         let ocr_ctx = Arc::new(OcrContext::new(
             app_data_dir.clone(),
@@ -3828,8 +3847,14 @@ impl PlayController {
                 screenshot_data_url,
                 audio_wav_base64: None,
             });
-            rt.line_ring
-                .attach_audio_from_ring(&line_id, &rt.audio_ring, 400, 1200);
+            let live_pause_spans = rt.pause_manager.pause_spans();
+            rt.line_ring.attach_audio_from_ring_with_pauses(
+                &line_id,
+                &rt.audio_ring,
+                400,
+                1200,
+                &live_pause_spans,
+            );
             // Clear stale glyph alignment spans until the next OCR alignment pass.
             rt.aligned_spans.clear();
         }
@@ -3961,8 +3986,11 @@ impl PlayController {
             if !rt.overlay_platform_status.shift_gate_supported {
                 rt.overlay_config.hover_lookup = true;
             }
-            if !rt.overlay_config.auto_pause_on_lookup && rt.pause_guard.is_paused() {
-                let _ = rt.pause_guard.resume_all();
+            if !rt.overlay_config.auto_pause_on_lookup
+                && rt.pause_manager.has_reason(PauseReason::Lookup)
+            {
+                rt.pause_manager.release(PauseReason::Lookup);
+                rt.sync_pause_spans_to_audio_ring();
             }
             if should_skip_auto_align(rt.engine, rt.overlay_config.show_card) {
                 rt.aligned_spans.clear();
@@ -4073,7 +4101,7 @@ impl PlayController {
                 }
             } else {
                 rt.gamescope_lease_until_ms = None;
-                let _ = rt.pause_guard.resume_all();
+                rt.release_all_active_pause_reasons();
             }
             rt.capture_source_id.clone()
         };
@@ -4384,8 +4412,14 @@ impl PlayController {
                 ));
             };
             if include_audio {
-                rt.line_ring
-                    .attach_audio_from_ring(&target_id, &rt.audio_ring, 400, 1200);
+                let live_pause_spans = rt.pause_manager.pause_spans();
+                rt.line_ring.attach_audio_from_ring_with_pauses(
+                    &target_id,
+                    &rt.audio_ring,
+                    400,
+                    1200,
+                    &live_pause_spans,
+                );
             }
             let entry = rt.line_ring.get(&target_id).cloned().ok_or_else(|| {
                 DbError::NotFound("No dialogue line available in snapshot ring to mine".into())
@@ -4487,20 +4521,117 @@ impl PlayController {
         })
     }
 
-    /// Pauses or resumes the hooked game process during dictionary lookup when
-    /// `auto_pause_on_lookup` is enabled. Always resumes when `paused == false`.
+    fn resolve_pause_target_pid(&self) -> Option<u32> {
+        let (rt_pid, existing_pause_pid, capture_source_id) = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                rt.pid.filter(|&p| p > 0),
+                rt.pause_manager.target_pid().filter(|&p| p > 0),
+                rt.capture_source_id.clone(),
+            )
+        };
+        if let Some(pid) = rt_pid {
+            return Some(pid);
+        }
+        if let Some(sid) = capture_source_id {
+            if let Ok(sources) = self.inner.capture.enumerate() {
+                if let Some(pid) = sources
+                    .into_iter()
+                    .find(|s| s.id == sid)
+                    .and_then(|s| s.pid)
+                    .filter(|&p| p > 0)
+                {
+                    return Some(pid);
+                }
+            }
+        }
+        existing_pause_pid
+    }
+
+    /// Returns the current crash-safe game pause status snapshot (active reasons,
+    /// suspended PIDs, startup crash-recovery PIDs, and any non-fatal notice).
+    pub fn get_pause_status(&self) -> PauseStatusSnapshot {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pause_manager
+            .status_snapshot()
+    }
+
+    /// Pauses or resumes the `Lookup` hold reason during dictionary lookup when
+    /// `auto_pause_on_lookup` is enabled. Always releases `Lookup` when `paused == false`
+    /// while preserving any other active hold reasons (`Manual`, `RadialMenu`, `CropEditor`).
     pub fn set_lookup_pause(&self, paused: bool) -> Result<OverlayStateSnapshot, DbError> {
+        let target_pid = if paused {
+            self.resolve_pause_target_pid()
+        } else {
+            None
+        };
         let snap = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
             if !paused {
-                let _ = rt.pause_guard.resume_all();
-            } else if rt.overlay_config.auto_pause_on_lookup {
-                if let Some(pid) = rt.pid {
-                    rt.pause_guard
-                        .pause_pid(pid)
-                        .map_err(DbError::Validation)?;
-                }
+                rt.pause_manager.release(PauseReason::Lookup);
+                rt.sync_pause_spans_to_audio_ring();
+            } else if rt.overlay_config.auto_pause_on_lookup && target_pid.is_some() {
+                rt.pause_manager.acquire(PauseReason::Lookup, target_pid);
+                rt.sync_pause_spans_to_audio_ring();
             }
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        Ok(snap)
+    }
+
+    /// Acquires or releases a specific [`PauseReason`] hold on the active game process.
+    pub fn set_pause_reason(
+        &self,
+        reason: PauseReason,
+        active: bool,
+    ) -> Result<OverlayStateSnapshot, DbError> {
+        let target_pid = if active {
+            self.resolve_pause_target_pid()
+        } else {
+            None
+        };
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.pause_manager.set_reason(reason, active, target_pid);
+            rt.sync_pause_spans_to_audio_ring();
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        Ok(snap)
+    }
+
+    /// Toggles a specific [`PauseReason`] hold on or off for the active game process.
+    pub fn toggle_pause(&self, reason: PauseReason) -> Result<OverlayStateSnapshot, DbError> {
+        let will_activate = {
+            let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            !rt.pause_manager.has_reason(reason)
+        };
+        let target_pid = if will_activate {
+            self.resolve_pause_target_pid()
+        } else {
+            None
+        };
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.pause_manager.toggle_reason(reason, target_pid);
+            rt.sync_pause_spans_to_audio_ring();
+            rt.overlay_snapshot()
+        };
+        let _ = self.inner.overlay_tx.send(snap.clone());
+        Ok(snap)
+    }
+
+    /// Manual escape hatch: clears every active pause reason, resumes all suspended
+    /// or recovered game processes, uncorks audio, and clears pause notices.
+    pub fn resume_paused_game(&self) -> Result<OverlayStateSnapshot, DbError> {
+        let snap = {
+            let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.pause_manager.force_resume_all();
+            rt.sync_pause_spans_to_audio_ring();
             rt.overlay_snapshot()
         };
         let _ = self.inner.overlay_tx.send(snap.clone());
@@ -4510,7 +4641,7 @@ impl PlayController {
     pub async fn stop_hook_session(&self) -> Result<PlaySessionSnapshot, DbError> {
         let (child_to_kill, stdin_tx, pid) = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = rt.pause_guard.resume_all();
+            rt.release_all_active_pause_reasons();
             let tx = rt.helper_stdin_tx.take();
             let pid = rt.pid.take();
             let child = rt.child.take();
@@ -6196,5 +6327,211 @@ mod tests {
         assert!(muted.screenshot_data_url.is_none());
 
         ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mine_play_line_excises_paused_audio_spans_from_exported_wav() {
+        use super::super::audio_ring::PauseSpan;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(
+            dir.path().to_path_buf(),
+            Vec::new(),
+            db.clone(),
+            telemetry,
+        );
+
+        let line_ts = 50_000i64;
+        // Audio covers 49_500..51_500ms (2s at 48kHz stereo); mining window is 49_600..51_200ms (1600ms).
+        let samples = vec![900i16; 48_000 * 2 * 2];
+        ctrl.push_audio_pcm(&samples, 51_500);
+
+        let line = ctrl
+            .emit_finalized_line(
+                None,
+                "t-main".into(),
+                "一時停止中の音声を切り抜く。".into(),
+                "kyaru:hook",
+                line_ts,
+            )
+            .await;
+
+        // Before pause span: full 1600ms window was attached.
+        let unpaused_mined = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(line.line_id.clone()),
+                expression: None,
+                reading: None,
+                anki_note_id: None,
+                include_audio: Some(true),
+                include_screenshot: Some(false),
+            })
+            .await
+            .unwrap();
+        assert_eq!(unpaused_mined.audio_duration_ms, 1600);
+
+        // Record a 600ms pause span inside the sentence audio window [50_000, 50_600].
+        {
+            let mut rt = ctrl.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.audio_ring.record_pause_span(PauseSpan::new(50_000, 50_600));
+        }
+
+        let excised = ctrl
+            .mine_play_line(MinePlayLineInput {
+                line_id: Some(line.line_id.clone()),
+                expression: None,
+                reading: None,
+                anki_note_id: None,
+                include_audio: Some(true),
+                include_screenshot: Some(false),
+            })
+            .await
+            .unwrap();
+        assert!(excised.has_audio);
+        assert_eq!(excised.audio_duration_ms, 1000);
+        let wav_bytes = base64::engine::general_purpose::STANDARD
+            .decode(excised.audio_wav_base64.expect("excised wav base64"))
+            .expect("valid base64 wav");
+        assert_eq!(&wav_bytes[0..4], b"RIFF");
+        assert_eq!(&wav_bytes[8..12], b"WAVE");
+        // 1.0s * 48_000 frames/s * 2 channels * 2 bytes/sample = 192_000 PCM bytes + 44 header bytes.
+        assert_eq!(wav_bytes.len(), 44 + 48_000 * 2 * 2);
+
+        ctrl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_pause_reason_without_attached_pid_returns_non_fatal_notice() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+        let ctrl = PlayController::new(dir.path().to_path_buf(), Vec::new(), db, telemetry);
+
+        let snap = ctrl.set_pause_reason(PauseReason::Manual, true).unwrap();
+        assert!(!snap.lookup_paused);
+        assert!(!snap.pause_status.paused);
+        assert!(snap.pause_status.notice.is_some());
+
+        let resumed = ctrl.resume_paused_game().unwrap();
+        assert!(!resumed.lookup_paused);
+        assert!(resumed.pause_status.notice.is_none());
+
+        ctrl.shutdown().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn play_controller_multi_reason_pause_and_startup_journal_recovery() {
+        use super::super::game_pause::{
+            journal_path, write_journal, PauseBackend, PauseJournal, SuspendedTarget,
+            SystemPauseBackend,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = DbHandle::open(dir.path().join("kyaru.db")).expect("open db");
+        let telemetry = TelemetryRuntime::new(db.clone());
+
+        // Spawn a harmless child process to serve as a real target PID.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let child_pid = child.id();
+        let child_start = SystemPauseBackend
+            .process_start_time(child_pid)
+            .expect("sleep start time");
+
+        // 1. Verify startup crash-recovery journal resumes a stopped process and records recovered_pids.
+        let _ = SystemPauseBackend.suspend_targets(&[SuspendedTarget {
+            pid: child_pid,
+            start_time: child_start,
+            name: Some("sleep".into()),
+        }]);
+        let jpath = journal_path(dir.path());
+        write_journal(
+            &jpath,
+            &PauseJournal {
+                version: 1,
+                owner_pid: 999_999,
+                target_pid: Some(child_pid),
+                targets: vec![SuspendedTarget {
+                    pid: child_pid,
+                    start_time: child_start,
+                    name: Some("sleep".into()),
+                }],
+                corked_audio: Vec::new(),
+                updated_at_ms: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .expect("write stale journal");
+
+        let ctrl = PlayController::new(dir.path().to_path_buf(), Vec::new(), db, telemetry);
+        let initial_status = ctrl.get_pause_status();
+        assert_eq!(initial_status.recovered_pids, vec![child_pid]);
+        assert!(initial_status.notice.is_some());
+
+        // Force-resume escape hatch clears startup recovery banner/pids.
+        let cleared = ctrl.resume_paused_game().unwrap();
+        assert!(cleared.pause_status.recovered_pids.is_empty());
+        assert!(cleared.pause_status.notice.is_none());
+
+        // 2. Multi-reason hold refcounting: Lookup + RadialMenu + Manual.
+        {
+            let mut rt = ctrl.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.pid = Some(child_pid);
+            rt.overlay_config.auto_pause_on_lookup = true;
+        }
+        let s1 = ctrl.set_lookup_pause(true).unwrap();
+        assert!(s1.lookup_paused);
+        assert!(s1.pause_status.paused);
+        assert_eq!(s1.pause_status.active_reasons, vec![PauseReason::Lookup]);
+
+        let s2 = ctrl
+            .set_pause_reason(PauseReason::RadialMenu, true)
+            .unwrap();
+        assert_eq!(
+            s2.pause_status.active_reasons,
+            vec![PauseReason::Lookup, PauseReason::RadialMenu]
+        );
+
+        let s3 = ctrl.toggle_pause(PauseReason::Manual).unwrap();
+        assert_eq!(
+            s3.pause_status.active_reasons,
+            vec![
+                PauseReason::Lookup,
+                PauseReason::RadialMenu,
+                PauseReason::Manual
+            ]
+        );
+
+        // Disabling auto_pause_on_lookup releases ONLY Lookup while keeping RadialMenu & Manual active.
+        let s4 = ctrl.update_overlay_config(UpdateOverlayConfigInput {
+            auto_pause_on_lookup: Some(false),
+            ..Default::default()
+        });
+        assert!(s4.lookup_paused);
+        assert_eq!(
+            s4.pause_status.active_reasons,
+            vec![PauseReason::RadialMenu, PauseReason::Manual]
+        );
+
+        // Releasing RadialMenu keeps game paused because Manual is still held.
+        let s5 = ctrl
+            .set_pause_reason(PauseReason::RadialMenu, false)
+            .unwrap();
+        assert!(s5.lookup_paused);
+        assert_eq!(s5.pause_status.active_reasons, vec![PauseReason::Manual]);
+
+        // Toggling Manual off clears the final reason and resumes immediately.
+        let s6 = ctrl.toggle_pause(PauseReason::Manual).unwrap();
+        assert!(!s6.lookup_paused);
+        assert!(!s6.pause_status.paused);
+        assert!(s6.pause_status.active_reasons.is_empty());
+
+        ctrl.shutdown().await;
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

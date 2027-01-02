@@ -2031,6 +2031,27 @@ export function createWebServices(baseUrl = ""): AppServices {
         body: JSON.stringify({ paused }),
       });
     },
+    getPlayPauseStatus() {
+      return requestJson(api("/play/pause/status"));
+    },
+    setPlayPauseReason(reason, active) {
+      return requestJson(api("/play/pause/reason"), {
+        method: "POST",
+        body: JSON.stringify({ reason, active }),
+      });
+    },
+    togglePlayPause(reason) {
+      return requestJson(api("/play/pause/toggle"), {
+        method: "POST",
+        body: JSON.stringify(reason ? { reason } : {}),
+      });
+    },
+    resumePausedGame() {
+      return requestJson(api("/play/pause/resume"), {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    },
     async setPlayAutoOcrHoverPaused(paused) {
       const res = await fetch(api("/play/overlay/auto-ocr-hover-pause"), {
         method: "POST",

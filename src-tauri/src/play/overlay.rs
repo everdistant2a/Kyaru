@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::capture_bridge::{CaptureRect, NormalizedRect};
+use super::game_pause::PauseStatusSnapshot;
 use super::gamepad::{GameModeStyle, PlayGamepadConfig, RadialMenuConfig};
 use super::ocr::{BoxSurface, OcrBlock, OcrEngineId, OcrLine};
 use super::text_hook::pick::normalize as normalize_for_match;
@@ -542,6 +543,8 @@ pub struct OverlayStateSnapshot {
     pub current_text: String,
     pub aligned_spans: Vec<GlyphAlignmentSpan>,
     pub lookup_paused: bool,
+    #[serde(default)]
+    pub pause_status: PauseStatusSnapshot,
     pub gamescope_lease_until_ms: Option<i64>,
     pub platform: OverlayPlatformStatus,
     #[serde(default)]

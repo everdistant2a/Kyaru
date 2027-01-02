@@ -5,6 +5,7 @@ pub mod capture_bridge;
 pub mod config_io;
 pub mod emulator;
 pub mod env_presets;
+pub mod game_pause;
 pub mod gamepad;
 pub mod launcher;
 pub mod ocr;
@@ -21,13 +22,18 @@ pub mod text_hook;
 pub mod wine;
 
 pub use audio_ring::{
-    LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PcmAudioRing,
+    LineSnapshotEntry, LineSnapshotRing, MinePlayLineInput, MinePlayLineResult, PauseSpan,
+    PcmAudioRing,
 };
 pub use capture_bridge::{
     CaptureCapabilities, CaptureError, CaptureFrame, CaptureManager, CapturePermission,
     CapturePlatform, CapturePreviewSnapshot, CaptureRect, CaptureRequest, CaptureSource,
     CaptureSourceInfo, CaptureSourceKind, CaptureStatusOverview, CapturedFrame,
     LocalTextObserverStatus, NormalizedRect, PixelRect,
+};
+pub use game_pause::{
+    CorkedAudioStream, GuardSpawnConfig, PauseBackend, PauseManager, PauseReason,
+    PauseStatusSnapshot, RecoveryReport, SuspendedTarget, SystemPauseBackend,
 };
 pub use gamepad::{
     detect_gamepad_family, parse_dualsense_hid_report, parse_steam_deck_hid_report,

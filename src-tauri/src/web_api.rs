@@ -1158,6 +1158,22 @@ pub fn build_router_with_connect(
                 post(set_play_lookup_pause_handler),
             )
             .route(
+                "/api/v1/play/pause/status",
+                get(get_play_pause_status_handler),
+            )
+            .route(
+                "/api/v1/play/pause/reason",
+                post(set_play_pause_reason_handler),
+            )
+            .route(
+                "/api/v1/play/pause/toggle",
+                post(toggle_play_pause_handler),
+            )
+            .route(
+                "/api/v1/play/pause/resume",
+                post(resume_paused_game_handler),
+            )
+            .route(
                 "/api/v1/play/gamepad/status",
                 get(get_play_gamepad_status_handler),
             )
@@ -6268,34 +6284,64 @@ struct SetPauseBody {
     paused: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPauseReasonBody {
+    reason: crate::play::PauseReason,
+    active: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TogglePauseBody {
+    #[serde(default)]
+    reason: Option<crate::play::PauseReason>,
+}
+
 fn mark_web_overlay_status(
     mut snap: crate::play::OverlayStateSnapshot,
+    allow_lan: bool,
 ) -> crate::play::OverlayStateSnapshot {
     snap.platform.overlay_supported = false;
     snap.platform.native_window_active = false;
     snap.platform.shift_gate_supported = false;
     snap.platform.mouse_button_gate_supported = false;
+    if allow_lan {
+        snap.pause_status.supported = false;
+        snap.pause_status.target_pid = None;
+        snap.pause_status.suspended_pids.clear();
+        snap.pause_status.recovered_pids.clear();
+    }
     snap
 }
 
 async fn get_play_overlay_state_handler(
     State(state): State<AppState>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(mark_web_overlay_status(state.play.get_overlay_state()))
+    Json(mark_web_overlay_status(
+        state.play.get_overlay_state(),
+        state.allow_lan,
+    ))
 }
 
 async fn update_play_overlay_config_handler(
     State(state): State<AppState>,
     Json(patch): Json<crate::play::UpdateOverlayConfigInput>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(mark_web_overlay_status(state.play.update_overlay_config(patch)))
+    Json(mark_web_overlay_status(
+        state.play.update_overlay_config(patch),
+        state.allow_lan,
+    ))
 }
 
 async fn toggle_play_overlay_handler(
     State(state): State<AppState>,
     Json(body): Json<ToggleOverlayBody>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(mark_web_overlay_status(state.play.toggle_overlay(body.visible)))
+    Json(mark_web_overlay_status(
+        state.play.toggle_overlay(body.visible),
+        state.allow_lan,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -6309,7 +6355,10 @@ async fn align_play_overlay_ocr_handler(
     State(state): State<AppState>,
     Json(body): Json<OcrLinesBody>,
 ) -> Json<crate::play::OverlayStateSnapshot> {
-    Json(mark_web_overlay_status(state.play.align_overlay_with_ocr(body.lines)))
+    Json(mark_web_overlay_status(
+        state.play.align_overlay_with_ocr(body.lines),
+        state.allow_lan,
+    ))
 }
 
 async fn set_play_overlay_hit_regions_handler(
@@ -6377,7 +6426,77 @@ async fn set_play_lookup_pause_handler(
             .into_response();
     }
     match state.play.set_lookup_pause(body.paused) {
-        Ok(snap) => (StatusCode::OK, Json(snap)).into_response(),
+        Ok(snap) => (StatusCode::OK, Json(mark_web_overlay_status(snap, false))).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn get_play_pause_status_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Inspecting host game pause status is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(state.play.get_pause_status())).into_response()
+}
+
+async fn set_play_pause_reason_handler(
+    State(state): State<AppState>,
+    Json(body): Json<SetPauseReasonBody>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Pausing host game processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.set_pause_reason(body.reason, body.active) {
+        Ok(snap) => (StatusCode::OK, Json(mark_web_overlay_status(snap, false))).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn toggle_play_pause_handler(
+    State(state): State<AppState>,
+    body: Option<Json<TogglePauseBody>>,
+) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Pausing host game processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    let reason = body
+        .and_then(|Json(b)| b.reason)
+        .unwrap_or(crate::play::PauseReason::Manual);
+    match state.play.toggle_pause(reason) {
+        Ok(snap) => (StatusCode::OK, Json(mark_web_overlay_status(snap, false))).into_response(),
+        Err(err) => ApiError(err).into_response(),
+    }
+}
+
+async fn resume_paused_game_handler(State(state): State<AppState>) -> Response {
+    if state.allow_lan {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "Resuming host game processes is disabled over LAN".into(),
+            }),
+        )
+            .into_response();
+    }
+    match state.play.resume_paused_game() {
+        Ok(snap) => (StatusCode::OK, Json(mark_web_overlay_status(snap, false))).into_response(),
         Err(err) => ApiError(err).into_response(),
     }
 }
@@ -10898,9 +11017,18 @@ mod tests {
             ("DELETE", "/api/v1/play/ocr/models/meikiocr", ""),
             ("POST", "/api/v1/play/engines/textractor/install", ""),
             ("DELETE", "/api/v1/play/engines/textractor", ""),
-            // Host gamepad device paths & main window focus
+            // Host gamepad device paths, main window focus & game pause controls
             ("GET", "/api/v1/play/gamepad/status", ""),
             ("POST", "/api/v1/play/show-main-window", ""),
+            ("POST", "/api/v1/play/pause", r#"{"paused":true}"#),
+            ("GET", "/api/v1/play/pause/status", ""),
+            (
+                "POST",
+                "/api/v1/play/pause/reason",
+                r#"{"reason":"manual","active":true}"#,
+            ),
+            ("POST", "/api/v1/play/pause/toggle", r#"{"reason":"manual"}"#),
+            ("POST", "/api/v1/play/pause/resume", "{}"),
         ];
 
         for (method, uri, body) in cases {

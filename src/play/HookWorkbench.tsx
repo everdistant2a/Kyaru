@@ -64,6 +64,11 @@ import type {
   TexthookerSettingsSnapshot,
 } from "../services/types";
 import { DictionaryPopup } from "../dictionary/DictionaryPopup";
+import {
+  DEFAULT_RADIAL_MENU_CONFIG,
+  matchRadialShortcut,
+  normalizeRadialMenuConfig,
+} from "../overlay/radialConfig";
 import { HookControls } from "./HookControls";
 import { HookProcessDialog } from "./HookProcessDialog";
 import { OcrCropModal } from "./OcrCropModal";
@@ -1211,7 +1216,7 @@ export function HookWorkbench({
     }
   }, [services, sourceKey]);
 
-  // Global Shift+F8 shortcut to trigger OCR Scan / Force rescan
+  // Global Shift+F8 OCR scan + pause_game / pause_and_scan shortcuts
   useEffect(() => {
     if (showOcrCropModal || showOcrSettingsModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1231,11 +1236,57 @@ export function HookWorkbench({
         if (!selectedSource) return;
         event.preventDefault();
         void handleScanOcr();
+        return;
+      }
+
+      const radialCfg = normalizeRadialMenuConfig(
+        overlay?.config.radialMenu ?? DEFAULT_RADIAL_MENU_CONFIG,
+      );
+      const matchedSlot = matchRadialShortcut(
+        {
+          key: event.key,
+          code: event.code,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          metaKey: event.metaKey,
+        },
+        radialCfg,
+        { useDefaults: true },
+      );
+      if (matchedSlot === "pause_game") {
+        event.preventDefault();
+        void services
+          .togglePlayPause("manual")
+          .then((snap) => {
+            if (mountedRef.current) setOverlay(snap);
+          })
+          .catch(() => {});
+      } else if (matchedSlot === "pause_and_scan") {
+        event.preventDefault();
+        void (async () => {
+          try {
+            const snap = await services.setPlayPauseReason("manual", true);
+            if (mountedRef.current) setOverlay(snap);
+          } catch {
+            // Non-fatal: continue OCR scan even if process pause is refused
+          }
+          if (selectedSource) {
+            await handleScanOcr();
+          }
+        })();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleScanOcr, selectedSource, showOcrCropModal, showOcrSettingsModal]);
+  }, [
+    handleScanOcr,
+    overlay?.config.radialMenu,
+    selectedSource,
+    services,
+    showOcrCropModal,
+    showOcrSettingsModal,
+  ]);
 
   const updateDefaultsAndOverlay = useCallback(
     async (patch: Partial<TexthookerDefaults>) => {
@@ -2101,6 +2152,7 @@ export function HookWorkbench({
                 <OverlayAppearanceSettings
                   services={services}
                   config={overlay?.config ?? null}
+                  pauseStatus={overlay?.pauseStatus ?? null}
                   disabled={overlayBusy}
                   onOverlayUpdated={setOverlay}
                   onGroupTextRegionsChange={(groupTextRegions) => {

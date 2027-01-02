@@ -1,23 +1,10 @@
-import type { NormalizedRect } from "../services/types";
+import type {
+  NormalizedRect,
+  RadialMenuConfig,
+  RadialSlotId,
+} from "../services/types";
 
-export type RadialSlotId =
-  | "scan"
-  | "read_along"
-  | "auto_ocr"
-  | "text_hooker"
-  | "recent_text"
-  | "mine_latest"
-  | "pause_game"
-  | "show_kyaru"
-  | "settings";
-
-export interface RadialMenuConfig {
-  slots: RadialSlotId[];
-  baseColor: string;
-  accentColor: string;
-  opacity: number;
-  shortcuts?: Partial<Record<RadialSlotId, string>>;
-}
+export type { RadialMenuConfig, RadialSlotId };
 
 export interface RadialSlotMeta {
   id: RadialSlotId;
@@ -40,6 +27,8 @@ export const ALL_RADIAL_SLOT_IDS: readonly RadialSlotId[] = [
   "recent_text",
   "mine_latest",
   "pause_game",
+  "pause_and_scan",
+  "pause_and_read_along",
   "show_kyaru",
   "settings",
 ] as const;
@@ -123,8 +112,22 @@ export const RADIAL_SLOT_METADATA: Record<RadialSlotId, RadialSlotMeta> = {
     id: "pause_game",
     label: "Pause Game",
     shortLabel: "Pause",
-    description: "Toggle lookup pause state for the active game session.",
+    description: "Pause or resume the active game process.",
     defaultShortcut: "Shift+P",
+  },
+  pause_and_scan: {
+    id: "pause_and_scan",
+    label: "Pause & Scan",
+    shortLabel: "Pause+Scan",
+    description: "Pause the active game and run an immediate OCR scan.",
+    defaultShortcut: "Shift+F11",
+  },
+  pause_and_read_along: {
+    id: "pause_and_read_along",
+    label: "Pause & Read-Along",
+    shortLabel: "Pause+Read",
+    description: "Pause the active game and start Read-Along word navigation.",
+    defaultShortcut: "Shift+F12",
   },
   show_kyaru: {
     id: "show_kyaru",

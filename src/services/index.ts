@@ -1337,6 +1337,26 @@ export function createAutoWebServices(options?: {
         rememberAutoBackend(s);
         return s.setPlayLookupPause(paused);
       }),
+    getPlayPauseStatus: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.getPlayPauseStatus();
+      }),
+    setPlayPauseReason: (reason, active) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.setPlayPauseReason(reason, active);
+      }),
+    togglePlayPause: (reason) =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.togglePlayPause(reason);
+      }),
+    resumePausedGame: () =>
+      resolveBackend().then((s) => {
+        rememberAutoBackend(s);
+        return s.resumePausedGame();
+      }),
     setPlayAutoOcrHoverPaused: (paused) =>
       resolveBackend().then((s) => {
         rememberAutoBackend(s);

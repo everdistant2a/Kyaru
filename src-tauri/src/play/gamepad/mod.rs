@@ -93,6 +93,8 @@ pub enum RadialSlotId {
     RecentText,
     MineLatest,
     PauseGame,
+    PauseAndScan,
+    PauseAndReadAlong,
     ShowKyaru,
     Settings,
 }
@@ -1998,6 +2000,47 @@ mod tests {
         assert_eq!(rm.base_color, "#18181b");
         assert_eq!(rm.accent_color, "#38bdf8");
         assert!((rm.opacity - 0.2).abs() < 1e-6);
+
+        let pause_radial_json = serde_json::json!({
+            "slots": ["pause_game", "pause_and_scan", "pause_and_read_along", "pause_and_scan"],
+            "shortcuts": {
+                "pause_game": "Shift+P",
+                "pause_and_scan": "Shift+F11",
+                "pause_and_read_along": "Shift+L",
+                "scan": "   "
+            }
+        });
+        let mut pause_rm: RadialMenuConfig = serde_json::from_value(pause_radial_json).unwrap();
+        pause_rm.normalize();
+        assert_eq!(
+            pause_rm.slots,
+            vec![
+                RadialSlotId::PauseGame,
+                RadialSlotId::PauseAndScan,
+                RadialSlotId::PauseAndReadAlong,
+            ]
+        );
+        assert_eq!(
+            pause_rm.shortcuts.get(&RadialSlotId::PauseGame).map(String::as_str),
+            Some("Shift+P")
+        );
+        assert_eq!(
+            pause_rm.shortcuts.get(&RadialSlotId::PauseAndScan).map(String::as_str),
+            Some("Shift+F11")
+        );
+        assert_eq!(
+            pause_rm
+                .shortcuts
+                .get(&RadialSlotId::PauseAndReadAlong)
+                .map(String::as_str),
+            Some("Shift+L")
+        );
+        assert!(!pause_rm.shortcuts.contains_key(&RadialSlotId::Scan));
+        let roundtrip = serde_json::to_value(&pause_rm).unwrap();
+        assert_eq!(
+            roundtrip["slots"],
+            serde_json::json!(["pause_game", "pause_and_scan", "pause_and_read_along"])
+        );
     }
 
     #[test]

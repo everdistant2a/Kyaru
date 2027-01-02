@@ -1127,6 +1127,13 @@ export interface AppServices {
   listPlayLineSnapshots(limit?: number): Promise<LineSnapshotEntry[]>;
   minePlayLine(input: MinePlayLineInput): Promise<MinePlayLineResult>;
   setPlayLookupPause(paused: boolean): Promise<OverlayStateSnapshot>;
+  getPlayPauseStatus(): Promise<PauseStatusSnapshot>;
+  setPlayPauseReason(
+    reason: PauseReason,
+    active: boolean,
+  ): Promise<OverlayStateSnapshot>;
+  togglePlayPause(reason?: PauseReason): Promise<OverlayStateSnapshot>;
+  resumePausedGame(): Promise<OverlayStateSnapshot>;
   setPlayAutoOcrHoverPaused?(paused: boolean): Promise<void>;
   getPlayOverlayVocabMarks(
     workUid?: string | null,
@@ -4985,6 +4992,8 @@ export type RadialSlotId =
   | "recent_text"
   | "mine_latest"
   | "pause_game"
+  | "pause_and_scan"
+  | "pause_and_read_along"
   | "show_kyaru"
   | "settings";
 
@@ -5152,6 +5161,20 @@ export interface OverlayPlatformStatus {
   bounds: CaptureRect | null;
 }
 
+export type PauseReason = "lookup" | "radial_menu" | "crop_editor" | "manual";
+
+export interface PauseStatusSnapshot {
+  paused: boolean;
+  supported: boolean;
+  targetPid: number | null;
+  suspendedPids: number[];
+  activeReasons: PauseReason[];
+  notice: string | null;
+  recoveredPids: number[];
+  corkedAudio: boolean;
+  pausedSinceMs: number | null;
+}
+
 export interface OverlayStateSnapshot {
   visible: boolean;
   config: OverlayConfig;
@@ -5171,6 +5194,7 @@ export interface OverlayStateSnapshot {
   ocrFrameHeight?: number | null;
   ocrCropNorm?: NormalizedRect | null;
   lookupPaused: boolean;
+  pauseStatus?: PauseStatusSnapshot;
   gamescopeLeaseUntilMs: number | null;
   platform: OverlayPlatformStatus;
 }

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Gamepad2,
+  PauseCircle,
+  PlayCircle,
   Plus,
   RotateCcw,
   Trash2,
@@ -34,6 +37,8 @@ import type {
   GameModeStyle,
   OverlayConfig,
   OverlayStateSnapshot,
+  PauseReason,
+  PauseStatusSnapshot,
   PlayGamepadConfig,
   PlayGamepadStatus,
   StickAxis,
@@ -43,6 +48,7 @@ import type {
 export interface PlayControllerSettingsProps {
   services: AppServices;
   config?: Partial<OverlayConfig> | null;
+  pauseStatus?: PauseStatusSnapshot | null;
   disabled?: boolean;
   onOverlayUpdated?: (snapshot: OverlayStateSnapshot) => void;
 }
@@ -214,9 +220,29 @@ function StickIndicator({
   );
 }
 
+const PAUSE_ACTION_SLOT_IDS: readonly RadialSlotId[] = [
+  "pause_game",
+  "pause_and_scan",
+  "pause_and_read_along",
+] as const;
+
+function formatPauseReasonLabel(reason: PauseReason): string {
+  switch (reason) {
+    case "lookup":
+      return "Lookup";
+    case "radial_menu":
+      return "Radial Menu";
+    case "crop_editor":
+      return "Crop Editor";
+    case "manual":
+      return "Manual";
+  }
+}
+
 export function PlayControllerSettings({
   services,
   config,
+  pauseStatus: pauseStatusProp,
   disabled = false,
   onOverlayUpdated,
 }: PlayControllerSettingsProps) {
@@ -226,6 +252,9 @@ export function PlayControllerSettings({
   const [showReadAlongBar, setShowReadAlongBar] = useState<boolean>(
     config?.showReadAlongBar ?? true,
   );
+  const [autoPauseOnLookup, setAutoPauseOnLookup] = useState<boolean>(
+    config?.autoPauseOnLookup ?? false,
+  );
   const [gamepad, setGamepad] = useState<PlayGamepadConfig>(() =>
     normalizeGamepadConfig(config?.gamepad),
   );
@@ -234,6 +263,11 @@ export function PlayControllerSettings({
   );
   const [gamepadStatus, setGamepadStatus] =
     useState<PlayGamepadStatus>(EMPTY_GAMEPAD_STATUS);
+  const [pauseStatus, setPauseStatus] = useState<PauseStatusSnapshot | null>(
+    pauseStatusProp ?? null,
+  );
+  const [resumingPause, setResumingPause] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [slotToAdd, setSlotToAdd] = useState<RadialSlotId>("text_hooker");
 
   const mountedRef = useRef(true);
@@ -251,6 +285,9 @@ export function PlayControllerSettings({
     if (next.showReadAlongBar !== undefined) {
       setShowReadAlongBar(next.showReadAlongBar);
     }
+    if (next.autoPauseOnLookup !== undefined) {
+      setAutoPauseOnLookup(next.autoPauseOnLookup);
+    }
     if (next.gamepad !== undefined) {
       setGamepad(normalizeGamepadConfig(next.gamepad));
     }
@@ -265,19 +302,43 @@ export function PlayControllerSettings({
   }, [config, syncFromConfig]);
 
   useEffect(() => {
-    if (config !== undefined) return;
+    if (pauseStatusProp !== undefined) {
+      setPauseStatus(pauseStatusProp);
+    }
+  }, [pauseStatusProp]);
+
+  useEffect(() => {
     let active = true;
-    void services
-      .getPlayOverlayState()
-      .then((snap) => {
-        if (active && mountedRef.current) {
-          syncFromConfig(snap.config);
-        }
-      })
-      .catch(() => {});
+    if (typeof services.getPlayPauseStatus === "function") {
+      void services
+        .getPlayPauseStatus()
+        .then((status) => {
+          if (active && mountedRef.current) {
+            setPauseStatus(status);
+          }
+        })
+        .catch(() => {});
+    }
+    if (config === undefined) {
+      void services
+        .getPlayOverlayState()
+        .then((snap) => {
+          if (active && mountedRef.current) {
+            syncFromConfig(snap.config);
+            if (snap.pauseStatus) {
+              setPauseStatus((prev) => prev ?? snap.pauseStatus ?? null);
+            }
+          }
+        })
+        .catch(() => {});
+    }
     const unsub = services.subscribePlayOverlay?.((snap) => {
-      if (active && mountedRef.current) {
+      if (!active || !mountedRef.current) return;
+      if (config === undefined) {
         syncFromConfig(snap.config);
+      }
+      if (snap.pauseStatus) {
+        setPauseStatus(snap.pauseStatus);
       }
     });
     return () => {
@@ -353,12 +414,52 @@ export function PlayControllerSettings({
         .then((snap) => {
           if (!mountedRef.current) return;
           syncFromConfig(snap.config);
+          if (snap.pauseStatus) {
+            setPauseStatus(snap.pauseStatus);
+          }
           onOverlayUpdated?.(snap);
         })
         .catch(() => {});
     },
     [onOverlayUpdated, services, syncFromConfig],
   );
+
+  const handleResumePausedGame = useCallback(async () => {
+    if (resumingPause) return;
+    setResumingPause(true);
+    setResumeError(null);
+    try {
+      const snap = await services.resumePausedGame();
+      if (!mountedRef.current) return;
+      if (snap.pauseStatus) {
+        setPauseStatus(snap.pauseStatus);
+      } else {
+        setPauseStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                paused: false,
+                suspendedPids: [],
+                activeReasons: [],
+                recoveredPids: [],
+                notice: null,
+                corkedAudio: false,
+                pausedSinceMs: null,
+              }
+            : null,
+        );
+      }
+      onOverlayUpdated?.(snap);
+    } catch (err) {
+      if (mountedRef.current) {
+        setResumeError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setResumingPause(false);
+      }
+    }
+  }, [onOverlayUpdated, resumingPause, services]);
 
   const commitGamepad = useCallback(
     (next: PlayGamepadConfig) => {
@@ -394,6 +495,11 @@ export function PlayControllerSettings({
     [radialMenu.slots],
   );
 
+  const unassignedPauseSlots = useMemo(
+    () => PAUSE_ACTION_SLOT_IDS.filter((id) => !radialMenu.slots.includes(id)),
+    [radialMenu.slots],
+  );
+
   const effectiveSlotToAdd: RadialSlotId | "" = useMemo(() => {
     if (availableSlotsToAdd.length === 0) return "";
     return availableSlotsToAdd.includes(slotToAdd)
@@ -415,6 +521,17 @@ export function PlayControllerSettings({
 
   const radialOpacityPct = Math.round(clampRadialOpacity(radialMenu.opacity) * 100);
   const deadzonePct = Math.round(clamp(gamepad.deadzone, 0.05, 0.6) * 100);
+  const pauseNoticeText = pauseStatus?.notice?.trim() || null;
+  const showPauseEscapeHatch = Boolean(
+    pauseStatus &&
+      (pauseStatus.paused ||
+        pauseStatus.recoveredPids.length > 0 ||
+        pauseNoticeText),
+  );
+  const canForceResume = Boolean(
+    pauseStatus &&
+      (pauseStatus.paused || pauseStatus.recoveredPids.length > 0),
+  );
 
   return (
     <section
@@ -560,6 +677,106 @@ export function PlayControllerSettings({
             className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
           />
         </label>
+
+        <label className="flex items-center justify-between gap-2">
+          <span className="font-medium text-[var(--m3-on-surface)]">
+            Auto-pause game on lookup &amp; menu
+          </span>
+          <input
+            type="checkbox"
+            aria-label="Auto-pause game on lookup"
+            checked={autoPauseOnLookup}
+            disabled={disabled}
+            onChange={(e) => {
+              const next = e.target.checked;
+              setAutoPauseOnLookup(next);
+              commitPatch({ autoPauseOnLookup: next });
+            }}
+            className="h-3.5 w-3.5 accent-[var(--m3-primary)] cursor-pointer disabled:cursor-not-allowed"
+          />
+        </label>
+
+        {showPauseEscapeHatch && pauseStatus && (
+          <div
+            data-testid="play-pause-escape-hatch"
+            className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px]"
+          >
+            {pauseStatus.paused && (
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+                  <PauseCircle className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Game paused</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {pauseStatus.activeReasons.map((reason) => (
+                    <span
+                      key={reason}
+                      data-pause-reason-badge={reason}
+                      className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-100"
+                    >
+                      {formatPauseReasonLabel(reason)}
+                    </span>
+                  ))}
+                  {pauseStatus.corkedAudio && (
+                    <span className="rounded-full bg-black/25 px-1.5 py-0.5 text-[10px] font-medium text-amber-200/90">
+                      Audio corked
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {pauseStatus.paused && pauseStatus.suspendedPids.length > 0 && (
+              <p className="font-mono text-[10px] text-amber-100/80">
+                Suspended PIDs: {pauseStatus.suspendedPids.join(", ")}
+              </p>
+            )}
+
+            {pauseStatus.recoveredPids.length > 0 && (
+              <p
+                data-testid="play-pause-recovered-pids"
+                className="text-[11px] text-amber-100"
+              >
+                Recovered paused PIDs at startup:{" "}
+                <span className="font-mono font-semibold">
+                  {pauseStatus.recoveredPids.join(", ")}
+                </span>
+              </p>
+            )}
+
+            {pauseNoticeText && (
+              <div
+                role="status"
+                data-testid="play-pause-notice"
+                className="flex items-start gap-1.5 text-[11px] text-amber-100/95"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span>{pauseNoticeText}</span>
+              </div>
+            )}
+
+            {canForceResume && (
+              <button
+                type="button"
+                aria-label="Resume paused game"
+                disabled={disabled || resumingPause}
+                onClick={() => void handleResumePausedGame()}
+                className="inline-flex h-7.5 w-full items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 text-[11px] font-semibold text-neutral-950 transition hover:bg-amber-300 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <PlayCircle className="h-3.5 w-3.5" />
+                <span>
+                  {resumingPause ? "Resuming…" : "Resume paused game"}
+                </span>
+              </button>
+            )}
+
+            {resumeError && (
+              <p role="alert" className="text-[10px] text-rose-300">
+                {resumeError}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 3. Menu Chord, Lookup Substitute & Scan-After-Press */}
@@ -960,6 +1177,50 @@ export function PlayControllerSettings({
               <Plus className="h-3 w-3" />
               <span>Add</span>
             </button>
+          </div>
+        )}
+
+        {unassignedPauseSlots.length > 0 && (
+          <div className="space-y-1 pt-1">
+            <span className="block text-[10px] font-semibold text-[var(--m3-on-surface-variant)]">
+              Pause Action Shortcuts
+            </span>
+            {unassignedPauseSlots.map((slotId) => {
+              const meta = getRadialSlotMeta(slotId);
+              const shortcutValue = radialMenu.shortcuts?.[slotId] ?? "";
+              return (
+                <div
+                  key={slotId}
+                  data-testid={`pause-shortcut-row-${slotId}`}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--m3-surface-low)] px-2 py-1"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-[var(--m3-on-surface)]">
+                    {meta.label}
+                  </span>
+                  <input
+                    type="text"
+                    aria-label={`Shortcut for ${meta.label}`}
+                    value={shortcutValue}
+                    placeholder={meta.defaultShortcut}
+                    disabled={disabled}
+                    onChange={(e) => {
+                      const nextShortcuts = { ...(radialMenu.shortcuts ?? {}) };
+                      const val = e.target.value;
+                      if (val.trim()) {
+                        nextShortcuts[slotId] = val;
+                      } else {
+                        delete nextShortcuts[slotId];
+                      }
+                      commitRadialMenu({
+                        ...radialMenu,
+                        shortcuts: nextShortcuts,
+                      });
+                    }}
+                    className="h-6 w-24 rounded border border-[var(--border-subtle)] bg-[var(--m3-surface)] px-1.5 font-mono text-[10px] text-[var(--m3-on-surface)] focus:border-[var(--m3-primary)] focus:outline-none"
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
 

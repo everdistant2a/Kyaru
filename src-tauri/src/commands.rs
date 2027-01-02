@@ -4030,6 +4030,37 @@ pub async fn set_play_lookup_pause_cmd(
 }
 
 #[tauri::command]
+pub async fn get_play_pause_status_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::PauseStatusSnapshot, DbError> {
+    Ok(play.get_pause_status())
+}
+
+#[tauri::command]
+pub async fn set_play_pause_reason_cmd(
+    play: State<'_, crate::play::PlayController>,
+    reason: crate::play::PauseReason,
+    active: bool,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    play.set_pause_reason(reason, active)
+}
+
+#[tauri::command]
+pub async fn toggle_play_pause_cmd(
+    play: State<'_, crate::play::PlayController>,
+    reason: Option<crate::play::PauseReason>,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    play.toggle_pause(reason.unwrap_or(crate::play::PauseReason::Manual))
+}
+
+#[tauri::command]
+pub async fn resume_paused_game_cmd(
+    play: State<'_, crate::play::PlayController>,
+) -> Result<crate::play::OverlayStateSnapshot, DbError> {
+    play.resume_paused_game()
+}
+
+#[tauri::command]
 pub async fn get_play_overlay_vocab_marks_cmd(
     play: State<'_, crate::play::PlayController>,
     work_uid: Option<String>,

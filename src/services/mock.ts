@@ -788,6 +788,17 @@ export function createMockServices(): AppServices {
     ocrFrameHeight: 720,
     ocrCropNorm: null,
     lookupPaused: false,
+    pauseStatus: {
+      paused: false,
+      supported: true,
+      targetPid: null,
+      suspendedPids: [],
+      activeReasons: [],
+      notice: null,
+      recoveredPids: [],
+      corkedAudio: false,
+      pausedSinceMs: null,
+    },
     gamescopeLeaseUntilMs: null,
     platform: {
       os: "linux",
@@ -803,6 +814,49 @@ export function createMockServices(): AppServices {
       excludeFromCapture: true,
       bounds: { x: 0, y: 0, width: 1280, height: 720 },
     },
+  };
+  const mockPauseReasons = new Set<import("./types").PauseReason>();
+  let mockPauseStatus: import("./types").PauseStatusSnapshot = {
+    paused: false,
+    supported: true,
+    targetPid: null,
+    suspendedPids: [],
+    activeReasons: [],
+    notice: null,
+    recoveredPids: [],
+    corkedAudio: false,
+    pausedSinceMs: null,
+  };
+  const cloneMockPauseStatus = (): import("./types").PauseStatusSnapshot => ({
+    ...mockPauseStatus,
+    suspendedPids: [...mockPauseStatus.suspendedPids],
+    activeReasons: [...mockPauseStatus.activeReasons],
+    recoveredPids: [...mockPauseStatus.recoveredPids],
+  });
+  const syncMockPauseOverlay = (
+    emit = true,
+  ): import("./types").OverlayStateSnapshot => {
+    const activeReasons = Array.from(mockPauseReasons);
+    const paused = activeReasons.length > 0;
+    const pid = mockPlaySession.pid ?? null;
+    mockPauseStatus = {
+      ...mockPauseStatus,
+      paused,
+      targetPid: pid,
+      suspendedPids: paused && pid !== null ? [pid] : [],
+      activeReasons,
+      corkedAudio: paused,
+      pausedSinceMs: paused ? (mockPauseStatus.pausedSinceMs ?? Date.now()) : null,
+    };
+    mockPlayOverlay = {
+      ...mockPlayOverlay,
+      lookupPaused: paused,
+      pauseStatus: cloneMockPauseStatus(),
+    };
+    if (emit) {
+      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
+    }
+    return { ...mockPlayOverlay };
   };
   const mockPlayOverlayListeners = new Set<
     (snap: import("./types").OverlayStateSnapshot) => void
@@ -11466,34 +11520,33 @@ export function createMockServices(): AppServices {
       if (mockPlayOverlay.platform.shiftGateSupported === false) {
         nextConfig.hoverLookup = true;
       }
+      if (patch.autoPauseOnLookup === false) {
+        mockPauseReasons.delete("lookup");
+      }
       mockPlayOverlay = {
         ...mockPlayOverlay,
         config: nextConfig,
-        lookupPaused:
-          patch.autoPauseOnLookup === false
-            ? false
-            : mockPlayOverlay.lookupPaused,
         platform: {
           ...mockPlayOverlay.platform,
           excludeFromCapture: nextConfig.excludeFromCapture ?? true,
         },
       };
-      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
-      return { ...mockPlayOverlay };
+      return syncMockPauseOverlay(true);
     },
     async togglePlayOverlay(visible) {
       const next = visible ?? !mockPlayOverlay.visible;
+      if (!next) {
+        mockPauseReasons.clear();
+      }
       mockPlayOverlay = {
         ...mockPlayOverlay,
         visible: next,
-        lookupPaused: next ? mockPlayOverlay.lookupPaused : false,
         platform: {
           ...mockPlayOverlay.platform,
           nativeWindowActive: next && mockPlayOverlay.platform.overlaySupported,
         },
       };
-      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
-      return { ...mockPlayOverlay };
+      return syncMockPauseOverlay(true);
     },
     async alignPlayOverlayOcr(lines) {
       mockPlayOverlay = {
@@ -11540,12 +11593,47 @@ export function createMockServices(): AppServices {
       };
     },
     async setPlayLookupPause(paused) {
-      mockPlayOverlay = {
-        ...mockPlayOverlay,
-        lookupPaused: paused && mockPlayOverlay.config.autoPauseOnLookup,
+      if (paused) {
+        if (mockPlayOverlay.config.autoPauseOnLookup) {
+          mockPauseReasons.add("lookup");
+        }
+      } else {
+        mockPauseReasons.delete("lookup");
+      }
+      return syncMockPauseOverlay(true);
+    },
+    async getPlayPauseStatus() {
+      return cloneMockPauseStatus();
+    },
+    async setPlayPauseReason(reason, active) {
+      if (active) {
+        mockPauseReasons.add(reason);
+      } else {
+        mockPauseReasons.delete(reason);
+      }
+      return syncMockPauseOverlay(true);
+    },
+    async togglePlayPause(reason = "manual") {
+      if (mockPauseReasons.has(reason)) {
+        mockPauseReasons.delete(reason);
+      } else {
+        mockPauseReasons.add(reason);
+      }
+      return syncMockPauseOverlay(true);
+    },
+    async resumePausedGame() {
+      mockPauseReasons.clear();
+      mockPauseStatus = {
+        ...mockPauseStatus,
+        paused: false,
+        suspendedPids: [],
+        activeReasons: [],
+        recoveredPids: [],
+        notice: null,
+        corkedAudio: false,
+        pausedSinceMs: null,
       };
-      for (const cb of mockPlayOverlayListeners) cb({ ...mockPlayOverlay });
-      return { ...mockPlayOverlay };
+      return syncMockPauseOverlay(true);
     },
     async setPlayAutoOcrHoverPaused(paused) {
       mockAutoOcrHoverPaused = paused;
